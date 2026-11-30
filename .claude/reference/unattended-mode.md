@@ -49,7 +49,8 @@ Unattended mode declares the opposite — keep working, do not wait. They can be
 
 ## While unattended
 
-- **No menus, no waiting.** Record (`unattended.sh record --question ... --recommended ... --did ...`),
+- **No menus, no waiting.** Record (`unattended.sh record --question ... --now ... --change ... --why ... --risk ... --links ... --recommended ... --did ...`;
+  see §Writing a question),
   print the receipt, take the recommended option only where it is reversible and no rule requires
   confirmation (a branch-protection change, a paid review, a merge opt-out), park only the step
   that is not, keep working. If a menu call slips through, the guard hook records it and denies it; record
@@ -63,7 +64,50 @@ Unattended mode declares the opposite — keep working, do not wait. They can be
   byte-checked by `verbatim-block-lint.sh` in `.claude/reference/subagent-phase-guardrails.md` and
   `/pr-monitor-and-manage`.
 
-## Past decisions and memory
+
+## Writing a question (issues #2592, #2598)
+
+The operator reads saved questions hours or days later, often in another thread, having forgotten
+this one. `/back` shows the record word for word and never fills it in, so a record that cannot be
+answered as written stays unanswerable: the fix belongs here, when it is written.
+
+Length does not make a question answerable; shape does. Every agent record carries four short
+plain sentences, and `record` refuses it without them (exit 2):
+
+| Flag | Says |
+|------|------|
+| `--now` | what happens today |
+| `--change` | what would change if he says yes |
+| `--why` | why that change is worth it |
+| `--risk` | the real risk of saying yes |
+
+The question, those four and `--did` refuse ticket numbers (`#12`, `PR 12`, `owner/repo#12`),
+links, backticks, `snake_case` code names, pipeline labels (`PM-A`), question ids (`U-25`) and
+commit hashes. Those go in `--links`, which `/back` prints as one line at the end. Define any
+term a newcomer would not know ("a human sales rep", not "rep").
+
+**Answerable** (the operator's own rewrite of a question he could not follow):
+
+> Code marks imported leads who a human rep previously emailed as do-not-contact. But for the ones
+> who never replied we should add them back into the cold-email drip pool because maybe if we take
+> a second crack at them they will reply. Risk is that maybe they called or texted the sales rep
+> and we can't see that, so maybe they should be in a separate human review list.
+
+**Unanswerable** (sales-kit U-25, as recorded):
+
+> PM-A: PR #4421 (Issue #3994) adds two predicate definitions (a lead's rep status; an inbox
+> declared no longer watched) and holds rep leads on every send path. Until core Issue #4419
+> lands, it refuses WHOLE any lead file that carries a rep_list_status. Merge and activate it
+> before the first real import?
+
+- **`--did`** stays what the thread already did meanwhile, in plain words ("held the change, not
+  merged"), never review or CI bookkeeping (check counts, review rounds).
+- A hook-captured menu arrives without the fields; add them at once with `update U-<n> --now …
+  --change … --why … --risk …`.
+- `--context` (issue #2592) is still read on old records and shown as Background; it no longer
+  satisfies a new record.
+
+## Past decisions
 
 Before asking the operator about a past decision, read the full memory note (not its index line), the
 assigned issue's body and first comment, and the task brief. A question whose answer is in any of them

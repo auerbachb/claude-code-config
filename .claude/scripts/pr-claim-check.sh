@@ -19,8 +19,22 @@
 #     unknown, not_found, closed issue, unreadable claim or PR line -> unverifiable
 #     two different claim-holder lines in the PR body -> unverifiable (fails closed)
 #   A claim-holder line counts only when it stands alone on its line, outside
-#   fenced code blocks; a mention inside a sentence is ignored.
-#   Overall skipped: bot author (bot_author), or no closing keyword (no_linked_issue).
+#   fenced code blocks; a mention inside a sentence is ignored. Fences follow
+#   GFM: an opener or closer is indented at most three spaces (a tab or four
+#   spaces is not a fence), and a backtick opener whose info string holds a
+#   backtick is not a fence.
+#   Overall skipped: a PR that is not open (pr_not_open: merged or closed, so
+#   finished work never draws a comment), a bot author (bot_author), no closing
+#   keyword (no_linked_issue), or closing keywords that all name another
+#   repository (cross_repo_issue).
+#   PR state policy: closed -> skipped/pr_not_open; open -> continue; a missing
+#   or unexpected state -> unverifiable/pr_read_failed (never a silent skip).
+#
+# CROSS-REPOSITORY KEYWORDS
+#   A keyword such as `Closes owner/name#12` that names another repository is
+#   NOT verified: the workflow token may not read that repository. It is listed
+#   in `skipped_references` ({repo, issue, reason: cross_repo_issue}). It never
+#   hides a local outcome: with local issues present the local verdict stands.
 #
 # NEVER PRINTS THE RAW HOLDER
 #   A foreign result names the holder's provider, device and label only. The
@@ -70,6 +84,9 @@ usage_err() {
 PR=""
 REPO=""
 REPORT=0
+# Linked issues; set before any exit path so report_outcome never reads an
+# unset (set -u abort) or an inherited environment value.
+LINKED=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -141,19 +158,33 @@ RESULT_REPO="${REPO:-unknown}"
 finish() {
   OVERALL="$1"; OVERALL_REASON="$2"
   jq -cn \
+    --argjson skipped "$(skipped_refs_json)" \
     --argjson pr "$PR" \
     --arg repo "$RESULT_REPO" \
     --arg verdict "$1" \
     --arg reason "$2" \
     --argjson claim_line "$3" \
     --argjson issues "$4" \
-    '{pr: $pr, repo: $repo, verdict: $verdict, reason: $reason, claim_line: $claim_line, issues: $issues}'
+    '{pr: $pr, repo: $repo, verdict: $verdict, reason: $reason, claim_line: $claim_line, issues: $issues, skipped_references: $skipped}'
   # Every exit path (including unverifiable early exits) goes through the CI
   # mapping, so a failed read warns in --report mode instead of passing silently.
   if [[ "$REPORT" -eq 1 ]]; then
     report_outcome
   fi
   exit 0
+}
+
+# Cross-repository closing keywords collect here as "repo#N" (lowercase repo).
+SKIPPED_REFS=()
+LINKED=""
+skipped_refs_json() {
+  if [[ "${#SKIPPED_REFS[@]}" -eq 0 ]]; then
+    printf '[]'
+    return 0
+  fi
+  printf '%s\n' "${SKIPPED_REFS[@]}" | jq -R -s -c \
+    'split("\n") | map(select(length > 0) | capture("^(?<repo>.+)#(?<issue>[0-9]+)$")
+       | {repo: .repo, issue: (.issue | tonumber), reason: "cross_repo_issue"})' 2>/dev/null || printf '[]'
 }
 
 # Issue objects accumulate here as JSON texts, joined into an array at the end.
@@ -196,6 +227,15 @@ if ! gh api "repos/$REPO/pulls/$PR" >"$TMPD/pr.json" 2>"$TMPD/err"; then
   finish unverifiable pr_read_failed false '[]'
   exit 0
 fi
+# A merged or closed PR is finished work: stop before anything else so an edit
+# to its description can never post a comment. The API reports both merged and
+# unmerged PRs as "closed". Anything but open/closed is an unreadable state.
+PR_STATE="$(jq -r '.state // ""' "$TMPD/pr.json" 2>/dev/null)" || PR_STATE=""
+case "$PR_STATE" in
+  closed) finish skipped pr_not_open false '[]'; exit 0 ;;
+  open) ;;
+  *) finish unverifiable pr_read_failed false '[]'; exit 0 ;;
+esac
 AUTHOR="$(jq -r '.user.login // ""' "$TMPD/pr.json" 2>/dev/null)" || AUTHOR=""
 AUTHOR_TYPE="$(jq -r '.user.type // ""' "$TMPD/pr.json" 2>/dev/null)" || AUTHOR_TYPE=""
 if [[ -z "$AUTHOR" ]] || ! jq -e '.body == null or (.body | type == "string")' "$TMPD/pr.json" >/dev/null 2>&1; then
@@ -217,19 +257,32 @@ jq -r '.body // ""' "$TMPD/pr.json" >"$TMPD/body.md"
 # or a claim line the author did not mean.
 strip_body() {
   awk -v keep="$1" '
-    # A fence opens with 3+ backticks or tildes and closes only with the same
-    # character, at least as long, and nothing else on the line.
+    # GFM fences (the rules review-tier.sh strip_hidden uses): a fence opens
+    # with 3+ backticks or tildes indented at most three spaces (a tab or four
+    # spaces is indented code, not a fence); a backtick opener whose info
+    # string holds a backtick is inline code, not a fence. It closes only on
+    # the same character, at least as long, indented at most three spaces,
+    # with nothing but spaces or tabs after it. An unclosed fence hides the rest.
     BEGIN { fence = 0; fch = ""; flen = 0; com = 0 }
+    # A CRLF body ends lines in "\r\n"; drop the CR so a closing fence still closes.
+    { sub(/\r$/, "") }
     {
-      t = $0; sub(/^[[:space:]]*/, "", t)
-      ch = substr(t, 1, 1)
-      n = 0
-      if (ch == "`" || ch == "~") { while (substr(t, n + 1, 1) == ch) n++ }
       if (fence) {
-        if (n >= flen && ch == fch && substr(t, n + 1) ~ /^[[:space:]]*$/) fence = 0
+        if ($0 ~ /^ ? ? ?[`~]/) {
+          t = $0; sub(/^ */, "", t)
+          n = 0
+          while (substr(t, n + 1, 1) == fch) n++
+          if (n >= flen && substr(t, n + 1) ~ /^[ \t]*$/) fence = 0
+        }
         next
       }
-      if (n >= 3) { fence = 1; fch = ch; flen = n; next }
+      if (match($0, /^ ? ? ?(```+|~~~+)/)) {
+        t = substr($0, RSTART, RLENGTH); sub(/^ */, "", t)
+        info = substr($0, RSTART + RLENGTH)
+        if (!(substr(t, 1, 1) == "`" && index(info, "`") > 0)) {
+          fence = 1; fch = substr(t, 1, 1); flen = length(t); next
+        }
+      }
     }
     fence { next }
     {
@@ -287,13 +340,25 @@ while IFS= read -r REF; do
   [[ "$REF" =~ ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#([0-9]+)$ ]] || continue
   QUAL="${BASH_REMATCH[1]}"
   QUAL_LC="$(printf '%s' "$QUAL" | tr '[:upper:]' '[:lower:]')"
-  # A reference qualified to another repository names an issue this check cannot read.
-  if [[ -n "$QUAL" && "$QUAL_LC" != "$REPO_LC" ]]; then continue; fi
+  # A reference qualified to another repository names an issue this check cannot
+  # read: record it as skipped (cross_repo_issue) instead of dropping it silently.
+  if [[ -n "$QUAL" && "$QUAL_LC" != "$REPO_LC" ]]; then
+    XREF="$QUAL_LC#${BASH_REMATCH[2]}"
+    case " ${SKIPPED_REFS[*]:-} " in
+      *" $XREF "*) ;;
+      *) SKIPPED_REFS+=("$XREF") ;;
+    esac
+    continue
+  fi
   NUMS="$NUMS${BASH_REMATCH[2]}
 "
 done <<<"$REFS"
 LINKED="$(printf '%s' "$NUMS" | LC_ALL=C grep -E '^[0-9]+$' | LC_ALL=C sort -n -u)" || LINKED=""
 
+if [[ -z "$LINKED" && "${#SKIPPED_REFS[@]}" -gt 0 ]]; then
+  finish skipped cross_repo_issue "$CLAIM_LINE_PRESENT" '[]'
+  exit 0
+fi
 if [[ -z "$LINKED" ]]; then
   finish skipped no_linked_issue "$CLAIM_LINE_PRESENT" '[]'
   exit 0
@@ -327,7 +392,11 @@ for N in $LINKED; do
   # The throwaway holder is unguessable per run, so it can never equal a real
   # claim holder. Even so, `mine` and `claimed` both carry the winning holder
   # and are compared by digest below; only unclaimed/stale skip the comparison.
-  CLAIM_OUT="$(bash "$ISSUE_CLAIM" "$N" --check --json --repo "$REPO" --holder "pr-claim-check-$$-$RANDOM" 2>/dev/null)" || true
+  # --no-viewer: the Actions installation token cannot call GET /user, and the
+  # comparison below needs only the winning holder (issue #2412). An older
+  # installed helper rejects the flag and prints no JSON, which lands in the
+  # unverifiable/claim_state_unreadable arm: a warning and exit 0, never a match.
+  CLAIM_OUT="$(bash "$ISSUE_CLAIM" "$N" --check --json --no-viewer --repo "$REPO" --holder "pr-claim-check-$$-$RANDOM" 2>/dev/null)" || true
   VERDICT="$(printf '%s' "$CLAIM_OUT" | jq -r '.verdict // ""' 2>/dev/null)" || VERDICT=""
   case "$VERDICT" in
     unclaimed|stale)
@@ -373,8 +442,16 @@ finish "$OVERALL" "$OVERALL_REASON" "$CLAIM_LINE_PRESENT" "$(issues_json)"
 # ---- 7. --report: CI mapping, deduplicated comment ----------------------------
 # Called only from finish(), so it always sees the final OVERALL and issue list.
 report_outcome() {
+  # Cross-repository keywords are never verified: say so, whatever the verdict.
+  SKIP_TEXT="$(skipped_refs_json | jq -r 'map("\(.repo)#\(.issue) (\(.reason))") | join(", ")' 2>/dev/null)" || SKIP_TEXT=""
+  if [[ -n "$SKIP_TEXT" ]]; then
+    echo "::notice::pr-claim-check: not verified, closing keyword names another repository: $SKIP_TEXT"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+      printf 'pr-claim-check: not verified, closing keyword names another repository: %s\n' "$SKIP_TEXT" >>"$GITHUB_STEP_SUMMARY"
+    fi
+  fi
   if [[ "$OVERALL" == "skipped" || "$OVERALL" == "match" || "$OVERALL" == "pass_unclaimed" ]]; then
-    LINE="pr-claim-check: $OVERALL on PR #$PR"
+    LINE="pr-claim-check: $OVERALL ($OVERALL_REASON) on PR #$PR"
     echo "$LINE"
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$LINE" >>"$GITHUB_STEP_SUMMARY"; fi
     exit 0
@@ -414,8 +491,14 @@ Stop this work, or if that claim is stale, take it over first with \`issue-claim
     printf 'pr-claim-check: %s on PR #%s\n' "$OVERALL" "$PR" >>"$GITHUB_STEP_SUMMARY"
   fi
 
-  # Dedupe: one comment per PR per outcome and issue set.
-  if ! gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" >"$TMPD/comments.json" 2>/dev/null; then
+  # Dedupe: one comment per PR per outcome and issue set. Best effort: GitHub
+  # has no compare-and-set, so two writers can still race between the list and
+  # the POST; pr-claim-check.yml serializes its own runs per PR.
+  # With no resolved repository there is nowhere to read or post; the warning,
+  # the step summary and the JSON above still stand.
+  if [[ -z "$REPO" || -z "$PR" ]]; then
+    echo "pr-claim-check: repository or PR unresolved; not posting" >&2
+  elif ! gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" >"$TMPD/comments.json" 2>/dev/null; then
     echo "pr-claim-check: could not list PR comments; not posting" >&2
   else
     EXISTING="$(jq -s --arg m "$MARKER" '[ (add // [])[] | select(((.body // "") | startswith($m))) ] | length' "$TMPD/comments.json" 2>/dev/null)" || EXISTING=""

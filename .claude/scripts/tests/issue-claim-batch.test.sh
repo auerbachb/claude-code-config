@@ -58,6 +58,7 @@ reset_state() {
   rm -rf "$STATE"; mkdir -p "$STATE"
   echo 0 > "$STATE/next_id"
   : > "$STATE/calls.log"
+  : > "$STATE/fields.log"
   printf 'bug\n' > "$STATE/repo_labels"
   export FAKE_VIEWER="alice"
   unset FAKE_SWAP_ISSUE FAKE_INDEX_MODE FAKE_BAD_ISSUE FAKE_MISSING_ISSUE FAKE_CLOSED_ISSUE FAKE_GRAPHQL_MODE CLAIM_STALE_HOURS CLAIM_RENEW_MINUTES
@@ -77,19 +78,35 @@ lines_json() { jq -Rn --rawfile f "$1" '($f | split("\n") | map(select(length > 
 case "${1:-}" in
   api)
     shift
-    METHOD="GET"; ENDPOINT=""; BODY=""; QUERY=""
+    METHOD="GET"; ENDPOINT=""; BODY=""; QUERY=""; FIELDS=(); COERCED=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         -X) METHOD="$2"; shift 2 ;;
         --paginate|--slurp) shift ;;
         --jq) shift 2 ;;
-        -f|-F|--raw-field|--field) [[ "$2" == body=* ]] && BODY="${2#body=}"; [[ "$2" == query=* ]] && QUERY="${2#query=}"; shift 2 ;;
+        -f|-F|--raw-field|--field)
+          [[ "$2" == body=* ]] && BODY="${2#body=}"; [[ "$2" == query=* ]] && QUERY="${2#query=}"
+          # Keep each owner/name field's flag with its value (issue #2332): -F/--field
+          # type-converts all-digit and true/false/null values, as real gh does.
+          case "$2" in
+            owner=*|name=*)
+              FIELDS+=("$1 $2")
+              if [[ ( "$1" == -F || "$1" == --field ) && "${2#*=}" =~ ^([0-9]+|true|false|null)$ ]]; then
+                COERCED="${2%%=*}"
+              fi ;;
+          esac
+          shift 2 ;;
         *) [[ -z "$ENDPOINT" ]] && ENDPOINT="$1"; shift ;;
       esac
     done
     case "$ENDPOINT" in
       user) printf '%s\n' "${FAKE_VIEWER:-}" ;;
       graphql)
+        if (( ${#FIELDS[@]} > 0 )); then printf '%s\n' "${FIELDS[@]}" >> "$S/fields.log"; fi
+        if [[ -n "$COERCED" ]]; then
+          jq -cn --arg v "$COERCED" '{errors: [{message: ("Variable $" + $v + " of type String! was provided invalid value")}]}'
+          exit 1
+        fi
         # Existence/state read: one aliased issue(number: N) per issue. Mirrors gh:
         # a missing issue is null with a NOT_FOUND error, and gh exits 1 with the body.
         case "${FAKE_GRAPHQL_MODE:-ok}" in error) echo "gh: HTTP 502: bad gateway" >&2; exit 1 ;; esac
@@ -101,7 +118,8 @@ case "${1:-}" in
           elif [[ "${FAKE_CLOSED_ISSUE:-}" == "$n" ]]; then
             data="$(jq -c --arg a "i$n" --argjson n "$n" '. + {($a): {number: $n, state: "CLOSED"}}' <<<"$data")"
           else
-            data="$(jq -c --arg a "i$n" --argjson n "$n" '. + {($a): {number: $n, state: "OPEN"}}' <<<"$data")"
+            lbl='[]'; [[ -f "$S/i$n/labels" ]] && lbl="$(jq -Rn --rawfile f "$S/i$n/labels" '($f | split("\n") | map(select(length > 0) | {name: .}))')"
+            data="$(jq -c --arg a "i$n" --argjson n "$n" --argjson l "$lbl" '. + {($a): {number: $n, state: "OPEN", labels: {nodes: $l}}}' <<<"$data")"
           fi
         done
         jq -cn --argjson d "$data" --argjson e "$errs" 'if ($e | length) > 0 then {data: {repository: $d}, errors: $e} else {data: {repository: $d}} end'
@@ -237,6 +255,18 @@ run_batch --check 11 12 15 --holder H1
 check_eq "an issue that no longer exists reads unknown, never free" unknown "$(verdict_of 12)"
 check_eq "a missing issue makes the batch exit 4" 4 "$RC"
 unset FAKE_MISSING_ISSUE
+
+############################################################################
+echo "== (1b) the owner's human-tasks list issue is never startable from a batch (#2539) =="
+reset_state
+mkdir -p "$STATE/i16"; echo Human-Tasks > "$STATE/i16/labels"            # not in the in-progress index
+run_batch --check 11 16 --holder H1
+check_eq "human-tasks issue absent from the index reads claimed, not unclaimed" claimed "$(verdict_of 16)"
+check_eq "the free issue beside it still reads unclaimed" unclaimed "$(verdict_of 11)"
+check_eq "a human-tasks issue makes batch --check exit 1" 1 "$RC"
+run_batch --claim 11 16 --holder H1
+check_eq "batch --claim never claims the human-tasks issue" 0 "$(marker_count 16)"
+check_eq "batch --claim still claims the free issue" 1 "$(marker_count 11)"
 
 ############################################################################
 echo "== (2) batch claim: four free + one held elsewhere =="
@@ -442,6 +472,27 @@ run_batch --check 303 --holder H1
 check_eq "a closed issue still in the label index is unknown, not claimed" unknown "$(verdict_of 303)"
 check_contains "and says it is closed" "closed" "$(field_of 303 reason)"
 unset FAKE_CLOSED_ISSUE
+
+############################################################################
+echo "== (8b) an all-numeric or boolean-looking --repo is sent as a raw string (issue #2332) =="
+field_count() { grep -cxF -- "$1" "$STATE/fields.log"; }
+for spec in "acme 1234" "1234 true"; do
+  read -r o r <<<"$spec"
+  reset_state
+  run_batch --check 311 --repo "$o/$r" --holder H1
+  check_eq "--repo $o/$r: exit 0" 0 "$RC"
+  check_eq "--repo $o/$r: the open issue reads unclaimed" unclaimed "$(verdict_of 311)"
+  check_eq "--repo $o/$r: owner sent once with -f" 1 "$(field_count "-f owner=$o")"
+  check_eq "--repo $o/$r: name sent once with -f" 1 "$(field_count "-f name=$r")"
+  check_eq "--repo $o/$r: no -F owner/name field" 0 "$(grep -cE '^(-F|--field) (owner|name)=' "$STATE/fields.log")"
+done
+reset_state
+SAVED_GH_REPO="${GH_REPO-__unset__}"; unset GH_REPO
+run_batch --check 312 --holder H1
+[[ "$SAVED_GH_REPO" != __unset__ ]] && export GH_REPO="$SAVED_GH_REPO"
+check_eq "no --repo: exit 0" 0 "$RC"
+check_eq "no --repo: owner stays a -F placeholder" 1 "$(field_count "-F owner={owner}")"
+check_eq "no --repo: name stays a -F placeholder" 1 "$(field_count "-F name={repo}")"
 
 ############################################################################
 echo "== (9) release: a claim swapped between the check and the release is left alone =="

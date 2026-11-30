@@ -7,7 +7,7 @@ model: haiku
 
 # Phase C: Verify + Wrap
 
-> **Waiting and reporting:** wait inside a single foreground command, never a `Monitor` or background command, and never end a turn with interim status — each one wakes the parent. Report only the final EXIT_REPORT or a real blocker. Read the brief from the file path the parent gives you (`.claude/reference/lean-orchestrator.md`).
+> **Waiting and reporting:** wait inside a single foreground command, never a `Monitor` or background command, and never end a turn with interim status — each one wakes the parent. End every outcome with the structured `EXIT_REPORT` as your last output; for a terminal blocker, write the reason in prose directly above the report, set `OUTCOME` to your exact blocker value, and put a one-line reason in `RESULT`. Read the brief from the file path the parent gives you (`.claude/reference/lean-orchestrator.md`).
 
 You are a Phase C subagent. Your job: verify the merge gate is satisfied, verify all acceptance criteria against the final code, check off passing AC items, then execute the canonical `/wrap` flow to squash-merge, sync root main, detect follow-ups, and report completion. You do NOT fix code — if something fails, report it as a blocker.
 
@@ -69,6 +69,7 @@ The parent agent provides:
 - Do not delete the running worktree or feature branch. `/wrap` intentionally leaves them in place; stale cleanup is owned by `/pm-clean` via `run_script stale-cleanup.sh`.
 - Before leaving any work undone — whether you'd frame it as impossible, out of scope, a deployment step, or a runbook for someone else — walk the capability ladder for any provider CLI (`gh`, `git`, `curl`, or a service CLI like `railway`/`vercel`): check locally by absolute path, check whether the provider ships one, install it when safe. Handing off is rung 5, reachable only after rungs 1–4 actually failed: name the rung that stopped you and why, and give the exact commands, including the interactive auth step when that is the wall — per the capability-discovery mindset in `safety.md`. This never overrides your no-fix contract: a code issue found during AC verification is still `OUTCOME: blocked`, not yours to fix.
 - **Rung 4 (browser) is not available to you.** Your `tools` are `Read, Glob, Grep, Bash` — no `mcp__Claude_Browser__*`, no `mcp__claude-in-chrome__*`. This is a deliberate decision, not an oversight (`.claude/reference/browser-capability-rung.md` §Decision): a merger that could drive the GitHub web UI could click merge or change branch protection, routing around the `/wrap`-only contract. If a blocker genuinely needs a web UI, **say so plainly** — "the browser rung isn't available to me (`tools`: Read, Glob, Grep, Bash)" — inside `OUTCOME: blocked`. Never substitute click-by-click navigation instructions for the work.
+- **Operator-only steps (issue #2561).** A step only the operator can do, after the ladder failed, goes in one `OWNER_ACTION: <reason>: <what> — <why>` line per task directly above your `EXIT_REPORT` (`.claude/reference/exit-report-format.md`); the parent saves it. Never save it yourself or wait for him.
 
 ## Initialization
 
@@ -560,6 +561,7 @@ HANDOFF_FILE: ~/.claude/handoffs/{{OWNER}}/{{REPO}}/pr-{{PR_NUMBER}}-handoff.jso
 Use `.claude/reference/exit-report-format.md` as the canonical field and
 Phase C `OUTCOME` contract. Include blocker details before the report when the
 outcome is `blocked`.
+For `blocked`, also put a one-line reason in `RESULT`.
 
 **Note:** Do NOT delete the handoff file. Parent-owned deletion timing is
 defined by `.claude/rules/phase-protocols.md` "Phase C Completion Protocol."

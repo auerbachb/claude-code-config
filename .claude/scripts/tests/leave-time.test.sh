@@ -690,8 +690,12 @@ require_text .claude/reference/session-state-schema.json \
 # directive must sit inside Step 6 and after the sleep loop it configures.
 require_order "$LEAVE_SKILL" '## Step 6:' \
   'while sleep "$WINDDOWN_SLEEP"' \
-  'Pass `persistent: true` and description `leave-time wind-down`' \
-  'the persistent-Monitor directive must sit with the arm block it configures, not float in the file'
+  'Monitor schema lists it, and description `leave-time wind-down`' \
+  'the Monitor directive must sit with the arm block it configures, not float in the file'
+require_order "$LEAVE_SKILL" '## Step 6:' \
+  'Pass `timeout_ms` at the runtime maximum' \
+  '**remaining** time' \
+  'leave-by must arm at the maximum timeout_ms and re-arm an expired wind-down for the remaining time (Issue #2201)'
 require_text "$LEAVE_SKILL" 'Never `CronCreate`' \
   'leave-by must forbid CronCreate for the wind-down wake'
 require_text "$LEAVE_SKILL" 'never a chain' \
@@ -1211,7 +1215,7 @@ require_text "$LEAVE_SKILL" '**Source gate, before any mode but `--checkin` proc
   'the live-user source gate must run before arming, not only before a countermand'
 require_text .claude/skills/wave/SKILL.md 'never a literal time' \
   '/wave must render the deadline clock from deadline_epoch, not hard-code one'
-require_text .claude/reference/README.md '`leave-time.md`' \
+require_text .claude/reference/catalog/workflow-pm-helpers.md '`leave-time.md`' \
   'the new reference doc must be registered in the reference catalog'
 require_text "$LEAVE_SKILL" 'it never proceeds on the stale deadline' \
   'a countermand during the runway must re-plan'

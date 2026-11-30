@@ -34,6 +34,7 @@ The hook queues a question only while a desk is **live**: a registered control s
 | `sweep.md` | The end-of-day sweep at `eod_time` (the `eod` event) or on `sweep`: everything still open as one numbered list, then the paper export (`export`, #1759) | #1784 |
 | `attention.md` | The weekly attention report: `report` (`report <YYYY-MM-DD>` for another week), one page from the events table, offered once a week after Friday's end-of-day sweep | #1771 |
 | `todo.md` | The operator's own to-do layer on items: `tag`, `untag`, `note`, `unnote`, `snooze … until\|for …`, `unsnooze`, `mine D-<n> 1-5\|off`, and `my list` (by personal priority, then age; snoozed items hidden until their time). Not `/pm`'s priorities | #1769 |
+| `tasks.md` | `tasks`: the operator's open human tasks across repos (what only a person can do, why, and where it came from), read from `owner-task.sh`; read-only, nothing stored | #2542 |
 | `checkin.md` | The morning check-in (the `morning` event, `check-in`, or a new plan with none today): hours at the desk, energy, plans, and yesterday's measured pace set today's reading budget; `budget?` | #1770 |
 | `export.md` | Paper: `export` (after a sweep, that sweep's set), `export decisions`, `export reviews` (`level 1`, `today`), `export D-43 R-9 …`, any of them `… to <path>.pdf`: a numbered PDF whose numbers are a set's, Markdown when no PDF renderer is installed | #1759 |
 | `import.md` | Paper replies: `import <scan.pdf>`, preview before confirming marked answers and comments | #1764 |
@@ -104,7 +105,7 @@ done
    ```
 
    An `error` line → the same "not started" report as step 3, and stop. Exit 4 → the cadence (or another argument) was refused: report its one stderr line as "not started", and stop. Nothing is armed. An `eod` line (a desk started after `eod_time` that has not swept today) → after the start report, show the sweep (`sweep.md`). A `morning` line (the day's first desk, from 04:00 until `eod_time`) → after the start report, show the morning check-in (`checkin.md`) before the backlog of step 8.
-6. **Arm the Monitor** using the validated initial hold from step 3. The seed records an evidenced held start; step 8 still checks the current hold before displaying anything. Arm with `persistent: true`, description `Desk tick`, and the longest `timeout_ms` the tool allows. Write `DESK`, `SID`, `GEN`, cadence and `DEFAULT` literally, and fill `<HELD_FLAG>` with exactly `--held` or the empty string from step 3:
+6. **Arm the Monitor** using the validated initial hold from step 3. The seed records an evidenced held start; step 8 still checks the current hold before displaying anything. Arm with description `Desk tick`, the longest `timeout_ms` the tool allows, and `persistent: true` only if the Monitor schema lists it (the desktop Monitor has no such parameter — `.claude/reference/monitor-expiry.md`). Write `DESK`, `SID`, `GEN`, cadence and `DEFAULT` literally, and fill `<HELD_FLAG>` with exactly `--held` or the empty string from step 3:
 
    <!-- test-anchor: desk-monitor -->
 
@@ -147,7 +148,7 @@ Each stdout line of the loop arrives as a notification. A line whose generation 
 | `desk-tick <GEN> replaced` | Another session registered as the desk. The loop has exited. Write `.desk=null` (skip with `SESSION_STATE_SH` empty), say `The desk moved to another session; this one has stopped ticking.`, and arm nothing |
 | `desk-tick <GEN> error <cmd> exit <n>: <line>` | One line, action first: `Desk can't reach the store (<cmd> exit <n>) — still retrying every <N> min; once the last tick is older than the live-desk bound (15 min by default), worker threads show their own menus again.` The loop keeps going |
 | `desk-tick <GEN> recovered` | One line: `Store reachable again — desk live.` |
-| The Monitor exited or expired | Re-arm: steps 5–7 with a new generation (no new registration; `register-control` is only for start) |
+| The Monitor exited or expired | Re-arm: steps 5–7 with a new generation (no new registration; `register-control` is only for start). Expiry contract: `.claude/reference/monitor-expiry.md` |
 
 A quiet tick prints nothing, and the desk says nothing about it.
 
@@ -166,6 +167,7 @@ Read each operator message in this order:
    **`report`** (`report <YYYY-MM-DD>` for the week holding that day), as the whole message → load `attention.md`: the weekly attention report (#1771). Any time, like `history`, and nothing goes to the store.
    **An interrupt verb** as the whole message — `away`, `available` (`back` outside a discussion), `focus until <time>`, `focus for <N> min`, `focus off`, or `interrupts?` — or **feedback tags**, a message whose every pair is `<n|D-id>: not important`, `should have defaulted`, or `good interrupt` → load `interrupts.md`. Also at any time, and checked before any typed reply or long-form answer: a tag is never an answer.
    **A to-do verb** as the whole message — `tag`, `untag`, `note`, `unnote`, `snooze`, `unsnooze`, or `mine` followed by an item id (`D-<n>` or `R-<n>`), or `my list` (`my list all`, `my list snoozed`, `my list tag <word>`) → load `todo.md`. Also at any time; a waiting long-form prompt keeps waiting and is shown again after, and a to-do verb is never an answer.
+   **A tasks verb** as the whole message — `tasks`, `tasks?`, `human tasks`, or `my tasks` → load `tasks.md` (#2542). Also at any time; a waiting long-form prompt keeps waiting and is shown again after, and it stores nothing.
    **A check-in verb** as the whole message — `check-in`, `checkin`, or `budget?` — or, **while a morning check-in card waits for its reply**, a message `desk.jq`'s `checkin_parse` reads as one (`4, ok, the PRD until noon`; `skip`) → load `checkin.md` (#1770). Also at any time; a message it does not read as a reply goes on down this list, and the card keeps waiting.
 2. **`idea: …`**, **`file: …`**, or **`repo: …`** (any case) → load `ideas.md`. Like `show`, it works at any time; a waiting long-form prompt's card is printed again afterwards.
 3. **`discuss`**, `discuss <n>`, or `discuss D-<id>` → load `discuss.md`.

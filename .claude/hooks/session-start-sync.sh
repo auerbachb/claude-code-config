@@ -10,6 +10,27 @@
 hook_stdin=$(cat)
 session_source=$(jq -r '.source // empty' <<<"$hook_stdin" 2>/dev/null)
 
+# --- Session-id handoff for the silence ceiling (Issue #2201) ---
+# Bash and Monitor commands often run without CLAUDE_SESSION_ID, so a bare
+# `bgwork-ceiling.sh --arm-command` could not name the session the arm hook
+# keys on. Where the host offers CLAUDE_ENV_FILE, append a validated export of
+# this payload's id, for EVERY source (a resumed/forked/compacted session must
+# not inherit a parent's value). Append only, never truncate. The id alphabet
+# is checked, so single-quoting cannot be broken out of. No CLAUDE_ENV_FILE
+# (e.g. the desktop app) is a supported degraded mode: the script then refuses
+# loudly instead of guessing (.claude/reference/monitor-expiry.md).
+_bgceiling_notice=""
+if [[ -n "${CLAUDE_ENV_FILE:-}" ]]; then
+  _bg_sid=$(jq -r '.session_id // empty' <<<"$hook_stdin" 2>/dev/null)
+  if [[ ${#_bg_sid} -ge 1 && ${#_bg_sid} -le 256 && "$_bg_sid" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    if ! printf "\nexport CLAUDE_BGCEILING_SESSION_ID='%s'\n" "$_bg_sid" >> "$CLAUDE_ENV_FILE" 2>/dev/null; then
+      _bgceiling_notice="SESSION ID HANDOFF DEGRADED: could not append to CLAUDE_ENV_FILE, so a bare bgwork-ceiling.sh --arm-command will refuse; use the exact command from the bgwork-ceiling hook advisory."
+    fi
+  else
+    _bgceiling_notice="SESSION ID HANDOFF DEGRADED: the SessionStart payload carried no usable session_id, so a bare bgwork-ceiling.sh --arm-command will refuse; use the exact command from the bgwork-ceiling hook advisory."
+  fi
+fi
+
 # Whether the config-sync lock had to be WAITED for. Set at the acquire below
 # from state-lock.sh's own STATE_LOCK_WAITED, and read by the restart-marker
 # clear near the end: waiting is unambiguous evidence that another sync was in
@@ -1054,6 +1075,65 @@ if [[ -f "$reconcile_script" ]]; then
   fi
 fi
 
+# Age-cadence compaction of session-state.json (issue #2433). Runs after the
+# config-sync lock is released and after the reconcile pass, for EVERY source
+# (compaction is local and never touches live or protected records). Detached
+# and never waited on, so it spends none of the hook's tail reserve. Gated by
+# the compactor's stamp (last successful run): due when absent or older than
+# CLAUDE_STATE_COMPACT_CADENCE_SECS (default 86400). A run that hits the state
+# lock (exit 6) leaves the stamp alone, so the next trigger retries.
+# CLAUDE_STATE_COMPACT_BIN overrides the compactor path (tests).
+_compact_bin="${CLAUDE_STATE_COMPACT_BIN:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" 2>/dev/null && pwd)/session-state-compact.sh}"
+_compact_state="${HOME:-}/.claude/session-state.json"
+_compact_cadence="${CLAUDE_STATE_COMPACT_CADENCE_SECS:-86400}"
+case "$_compact_cadence" in ''|*[!0-9]*) _compact_cadence=86400 ;; esac
+# A run guard younger than 10 minutes means a compactor is (or just was)
+# running. An older one, or one whose published owner pid is dead — left by a
+# killed compactor — must not block the spawn: the compactor itself is the
+# only code that reclaims it (same rules as its own reclaim).
+_compact_guard_busy=0
+if [[ -d "$_compact_state.compact.run" ]]; then
+  _compact_g="$(stat -c %Y "$_compact_state.compact.run" 2>/dev/null)"
+  [[ "$_compact_g" =~ ^[0-9]+$ ]] || _compact_g="$(stat -f %m "$_compact_state.compact.run" 2>/dev/null)"
+  if [[ ! "$_compact_g" =~ ^[0-9]+$ ]] || (( $(date +%s) - _compact_g < 600 )); then
+    _compact_guard_busy=1
+  fi
+  # A published owner pid that is gone means the compactor died: not busy,
+  # whatever the guard's age (the compactor reclaims a dead owner's guard).
+  _compact_gpid="$(cat "$_compact_state.compact.run/pid" 2>/dev/null || true)"
+  if [[ "$_compact_gpid" =~ ^[0-9]+$ ]] && ! kill -0 "$_compact_gpid" 2>/dev/null; then
+    _compact_guard_busy=0
+  fi
+fi
+if [[ -n "${HOME:-}" && -x "$_compact_bin" && -f "$_compact_state" \
+      && "${CLAUDE_STATE_COMPACT_AUTO:-1}" != 0 && "$_compact_guard_busy" == 0 ]]; then
+  _compact_due=1
+  if [[ -f "$_compact_state.compact.stamp" ]]; then
+    _compact_m="$(stat -c %Y "$_compact_state.compact.stamp" 2>/dev/null)"
+    [[ "$_compact_m" =~ ^[0-9]+$ ]] || _compact_m="$(stat -f %m "$_compact_state.compact.stamp" 2>/dev/null)"
+    if [[ "$_compact_m" =~ ^[0-9]+$ ]] && (( $(date +%s) - _compact_m < _compact_cadence )); then
+      _compact_due=0
+    fi
+  fi
+  if [[ "$_compact_due" == 1 ]]; then
+    ( unset CLAUDE_STATE_LOCK_HELD CLAUDE_STATE_LOCK_TOKEN
+      nohup "$_compact_bin" --apply --state-file "$_compact_state" --if-due "$_compact_cadence" \
+        --lock-timeout 5 --trigger session-start >> "$_compact_state.compact.log" 2>&1 < /dev/null & ) 2>/dev/null
+  fi
+fi
+
+# Stale lock-aside sweep (issue #2402). A lock released or broken by a process
+# killed mid-delete leaves a `<state>.lock.rel.*` / `.lock.stale.*` directory
+# behind for good. Detached, never waited on, every source; it only removes
+# validated asides older than an hour (state-lock.sh state_lock_sweep_asides)
+# and logs only when it found something. CLAUDE_STATE_LOCK_SWEEP_AUTO=0
+# disables it; CLAUDE_STATE_LOCK_SWEEP_BIN overrides the path (tests).
+_sweep_bin="${CLAUDE_STATE_LOCK_SWEEP_BIN:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" 2>/dev/null && pwd)/state-lock-sweep.sh}"
+if [[ -n "${HOME:-}" && -x "$_sweep_bin" && "${CLAUDE_STATE_LOCK_SWEEP_AUTO:-1}" != 0 ]]; then
+  ( nohup "$_sweep_bin" --apply --quiet --state-file "$HOME/.claude/session-state.json" \
+      >> "$HOME/.claude/session-state.json.sweep.log" 2>&1 < /dev/null & ) 2>/dev/null
+fi
+
 # Fold symlink-publish notices into the notices variable before sanitization so
 # they reach the user when no other notices are present.
 if [[ -n "$_agents_notices" ]]; then
@@ -1088,6 +1168,12 @@ ${notices}"
   else
     notices="$_config_sync_notice"
   fi
+fi
+
+if [[ -n "$_bgceiling_notice" ]]; then
+  notices="${notices:+$notices
+
+}${_bgceiling_notice}"
 fi
 
 # Strip control characters before they reach jq. `$errors` carries raw git

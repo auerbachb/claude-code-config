@@ -11,12 +11,15 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 |--------|---------|
 <!-- catalog:rows:begin -->
 | [active-work-cap.sh](../active-work-cap.sh) | Repo-wide budget for simultaneously active coding work — resolves `ACTIVE_WORK_CAP` and the per-thread `PIPELINE_CEILING`, counts open PRs + live chips + pre-PR pipelines, emits `FREE` for batch chip emitters |
+| [away-log.sh](../away-log.sh) | Away log: while the operator is away a thread writes nothing to chat and appends each would-be message here; /back reads it |
+| [back-report.sh](../back-report.sh) | /back's data in one JSON object: open questions and Desk Decisions, open human tasks, and a digest of GitHub, stoppage and pipeline activity since the away declaration; an unreadable source is named, never read as empty |
 | [bgwork-ceiling.sh](../bgwork-ceiling.sh) | Hard ceiling on chat silence while background work (subagents, watchers) runs |
 | [gh-window.sh](../gh-window.sh) | GitHub date-window builder (ET-anchored, macOS + GNU dual-syntax) |
 | [install-backfill-review.sh](../install-backfill-review.sh) | Register the overnight backfill review (`backfill-review.sh --repo-dir <checkout>`) as a macOS launchd LaunchAgent — every `--interval` seconds (default 1800); the runner gates on its own quiet window |
 | [install-config-sync.sh](../install-config-sync.sh) | Register the per-machine config sync (`claude-config-sync.sh`) as a macOS launchd LaunchAgent — one run at login, then every `--interval` seconds |
 | [install-silence-watchdog.sh](../install-silence-watchdog.sh) | Install the macOS launchd watchdog that monitors Claude heartbeat files |
 | [install-workspace-sweep.sh](../install-workspace-sweep.sh) | Install the daily finished-worktree LaunchAgent, with a side-effect-free dry run |
+| [monitor-quiet-tick.sh](../monitor-quiet-tick.sh) | Keep a /babysit-pr or /pm day Monitor silent on an unchanged tick while advancing its streak counters shell-side; emit on change, threshold or error |
 | [off-peak-minute.sh](../off-peak-minute.sh) | Deterministic per-repo off-peak cron minute selector for CronCreate jobs |
 | [overrun-check.sh](../overrun-check.sh) | Per-pipeline planning-bound breach check for the monitor loop; emits one alert line on the first breach only |
 | [phone-push-wait.sh](../phone-push-wait.sh) | Phone push for a parked step: arm a delay, push once if still unanswered, record a miss |

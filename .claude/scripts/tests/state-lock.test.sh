@@ -528,6 +528,509 @@ check_eq "a library that is only sourced starts with no acquisition in effect" "
   "$(bash -c 'source "$1"; printf "[%s]" "$STATE_LOCK_WAITED"' _ "$LOCK_LIB")"
 rm -rf "$LOCK_DIR"
 
+# ---------------------------------------------------------------------------
+# issue #2433: truthful timeout diagnostics and a bounded deadline.
+# ---------------------------------------------------------------------------
+# contend <state-file> <timeout>: one acquire attempt in a child; prints
+# "rc=<n>" on stdout line 1, then the child's stderr, plus "self=<pid>@<host>"
+# so the tests can prove the waiter's own identity is never reported.
+contend() {
+  bash -c 'source "$1"; state_lock_acquire "$2" "$3" 2>&1; rc=$?
+           printf "rc=%s\nself=%s@%s\n" "$rc" "$$" "$(_state_lock_hostname)"' \
+    _ "$LOCK_LIB" "$1" "$2"
+}
+
+echo
+echo "== issue #2433: a real holder is named by pid and host in one line =="
+reset_state
+run --set '.held_by_real="yes"'
+BEFORE="$(cat "$STATE_FILE")"
+H2433="$TMP_HOME/h2433"; rm -rf "$H2433"; mkdir -p "$H2433"
+bash -c 'source "$1"; state_lock_acquire "$2" 5 || exit 6; : > "$3/held"
+         while [[ ! -e "$3/release" ]]; do sleep 0.05; done
+         state_lock_release' _ "$LOCK_LIB" "$STATE_FILE" "$H2433" &
+HOLDER=$!
+wait_for "$H2433/held"
+HPID="$(sed -n 's/^pid=//p' "$LOCK_DIR/owner")"
+HHOST="$(sed -n 's/^host=//p' "$LOCK_DIR/owner")"
+HTOKEN="$(sed -n 's/^token=//p' "$LOCK_DIR/owner")"
+OUT="$(contend "$STATE_FILE" 1)"
+MSG="$(grep 'timed out' <<<"$OUT")"
+SELF="$(sed -n 's/^self=//p' <<<"$OUT")"
+check_eq "contender exits 6" "rc=6" "$(grep '^rc=' <<<"$OUT")"
+check_eq "published host is non-empty" "1" "$([[ -n "$HHOST" ]] && echo 1 || echo 0)"
+check_eq "message names the holder pid and host" "1" "$(grep -cF "held by pid $HPID on $HHOST (cmd " <<<"$MSG")"
+check_eq "diagnostic is exactly one stderr line" "1" "$(grep -vc '^rc=\|^self=' <<<"$OUT")"
+check_eq "message never names the waiter's own pid" "0" "$(grep -cF "pid ${SELF%@*} " <<<"$MSG")"
+check_eq "legacy substrings preserved" "1" "$(grep -c 'timed out after 1s waiting.*refusing to write unserialized' <<<"$MSG")"
+check_eq "holder token unchanged" "$HTOKEN" "$(sed -n 's/^token=//p' "$LOCK_DIR/owner")"
+check_eq "state bytes unchanged" "$BEFORE" "$(cat "$STATE_FILE")"
+: > "$H2433/release"; wait "$HOLDER" 2>/dev/null
+
+echo
+echo "== issue #2433: an ownerless fresh lock reports pid unknown with a reason =="
+reset_state
+mkdir -p "$LOCK_DIR"
+OUT="$(contend "$STATE_FILE" 1)"
+MSG="$(grep 'timed out' <<<"$OUT")"
+SELF="$(sed -n 's/^self=//p' <<<"$OUT")"
+check_eq "contender exits 6" "rc=6" "$(grep '^rc=' <<<"$OUT")"
+check_eq "message says pid unknown with the ownerless reason" "1" \
+  "$(grep -c 'held by pid unknown on unknown (owner not published or unreadable; lock age [0-9]*s)' <<<"$MSG")"
+check_eq "message never names the waiter's own pid" "0" "$(grep -cF "pid ${SELF%@*} " <<<"$MSG")"
+check_eq "no empty pid/host fields" "0" "$(grep -c 'pid  on \|on )' <<<"$MSG")"
+check_eq "the fresh ownerless lock was NOT broken" "1" "$([[ -d "$LOCK_DIR" ]] && echo 1 || echo 0)"
+rm -rf "$LOCK_DIR"
+
+echo
+echo "== issue #2433: a holder that vanished mid-wait is reported as last observed =="
+reset_state
+plant_lock 4242 "$(date +%s)"
+# 4242 is not a live pid on most hosts — make the pid check meaningless by
+# planting a foreign host, so only the (fresh) age rule applies.
+sed -i.bak 's/^host=.*/host=foreign-host-2433/' "$LOCK_DIR/owner"; rm -f "$LOCK_DIR/owner.bak"
+# Start the contender FIRST (it samples the owner on its first lost poll),
+# and only then remove the owner file, so the sample cannot be skipped.
+( contend "$STATE_FILE" 3 > "$TMP_HOME/vanish.out" 2>&1 ) &
+VPID=$!
+sleep 1
+rm -f "$LOCK_DIR/owner"
+wait "$VPID"
+OUT="$(cat "$TMP_HOME/vanish.out")"
+MSG="$(grep 'timed out' <<<"$OUT")"
+check_eq "contender exits 6" "rc=6" "$(grep '^rc=' <<<"$OUT")"
+check_eq "labelled last observed with the vanished holder's fields" "1" \
+  "$(grep -c 'last observed held by pid 4242 on foreign-host-2433 ([0-9]*s ago)' <<<"$MSG")"
+check_eq "no mixed current-holder form" "0" "$(grep -c '(cmd ' <<<"$MSG")"
+rm -rf "$LOCK_DIR"
+
+echo
+echo "== issue #2433: an ownerless holder that left is contention, not a creation failure =="
+reset_state
+SHIM2="$TMP_HOME/mkdir-shim-seen"; rm -rf "$SHIM2"; mkdir -p "$SHIM2"
+REAL_MKDIR="$(command -v mkdir)"
+# The lock mkdir always fails here, so the contender can never take the lock
+# that the test planted and then removed.
+cat > "$SHIM2/mkdir" <<SH
+#!/bin/bash
+for a in "\$@"; do case "\$a" in *.lock) exit 1 ;; esac; done
+exec "$REAL_MKDIR" "\$@"
+SH
+chmod +x "$SHIM2/mkdir"
+mkdir -p "$LOCK_DIR"
+( PATH="$SHIM2:$PATH" contend "$STATE_FILE" 2 > "$TMP_HOME/seen.out" 2>&1 ) &
+SPID=$!
+sleep 0.7
+rm -rf "$LOCK_DIR"
+wait "$SPID"
+check_eq "not misreported as a creation failure" "0" "$(grep -c 'not contention' "$TMP_HOME/seen.out")"
+check_eq "reported as a holder that released unobserved" "1" \
+  "$(grep -c 'held by pid unknown on unknown (holder released before its owner was observed)' "$TMP_HOME/seen.out")"
+
+echo
+echo "== issue #2433: a lock mkdir that fails without contention says so =="
+reset_state
+SHIM="$TMP_HOME/mkdir-shim"; rm -rf "$SHIM"; mkdir -p "$SHIM"
+REAL_MKDIR="$(command -v mkdir)"
+cat > "$SHIM/mkdir" <<SH
+#!/bin/bash
+for a in "\$@"; do case "\$a" in *.lock) exit 1 ;; esac; done
+exec "$REAL_MKDIR" "\$@"
+SH
+chmod +x "$SHIM/mkdir"
+OUT="$(PATH="$SHIM:$PATH" contend "$STATE_FILE" 1)"
+MSG="$(grep 'timed out' <<<"$OUT")"
+check_eq "contender exits 6" "rc=6" "$(grep '^rc=' <<<"$OUT")"
+check_eq "message classifies it as not contention" "1" \
+  "$(grep -c 'held by pid unknown on unknown (lock directory could not be created; not contention)' <<<"$MSG")"
+
+echo
+echo "== issue #2433: the deadline bounds a parent that cannot be created =="
+BLOCKER="$TMP_HOME/blocker-file"; : > "$BLOCKER"
+# Watchdog: a regression retries parent creation forever, so bound the child.
+( contend "$BLOCKER/sub/state.json" 1 > "$TMP_HOME/parent.out" 2>&1 ) &
+PPID_C=$!
+T0=$SECONDS
+while kill -0 "$PPID_C" 2>/dev/null && (( SECONDS - T0 < 15 )); do sleep 0.1; done
+ELAPSED=$(( SECONDS - T0 ))
+kill -9 "$PPID_C" 2>/dev/null; wait "$PPID_C" 2>/dev/null
+OUT="$(cat "$TMP_HOME/parent.out")"
+check_eq "exits 6" "rc=6" "$(grep '^rc=' <<<"$OUT")"
+check_eq "names the parent-creation failure as not contention" "1" \
+  "$(grep -c 'parent directory .* could not be created; not contention' <<<"$OUT")"
+check_eq "returns within timeout + margin (<=4s)" "1" "$(( ELAPSED <= 4 ))"
+
+echo
+echo "== issue #2433: the deadline bounds a stale break that keeps failing =="
+RO="$TMP_HOME/ro-parent"; rm -rf "$RO"; mkdir -p "$RO/state.json.lock"
+{ printf 'pid=1\n'; printf 'host=foreign-host-2433\n'; printf 'epoch=1\n'; } > "$RO/state.json.lock/owner"
+chmod 555 "$RO"
+if touch "$RO/probe" 2>/dev/null; then
+  # root (or similar) ignores directory write permission, so the break would
+  # succeed and the case would test nothing. Skip rather than fail falsely.
+  rm -f "$RO/probe"
+  echo "skip — directory permissions are not enforced for this user"
+else
+  # Watchdog: a regression loops forever here, so bound the child externally.
+  ( contend "$RO/state.json" 1 > "$TMP_HOME/ro.out" 2>&1 ) &
+  CPID=$!
+  T0=$SECONDS
+  while kill -0 "$CPID" 2>/dev/null && (( SECONDS - T0 < 15 )); do sleep 0.1; done
+  ELAPSED=$(( SECONDS - T0 ))
+  kill -9 "$CPID" 2>/dev/null; wait "$CPID" 2>/dev/null
+  check_eq "(setup) the stale lock could not be broken" "1" "$([[ -d "$RO/state.json.lock" ]] && echo 1 || echo 0)"
+  check_eq "exits 6" "rc=6" "$(grep '^rc=' "$TMP_HOME/ro.out")"
+  check_eq "returns within timeout + margin (<=4s)" "1" "$(( ELAPSED <= 4 ))"
+fi
+chmod 755 "$RO"
+rm -rf "$RO"
+
+echo
+echo "== issue #2433: a free lock is still acquired immediately (positive control) =="
+reset_state
+check_eq "free lock: rc 0, not waited" "rc=0 waited=0" "$(probe "$STATE_FILE" 5 2>&1)"
+rm -rf "$LOCK_DIR"
+
+echo
+echo "== issue #2433: a newline in HOSTNAME cannot inject owner-file records =="
+reset_state
+OUT="$(HOSTNAME=$'evil\ntoken=forged' bash -c '
+  source "$1"; state_lock_acquire "$2" 5 || exit 6
+  printf "%s|" "$(grep -c "^token=" "$2.lock/owner")" "$(grep "^host=" "$2.lock/owner")"
+  state_lock_release
+  [[ -d "$2.lock" ]] && echo leaked || echo released' _ "$LOCK_LIB" "$STATE_FILE")"
+check_eq "one token line, host truncated at the newline, lock released" "1|host=evil|released" "$OUT"
+rm -rf "$LOCK_DIR"
+
+echo
+echo "== issue #2460: a paused cleaner must not remove a successor's fresh lock =="
+# Forced interleaving: cleaner B judges the lock stale and pauses; cleaner A
+# breaks it and re-takes it; B resumes. B must not remove A's lock.
+# LIB_UNDER_TEST lets the same scenarios be pointed at an older copy of the
+# library to confirm they fail there.
+LIB_UNDER_TEST="${STATE_LOCK_LIB_UNDER_TEST:-$LOCK_LIB}"
+SYNC="$TMP_HOME/sync"
+wait_for() { local i; for i in $(seq 1 200); do [[ -e "$1" ]] && return 0; sleep 0.05; done; return 1; }
+make_dead_lock() {   # lock held by a long-dead pid on this host
+  mkdir -p "$LOCK_DIR"
+  printf 'pid=999999\nhost=%s\nepoch=%s\nstarted=x\ncmd=t\ntoken=OLD\n' \
+    "${HOSTNAME:-$(hostname)}" "$(date +%s)" > "$LOCK_DIR/owner"
+}
+reset_state; rm -rf "$SYNC"; mkdir -p "$SYNC"
+make_dead_lock
+( SYNC="$SYNC" bash -c '
+    source "$1"
+    eval "$(declare -f _state_lock_is_stale | sed "1s/.*/_orig_is_stale ()/")"
+    calls=0
+    _state_lock_is_stale() {
+      _orig_is_stale "$@"; local rc=$?
+      calls=$((calls + 1))
+      if (( calls == 1 )); then touch "$SYNC/judged"; while [[ ! -e "$SYNC/go" ]]; do sleep 0.05; done; fi
+      return $rc
+    }
+    _state_lock_break "$2" 120; echo "rc=$?" > "$SYNC/b.rc"
+  ' _ "$LIB_UNDER_TEST" "$LOCK_DIR" 2>/dev/null ) &
+B_PID=$!
+wait_for "$SYNC/judged" || echo "FAIL — cleaner B never reached its pause point"
+( SYNC="$SYNC" bash -c '
+    source "$1"
+    state_lock_acquire "$2" 10 || exit 9
+    printf "%s" "$STATE_LOCK_TOKEN" > "$SYNC/a.token"
+    touch "$SYNC/a.held"
+    while [[ ! -e "$SYNC/a.release" ]]; do sleep 0.05; done
+    state_lock_release
+  ' _ "$LIB_UNDER_TEST" "$STATE_FILE" 2>/dev/null ) &
+A_PID=$!
+wait_for "$SYNC/a.held" || echo "FAIL — cleaner A never re-took the lock"
+touch "$SYNC/go"
+wait "$B_PID" 2>/dev/null
+check_eq "A's fresh lock still exists after B resumed" "1" "$([[ -d "$LOCK_DIR" ]] && echo 1 || echo 0)"
+check_eq "the surviving lock is A's instance (token unchanged)" "$(cat "$SYNC/a.token" 2>/dev/null)" \
+  "$(sed -n 's/^token=//p' "$LOCK_DIR/owner" 2>/dev/null)"
+check_eq "B abandoned the break (non-zero rc)" "rc=1" "$(cat "$SYNC/b.rc" 2>/dev/null)"
+touch "$SYNC/a.release"; wait "$A_PID" 2>/dev/null
+check_eq "A released cleanly; no lock or gate left behind" "0" \
+  "$([[ -e "$LOCK_DIR" || -e "$LOCK_DIR.gate" ]] && echo 1 || echo 0)"
+
+echo
+echo "== issue #2460: an older writer must not commit over a newer one =="
+# Writer W1 passes its ownership check and pauses inside the commit `mv`
+# (shadowed below). The lock is aged so a second writer W2 considers it
+# stale. W2 must NOT be able to break in and commit; once W1 lands, W2's
+# newer value is the one that survives.
+DEST="$TMP_HOME/protected.json"
+reset_state; rm -rf "$SYNC"; mkdir -p "$SYNC"; echo '"initial"' > "$DEST"
+( SYNC="$SYNC" DEST="$DEST" LOCK_DIR="$LOCK_DIR" bash -c '
+    source "$1"
+    state_lock_acquire "$2" 10 || exit 9
+    sed -i.bak "s/^epoch=.*/epoch=1/" "$LOCK_DIR/owner"; rm -f "$LOCK_DIR/owner.bak"
+    printf "\"old\"\n" > "$DEST.w1"
+    mv() {
+      if [[ "$1" == "$DEST.w1" ]]; then
+        touch "$SYNC/w1.in_commit"
+        while [[ ! -e "$SYNC/w1.go" ]]; do sleep 0.05; done
+      fi
+      command mv "$@"
+    }
+    state_lock_commit "$DEST.w1" "$DEST"; echo "rc=$?" > "$SYNC/w1.rc"
+    state_lock_release
+  ' _ "$LIB_UNDER_TEST" "$STATE_FILE" 2>/dev/null ) &
+W1_PID=$!
+wait_for "$SYNC/w1.in_commit" || echo "FAIL — W1 never reached its commit"
+OUT_W2="$(bash -c '
+    source "$1"
+    state_lock_acquire "$2" 2; rc=$?
+    if [[ $rc -eq 0 ]]; then printf "\"new\"\n" > "$3.w2"; state_lock_commit "$3.w2" "$3"; state_lock_release; fi
+    echo "acquire_rc=$rc"
+  ' _ "$LIB_UNDER_TEST" "$STATE_FILE" "$DEST" 2>/dev/null)"
+check_eq "W2 cannot break the lock while W1 is mid-commit" "acquire_rc=6" "$OUT_W2"
+touch "$SYNC/w1.go"; wait "$W1_PID" 2>/dev/null
+check_eq "W1's commit landed" "rc=0" "$(cat "$SYNC/w1.rc" 2>/dev/null)"
+check_eq "W1's value is on disk, nothing overwrote it behind its back" '"old"' "$(cat "$DEST")"
+OUT_W2="$(bash -c '
+    source "$1"
+    state_lock_acquire "$2" 10 || exit 9
+    printf "\"new\"\n" > "$3.w2"; state_lock_commit "$3.w2" "$3"; echo "commit_rc=$?"; state_lock_release
+  ' _ "$LIB_UNDER_TEST" "$STATE_FILE" "$DEST" 2>/dev/null)"
+check_eq "W2 commits after W1 released" "commit_rc=0" "$OUT_W2"
+check_eq "the newer state survives" '"new"' "$(cat "$DEST")"
+check_eq "no gate directory left behind" "0" "$([[ -e "$LOCK_DIR.gate" ]] && echo 1 || echo 0)"
+
+echo
+echo "== issue #2460: a writer broken BEFORE its commit is refused, newer state kept =="
+reset_state; rm -rf "$SYNC"; mkdir -p "$SYNC"; echo '"initial"' > "$DEST"
+( SYNC="$SYNC" DEST="$DEST" LOCK_DIR="$LOCK_DIR" bash -c '
+    source "$1"
+    state_lock_acquire "$2" 10 || exit 9
+    sed -i.bak "s/^epoch=.*/epoch=1/" "$LOCK_DIR/owner"; rm -f "$LOCK_DIR/owner.bak"
+    printf "\"old\"\n" > "$DEST.w1"
+    touch "$SYNC/w1.ready"
+    while [[ ! -e "$SYNC/w1.go" ]]; do sleep 0.05; done
+    state_lock_commit "$DEST.w1" "$DEST"; echo "rc=$?" > "$SYNC/w1.rc"
+  ' _ "$LIB_UNDER_TEST" "$STATE_FILE" 2>/dev/null ) &
+W1_PID=$!
+wait_for "$SYNC/w1.ready" || echo "FAIL — W1 never became ready"
+bash -c '
+    source "$1"
+    state_lock_acquire "$2" 10 || exit 9
+    printf "\"new\"\n" > "$3.w2"; state_lock_commit "$3.w2" "$3"; state_lock_release
+  ' _ "$LIB_UNDER_TEST" "$STATE_FILE" "$DEST" 2>/dev/null
+touch "$SYNC/w1.go"; wait "$W1_PID" 2>/dev/null
+check_eq "stale W1 refused (exit 6)" "rc=6" "$(cat "$SYNC/w1.rc" 2>/dev/null)"
+check_eq "newer state survives" '"new"' "$(cat "$DEST")"
+
+echo
+echo "== issue #2460: an aged gate is reaped only when its holder is gone =="
+# A commit stalled mid-gate (SIGSTOP, suspended laptop) keeps its gate however
+# old it gets; only a dead holder's gate, or a pid-less one past the stale age,
+# may be removed.
+GATE="$LOCK_DIR.gate"
+# Bounded: a library that spins on an unremovable gate reports "hung", not a stalled suite.
+gate_try() {
+  local out="$SYNC/gate_try.out" p i
+  : > "$out"
+  bash -c 'source "$1"; _state_lock_gate_take "$2" 0 && echo taken || echo refused' \
+    _ "$LIB_UNDER_TEST" "$LOCK_DIR" > "$out" 2>/dev/null &
+  p=$!
+  for i in $(seq 1 60); do kill -0 "$p" 2>/dev/null || break; sleep 0.05; done
+  kill "$p" 2>/dev/null; wait "$p" 2>/dev/null
+  [[ -s "$out" ]] && cat "$out" || echo hung
+}
+age_gate() { touch -t 200001010000 "$GATE"; }
+reset_state; rm -rf "$GATE"; mkdir -p "$SYNC"
+sleep 300 & LIVE_PID=$!
+mkdir -p "$GATE"; echo "$LIVE_PID" > "$GATE/pid"; age_gate
+check_eq "an old gate whose holder is alive is NOT reaped" "refused" "$(gate_try)"
+check_eq "the live holder's gate is still in place" "$LIVE_PID" "$(cat "$GATE/pid" 2>/dev/null)"
+kill "$LIVE_PID" 2>/dev/null; wait "$LIVE_PID" 2>/dev/null
+check_eq "once its holder is dead the gate is reaped and taken" "taken" "$(gate_try)"
+rm -rf "$GATE"; mkdir -p "$GATE"
+check_eq "a fresh pid-less gate (holder mid-take) is NOT reaped" "refused" "$(gate_try)"
+age_gate
+check_eq "an old pid-less gate (holder killed mid-take) is reaped" "taken" "$(gate_try)"
+rm -rf "$GATE"
+
+echo
+echo "== issue #2460: release removes the lock only under the gate =="
+# A breaker re-checks the token under the gate and then renames; a release
+# that ignored the gate could release-and-re-take in between. Release waits.
+reset_state; rm -rf "$SYNC" "$GATE"; mkdir -p "$SYNC"
+( SYNC="$SYNC" bash -c '
+    source "$1"
+    state_lock_acquire "$2" 10 || exit 9
+    touch "$SYNC/held"
+    while [[ ! -e "$SYNC/release" ]]; do sleep 0.05; done
+    state_lock_release; touch "$SYNC/released"
+  ' _ "$LIB_UNDER_TEST" "$STATE_FILE" 2>/dev/null ) &
+R_PID=$!
+wait_for "$SYNC/held" || echo "FAIL — holder never acquired"
+sleep 300 & LIVE_PID=$!
+mkdir -p "$GATE"; echo "$LIVE_PID" > "$GATE/pid"
+touch "$SYNC/release"; sleep 1
+check_eq "release waits while another process holds the gate" "1" "$([[ -d "$LOCK_DIR" ]] && echo 1 || echo 0)"
+rm -f "$GATE/pid"; rmdir "$GATE"
+wait "$R_PID" 2>/dev/null
+kill "$LIVE_PID" 2>/dev/null; wait "$LIVE_PID" 2>/dev/null
+check_eq "release completes once the gate is free; nothing left behind" "0" \
+  "$([[ -e "$LOCK_DIR" || -e "$GATE" ]] && echo 1 || echo 0)"
+
+echo
+echo "== issue #2402: stale lock-aside sweep =="
+SWEEP="$REPO_ROOT/.claude/scripts/state-lock-sweep.sh"
+reset_state; run --set '.seed=1'
+OLD=202601010000   # touch -t stamp, months older than the 1h grace
+mk_aside() { # name [entries...] ; created old unless AGE=young
+  local d="$STATE_FILE.$1"; shift
+  mkdir -p "$d"
+  local e; for e in "$@"; do printf 'pid=1\n' > "$d/$e"; done
+  [[ "${AGE:-old}" == young ]] || touch -t "$OLD" "$d"
+}
+mk_aside lock.rel.111-1 owner
+mk_aside lock.rel.222-2 .owner.222
+mk_aside lock.stale.333-3
+AGE=young mk_aside lock.rel.444-4 owner
+mk_aside lock.rel.555-5 owner unexpected.txt
+mk_aside lock.rel.666-6 owner; mkdir "$STATE_FILE.lock.rel.666-6/nested"; touch -t "$OLD" "$STATE_FILE.lock.rel.666-6"
+VICTIM="$HOME/victim-2402"; mkdir -p "$VICTIM"; printf 'keep\n' > "$VICTIM/owner"
+ln -s "$VICTIM" "$STATE_FILE.lock.rel.777-7"
+printf 'x\n' > "$STATE_FILE.lock.rel.888-8"; touch -t "$OLD" "$STATE_FILE.lock.rel.888-8"
+mk_aside lock.rel.999-9 owner; ln -s "$VICTIM/owner" "$STATE_FILE.lock.rel.999-9/.owner.9"; touch -t "$OLD" "$STATE_FILE.lock.rel.999-9"
+mkdir -p "$LOCK_DIR"; printf 'pid=1\n' > "$LOCK_DIR/owner"; touch -t "$OLD" "$LOCK_DIR"
+inv="$(bash "$SWEEP")"; inv_rc=$?
+check_eq "inventory exits 0" "0" "$inv_rc"
+check_eq "inventory lists the three valid old asides as removable" "3" "$(grep -c '^removable' <<<"$inv")"
+check_eq "inventory deletes nothing" "9" "$(find "$HOME/.claude" -maxdepth 1 -name 'session-state.json.lock.*' | wc -l | tr -d ' ')"
+check_eq "inventory totals" "removed=0 removable=3 retained=6 failed=0 unexamined=0" "$(grep '^totals' <<<"$inv" | cut -f2)"
+app="$(bash "$SWEEP" --apply)"; app_rc=$?
+check_eq "apply exits 0" "0" "$app_rc"
+check_eq "apply totals" "removed=3 removable=0 retained=6 failed=0 unexamined=0" "$(grep '^totals' <<<"$app" | cut -f2)"
+for a in lock.rel.111-1 lock.rel.222-2 lock.stale.333-3; do
+  check_eq "removed valid old aside $a" "0" "$([[ -e "$STATE_FILE.$a" ]] && echo 1 || echo 0)"
+done
+for a in lock.rel.444-4 lock.rel.555-5 lock.rel.666-6 lock.rel.777-7 lock.rel.888-8 lock.rel.999-9; do
+  check_eq "retained $a" "1" "$([[ -e "$STATE_FILE.$a" || -L "$STATE_FILE.$a" ]] && echo 1 || echo 0)"
+done
+check_eq "young aside retained as too young" "1" "$(grep -c $'^retained\ttoo young.*lock.rel.444-4$' <<<"$app")"
+check_eq "symlink aside retained as symlink" "1" "$(grep -c $'^retained\tsymlink\t.*lock.rel.777-7$' <<<"$app")"
+check_eq "symlink victim untouched" "keep" "$(cat "$VICTIM/owner")"
+check_eq "aside with a symlinked owner file retained" "1" "$(grep -c $'^retained\tsymlink entry .owner.9\t' <<<"$app")"
+check_eq "live lock untouched" "1" "$([[ -f "$LOCK_DIR/owner" ]] && echo 1 || echo 0)"
+check_eq "state file untouched" "1" "$(jq -r '.seed' "$STATE_FILE")"
+again="$(bash "$SWEEP" --apply)"
+check_eq "second apply is idempotent" "removed=0 removable=0 retained=6 failed=0 unexamined=0" "$(grep '^totals' <<<"$again" | cut -f2)"
+capped="$(bash "$SWEEP" --max 2)"
+check_eq "candidates beyond --max are unexamined, not zero" "unexamined=4" \
+  "$(grep '^totals' <<<"$capped" | cut -f2 | grep -o 'unexamined=[0-9]*')"
+check_eq "entries past --max share one summary line" "1" "$(grep -c '^unexamined' <<<"$capped")"
+# CodeAnt 4630497918: malformed names that match the glob count toward --max
+# too, so they cannot make one sweep examine past the cap.
+for i in $(seq 1 20); do mkdir -p "$STATE_FILE.lock.rel.bad-$i-x"; done
+malformed="$(bash "$SWEEP" --max 3)"
+check_eq "malformed names count toward --max" "removed=0 removable=0 retained=3 failed=0 unexamined=23" \
+  "$(grep '^totals' <<<"$malformed" | cut -f2)"
+check_eq "only --max entries examined among malformed names" "3" "$(grep -c '^retained' <<<"$malformed")"
+check_eq "output stays bounded past --max" "5" "$(wc -l <<<"$malformed" | tr -d ' ')"
+for i in $(seq 1 20); do rmdir "$STATE_FILE.lock.rel.bad-$i-x"; done
+check_eq "bad --max is a usage error" "2" "$(bash "$SWEEP" --max x >/dev/null 2>&1; echo $?)"
+other="$HOME/other-2402.json"; mkdir -p "$other.lock.rel.1-1"; touch -t "$OLD" "$other.lock.rel.1-1"
+multi="$(bash "$SWEEP" --apply --state-file "$STATE_FILE" --state-file "$other")"
+check_eq "repeated --state-file sweeps each scope" "2" "$(grep -c '^totals' <<<"$multi")"
+check_eq "second scope's aside removed" "0" "$([[ -e "$other.lock.rel.1-1" ]] && echo 1 || echo 0)"
+check_eq "--quiet prints nothing for an empty scope" "" "$(bash "$SWEEP" --quiet --state-file "$HOME/none-2402.json")"
+rm -rf "$LOCK_DIR" "$STATE_FILE".lock.rel.* "$VICTIM"
+# A zero-padded grace is decimal, not octal: "010" is ten seconds, so a
+# nine-second-old aside is still too young (octal would make it eight).
+# Fixed clock: mtime 1000000, "now" 1000009 — no wall-clock boundary.
+mkdir -p "$STATE_FILE.lock.rel.123-4"; printf 'pid=1\n' > "$STATE_FILE.lock.rel.123-4/owner"
+python3 -c 'import os,sys; os.utime(sys.argv[1],(1000000,1000000))' "$STATE_FILE.lock.rel.123-4"
+padded="$(bash -c 'source "$1"; _state_lock_now() { printf 1000009; }; state_lock_sweep_asides "$2" apply 010' \
+  _ "$LOCK_LIB" "$STATE_FILE")"
+check_eq "zero-padded grace is read as decimal" "1" "$(grep -c $'^retained\ttoo young' <<<"$padded")"
+check_eq "oversized --grace-seconds is a usage error" "2" "$(bash "$SWEEP" --grace-seconds 99999999999 >/dev/null 2>&1; echo $?)"
+rm -rf "$STATE_FILE.lock.rel.123-4"
+
+# Swap races between validation and deletion. Each case replaces the aside's
+# NAME at a fixed point inside the sweep (deterministic hooks: `pwd` and `rm`
+# are shadowed by functions that swap once, then defer to the real command):
+# with a symlink to the live lock (pwd, rm), with a fresh same-name real
+# directory (pwd-dir), or with a fresh same-name EMPTY directory after the
+# sweep entered the aside (rm-dir), or at the final removal itself (mv-dir:
+# the swap fires right before the tombstone rename, so the rename takes the
+# replacement; it must be put back, survive, and not count as removed).
+# Nothing outside the validated inode may be deleted.
+swap_case() { # hook(pwd|pwd-dir|rm|rm-dir|mv-dir) -> prints sweep output; leaves fixtures for asserts
+  bash -c '
+    source "$1"; c="$2"; lock="$3"; flag="$4"; hook="$5"
+    swap() {
+      [[ -e "$flag" ]] && return; : > "$flag"; mv "$c" "$c.moved"
+      if [[ "$hook" == pwd-dir ]]; then
+        # Same-name replacement: a real, owned, old directory with an owner file.
+        mkdir "$c"; printf "pid=new\n" > "$c/owner"; touch -t 202601010000 "$c"
+      elif [[ "$hook" == rm-dir || "$hook" == mv-dir ]]; then
+        # Fresh, owned, old, EMPTY same-name directory: rmdir by name would take it.
+        mkdir "$c"; touch -t 202601010000 "$c"
+      else
+        ln -s "$lock" "$c"
+      fi
+    }
+    if [[ "$hook" == pwd || "$hook" == pwd-dir ]]; then
+      # First pwd = the parent-path probe, i.e. after re-validation and
+      # before the sweep enters the aside.
+      pwd() { swap; builtin pwd "$@"; }
+    elif [[ "$hook" == mv-dir ]]; then
+      # First mv = the tombstone rename, after every check, unlink and the
+      # pre-rename inode re-check (the mv inside swap recurses once, harmlessly).
+      mv() { swap; command mv "$@"; }
+    else
+      # First rm = the first unlink, i.e. after the sweep entered the aside.
+      rm() { swap; command rm "$@"; }
+    fi
+    state_lock_sweep_asides "$6" apply
+  ' _ "$LOCK_LIB" "$STATE_FILE.lock.rel.42-1" "$LOCK_DIR" "$HOME/swap-2402.flag" "$1" "$STATE_FILE"
+}
+for hook in pwd pwd-dir rm rm-dir mv-dir; do
+  reset_state; command rm -rf "$STATE_FILE".lock.rel.* "$HOME/swap-2402.flag"
+  mkdir -p "$LOCK_DIR"; printf 'pid=live\n' > "$LOCK_DIR/owner"
+  mk_aside lock.rel.42-1 owner
+  swap_out="$(swap_case "$hook")"; swap_rc=$?
+  check_eq "swap via $hook: the swap fired" "1" "$([[ -e "$STATE_FILE.lock.rel.42-1.moved" ]] && echo 1 || echo 0)"
+  check_eq "swap via $hook: live lock owner survives" "pid=live" "$(cat "$LOCK_DIR/owner" 2>/dev/null)"
+  if [[ "$hook" == pwd-dir ]]; then
+    check_eq "same-name replacement refused as a different directory" "1" "$(grep -c $'^failed\tchanged before removal: different directory\t' <<<"$swap_out")"
+    check_eq "same-name replacement keeps its owner file" "pid=new" "$(cat "$STATE_FILE.lock.rel.42-1/owner" 2>/dev/null)"
+    check_eq "same-name replacement: original keeps its file" "1" "$([[ -f "$STATE_FILE.lock.rel.42-1.moved/owner" ]] && echo 1 || echo 0)"
+  elif [[ "$hook" == rm-dir || "$hook" == mv-dir ]]; then
+    check_eq "$hook: no tombstone left behind" "0" "$(find "$(dirname "$STATE_FILE")" -maxdepth 1 -name "$(basename "$STATE_FILE").lock.sweep.*" | wc -l | tr -d ' ')"
+    check_eq "$hook: empty same-name replacement survives the final rmdir" "1" "$([[ -d "$STATE_FILE.lock.rel.42-1" && ! -L "$STATE_FILE.lock.rel.42-1" ]] && echo 1 || echo 0)"
+    check_eq "$hook: empty same-name replacement refused as a different directory" "1" "$(grep -c $'^failed\tchanged before removal: different directory\t' <<<"$swap_out")"
+    check_eq "$hook: unlink stayed bound to the original inode" "0" "$([[ -e "$STATE_FILE.lock.rel.42-1.moved/owner" ]] && echo 1 || echo 0)"
+  else
+    check_eq "swap via $hook: symlink itself not followed or removed" "1" "$([[ -L "$STATE_FILE.lock.rel.42-1" ]] && echo 1 || echo 0)"
+  fi
+  check_eq "swap via $hook: reported failed, not removed" "1" "$(grep -c $'^failed\t' <<<"$swap_out")"
+  check_eq "swap via $hook: sweep exits 1" "1" "$swap_rc"
+  if [[ "$hook" == pwd ]]; then
+    check_eq "swap before entry: refused as resolving elsewhere" "1" "$(grep -c $'^failed\tchanged before removal: resolves elsewhere\t' <<<"$swap_out")"
+    check_eq "swap before entry: moved original keeps its file" "1" "$([[ -f "$STATE_FILE.lock.rel.42-1.moved/owner" ]] && echo 1 || echo 0)"
+  elif [[ "$hook" == rm ]]; then
+    check_eq "swap after entry: final removal refuses the symlink" "1" "$(grep -c $'^failed\tchanged before removal: replaced by a symlink\t' <<<"$swap_out")"
+    check_eq "swap after entry: unlink stayed bound to the original inode" "0" "$([[ -e "$STATE_FILE.lock.rel.42-1.moved/owner" ]] && echo 1 || echo 0)"
+  fi
+done
+command rm -rf "$STATE_FILE".lock.rel.* "$LOCK_DIR" "$HOME/swap-2402.flag"
+
+# The sweep runs while a real holder acquires and releases in a loop: every
+# write survives and the active lock is never removed by the sweep.
+reset_state; run --set '.loop=0'
+LOOP_STOP="$HOME/loop-2402.stop"
+( for i in $(seq 1 40); do [[ -e "$LOOP_STOP" ]] && break; run --set ".loop=$i" >/dev/null 2>&1; done ) &
+LOOP_PID=$!
+for _ in $(seq 1 20); do bash "$SWEEP" --apply --grace-seconds 0 >/dev/null 2>&1; done
+wait "$LOOP_PID" 2>/dev/null
+touch "$LOOP_STOP"
+check_eq "concurrent writer's last update survives the sweep" "40" "$(jq -r '.loop' "$STATE_FILE")"
+check_eq "no lock or aside left after the loop" "0" "$(find "$HOME/.claude" -maxdepth 1 -name 'session-state.json.lock*' | wc -l | tr -d ' ')"
+
 echo
 echo "== summary: $PASS passed, $FAIL failed =="
 if [[ "$FAIL" -gt 0 ]]; then

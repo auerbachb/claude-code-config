@@ -362,7 +362,7 @@ esac
 
 6. **The parent is tracking-only.** It is never claimed (Step 6.0 claims each child individually), never spawned against, and never counted as a pipeline. It stays open until the last child merges, at which point Phase C Completion closes it.
 
-7. **Re-check every child against Step 4, then queue the chain.** A child that is itself criterion 1 or 2 routes to a thread on its own line; the rest are inline-eligible and enter Step 6.0b as one chain. **Decomposition never recurses:** a child that still fires criterion 3 means the split was wrong — do not decompose it again. Fix the boundaries, or route the parent out per sub-step 1.
+7. **Re-check every child against Step 4, then queue the chain.** A child that is itself criterion 1 or 2 routes to a thread on its own line; the rest are inline-eligible and enter Step 6.0b as one chain. **Decomposition never recurses:** a child that still fires criterion 3 means the split was wrong — do not decompose it again. Fix the boundaries, or route the parent out per sub-step 1. (Epic-wave mode below cuts later waves from the *parent's* remaining scope; it never splits a child either.)
 
 8. **Report one line per child**, plus the split rationale once on the head (`/issue-maker` Step 9a shape) — the count and *why* one pipeline could not land it:
 
@@ -375,6 +375,14 @@ esac
    ```
 
    The user re-cuts a wrong boundary with `/update #N` or by closing a child — issues are cheap to change. Retracting a chain member has a strand hazard: `/issue-maker` Step 12 owns that procedure.
+
+**Epic-wave mode (`/pm epic #N` only, issue #2546).** When `/pm`'s `shared:epic` §Waves calls this step for the epic the operator named, the steps above run with these differences and no others. It is the only caller allowed to split a parent more than once: a plain pick-time split stays one level and one time, and no wave ever decomposes a child.
+
+- **Items come from the parent's `## Epic scope` record**, not a fresh split: sub-step 1 cut them when the record was written, and a remaining scope with no clean seam is recorded with `pm-epic.sh stop`, not routed to a thread — the operator asked for this epic here.
+- **Sub-step 2's cap is per wave**: at most 5 children, then the next wave comes from what remains (`pm-epic.sh wave-due`).
+- **Sub-step 3's exclusions add every child already in the record or the checklist**, from every wave; a strong match carrying `- Parent: #{PARENT}` is recorded for its item instead of filed again.
+- **Sub-step 5 is replaced by `pm-epic.sh record`** right after each create. It adds the box to `## Increment chain` without stripping earlier waves' boxes or the `## Epic scope` section above it; the strip-and-rewrite above would lose both.
+- **Sub-step 8's report is one message per wave** naming the children; it never waits for approval.
 
 ## Step 6: Pre-Spawn Setup
 
@@ -487,7 +495,7 @@ Custom `subagent_type` agents (phase-a-fixer, phase-b-reviewer, phase-c-merger, 
 
 For each qualifying issue, spawn a Phase A subagent using the Agent tool.
 
-**Claude usage reading (desktop app).** At session start and before each autonomous launch or refill, call `mcp__ccd_session_mgmt__get_usage` when it exists and pipe its JSON to `"$(resolve_script claude-usage-observe.sh)" -`; a refusal or a missing tool is skipped silently and gates nothing (`.claude/reference/ai-quotas.md` §The app usage tool reading).
+**Claude usage reading (desktop app).** At session start and before each autonomous launch or refill, call `mcp__ccd_session_mgmt__get_usage` when it exists and pipe its JSON to `"$(resolve_script claude-usage-observe.sh)" -`; a refusal or a missing tool is skipped silently and gates nothing (`.claude/reference/ai-quotas-claude.md` §The app usage tool reading).
 
 **Parallel execution rules — the concurrent-pipeline ceiling:**
 
@@ -1143,7 +1151,7 @@ Resolve `model-route.sh` through the same shared-script order. Build the current
 phase's request from scoped session/handoff state and refreshed runtime/launch
 checks. Set its `mode` to the output of `run-mode.sh get` (`run-modes.md` read
 path, installed locations first; a missing helper reads as `default`) and its
-`tier` per `task-model-routing.md` §Run mode and issue tier (the one resolution rule; an unresolved tier is sent unset and routes as Standard). Then execute the reference’s `task-model-route-dispatch` block before every
+`tier` per `task-model-routing.md` §Run mode and issue tier (the one resolution rule; an unresolved tier is sent unset and routes as Standard). The decision's model is a recommendation: when this task suits a different model, add `parent_choice` with a one-line reason (`task-model-routing.md` §Parent choice). Then execute the reference’s `task-model-route-dispatch` block before every
 Agent call to persist `{request, decision}` with the owning locked helper and
 set `ROUTED_MODEL` only for `start`, `retry`, or `escalate`. Pass the stable task identity and current routing request/record file pointers in every child prompt; successors load them from scoped state without resetting attempts. Invalid input, blocked/diagnose/owner-decision, or a failed write
 launches nothing. Preserve attempts and targeted feedback on successors; never
@@ -1163,6 +1171,9 @@ Body:
 
 ## CR Implementation Plan
 {CR plan if available, or "No CR plan available — explore the codebase to identify affected files."}
+
+## Claim
+Issue #{NUMBER} is already claimed for this pipeline with holder `{CLAIM_HOLDER}`. Do not claim, renew or release it. Your worktree's default holder differs from that one, so the issue-claim guard may block `gh pr create`. If it says your own claim "may not be visible from this checkout" or "cannot match" the holder, rerun the same command with the prefix `export CLAUDE_CLAIM_HOLDER={CLAIM_HOLDER_QUOTED} && ` — never a holder read off the GitHub marker. (Parent: fill `{CLAIM_HOLDER_QUOTED}` with the holder as one single-quoted shell word, each `'` written `'\''`, so a holder containing an apostrophe still yields a runnable prefix. When the pipeline has no recorded `claim_holder`, omit this whole section.)
 
 ## Guardrails (MANDATORY)
 **Read `subagent-phase-guardrails.md` (Step 0 candidate order) and insert its full contents verbatim at this point** — RESOLVE, SAFETY, MINDSET/capability-discovery, and SKILLS-first reflex. That file is the single canonical home for these blocks; `verbatim-block-lint.sh` CI-guards them there.
@@ -1184,7 +1195,7 @@ Body:
    - `Closes #{NUMBER}` in the body
    - A **Test plan** section with acceptance criteria checkboxes from the issue
    - A `**Local review coverage:** <level>` labeled line (e.g. `**Local review coverage:** none — both CLIs unavailable, self-review only`). This is mandatory for `none` and `cr-only`/`codeant-only`; omit only when coverage is `both`.
-   - The output of `pr-claim-line.sh {NUMBER}` (resolve it with the same three-path order as the other helpers in this skill) on its own line, so the PR-side claim check can match the PR to the issue claim it was built under.
+   - The output of `pr-claim-line.sh {NUMBER} --holder {CLAIM_HOLDER_QUOTED}` (resolve it with the same three-path order as the other helpers in this skill) on its own line, so the PR-side claim check can match the PR to the issue claim it was built under. This applies whether you open the PR with `gh pr create` or, when GraphQL is rate-limited, through the REST API (`gh api repos/{owner}/{repo}/pulls`). When the Claim section above was omitted (no recorded holder), leave the line out; never call the helper bare.
 8. Write the handoff through the literal locked operations below so the
    write is serialized under the shared state-lock.sh advisory lock (issue #682) **and** lands
    on the scoped path Phase B and Phase C read (issue #1302). Never write inline with
@@ -1219,11 +1230,13 @@ Body:
    : "${MODEL_ROUTE_RECORD:?current routing record required}" "${OWNER_REPO:?repo required}" "${PR_NUMBER:?PR required}"
    jq -e '.request.task == .decision.task and .request.phase == .decision.phase' <<<"$MODEL_ROUTE_RECORD" >/dev/null || exit 5
    jq -e 'type == "object" and (.phase_completed|type == "string") and (keys | all(test("^[A-Za-z_][A-Za-z0-9_]*$")))' <<<"$HANDOFF_JSON" >/dev/null || exit 5
+   jq -e --arg owner "$OWNER_REPO" '(has("owner_repo") | not) or (.owner_repo | type == "string" and ascii_downcase == ($owner | ascii_downcase))' <<<"$HANDOFF_JSON" >/dev/null || exit 5
    ROUTED_HANDOFF_ASSIGNMENT=$(jq -nr --argjson route "$MODEL_ROUTE_RECORD" \
      '".model_routing[" + ($route.request.task|tojson) + "][" + ($route.request.phase|tojson) + "]=" + ($route|tojson)') || exit 5
-   "$HANDOFF_STATE_SH" --owner-repo "$OWNER_REPO" --init "$PR_NUMBER" '{}' || exit 5
+   ROUTED_OWNER_SEED=$(jq -nc --arg owner "$OWNER_REPO" '{owner_repo: ($owner | ascii_downcase)}') || exit 5
+   "$HANDOFF_STATE_SH" --owner-repo "$OWNER_REPO" --init "$PR_NUMBER" "$ROUTED_OWNER_SEED" || exit 5
    "$HANDOFF_STATE_SH" --owner-repo "$OWNER_REPO" --require-existing --set "$PR_NUMBER" "$ROUTED_HANDOFF_ASSIGNMENT" || exit 5
-   ROUTED_METADATA_ROWS=$(jq -c 'to_entries[] | select(.key != "model_routing" and .key != "phase_completed")' <<<"$HANDOFF_JSON") || exit 5
+   ROUTED_METADATA_ROWS=$(jq -c 'to_entries[] | select(.key != "model_routing" and .key != "phase_completed" and .key != "owner_repo")' <<<"$HANDOFF_JSON") || exit 5
    while IFS= read -r ROUTED_METADATA_ROW; do
      [ -n "$ROUTED_METADATA_ROW" ] || continue
      ROUTED_METADATA_ASSIGNMENT=$(jq -r '".[" + (.key|tojson) + "]=" + (.value|tojson)' <<<"$ROUTED_METADATA_ROW") || exit 5
@@ -1374,10 +1387,14 @@ SPAWN_ENTRY_AT=$(date -u +'%Y-%m-%dT%H:%M:%SZ') || { SPAWN_STATE_RC=4; SPAWN_STA
 [[ -n "$SPAWN_ENTRY_AT" ]] || { SPAWN_STATE_RC=4; SPAWN_STATE_ERROR=clock; }
 [[ -n "${TASK:-}" ]] || { SPAWN_STATE_RC=4; SPAWN_STATE_ERROR=task; }
 SPAWN_STATE_AGENT_KEYS=("${AGENT_ID:-}")
+# session_id stamps the owning thread (issue #2448): an ownerless record blocks /safe-close everywhere.
 AGENT_ENTRY=$(jq -n -c --arg id "${AGENT_ID:-}" --arg task "${TASK:-}" \
-  --argjson issue "{ISSUE_NUMBER}" --arg launched "$SPAWN_ENTRY_AT" \
-  '{id:$id, task:$task, issue:$issue, pr:null, phase:"A", status:"spawned", launched:$launched}') \
+  --argjson issue "{ISSUE_NUMBER}" --arg launched "$SPAWN_ENTRY_AT" --arg sid "${CLAUDE_SESSION_ID:-}" \
+  '{id:$id, task:$task, issue:$issue, pr:null, phase:"A", status:"spawned", launched:$launched,
+    session_id:(if $sid == "" then null else $sid end)}') \
   || { SPAWN_STATE_RC=4; SPAWN_STATE_ERROR=agent_entry; }
+SESSION_ID_JSON=$(jq -cn --arg sid "${CLAUDE_SESSION_ID:-}" 'if $sid == "" then null else $sid end') \
+  || { SPAWN_STATE_RC=4; SPAWN_STATE_ERROR=session_id; }
 AGENT_KEY=$(jq -cn --arg id "${AGENT_ID:-}" '$id') || { SPAWN_STATE_RC=4; SPAWN_STATE_ERROR=agent_id; }
 AGENT_SET=(--set ".active_agents[$AGENT_KEY]=$AGENT_ENTRY")
 
@@ -1412,6 +1429,7 @@ if [[ "$SPAWN_STATE_RC" -eq 0 ]]; then
     fi
     SPAWN_WRITE_ARGS=(
       --set ".repos[\"$REPO_KEY\"].pipelines[\"{ISSUE_NUMBER}\"].started_at=$LAUNCHED_AT"
+      --set ".repos[\"$REPO_KEY\"].pipelines[\"{ISSUE_NUMBER}\"].session_id=${SESSION_ID_JSON:-null}"
       --set ".repos[\"$REPO_KEY\"].pipelines[\"{ISSUE_NUMBER}\"].pr=null"
       ${CLAIM_SET[@]+"${CLAIM_SET[@]}"} --set '.monitoring_active=true'
       ${AGENT_SET[@]+"${AGENT_SET[@]}"})
@@ -1467,7 +1485,7 @@ On `SPAWN_STATE=failed`, the child is already running and its registration is un
 
 **Do not add `--raw-path`.** It is a per-invocation flag, not a per-`--set` one, and a fully-spelled `.repos[...]` path already reaches the repo scope without it; passing it would send any `.prs[...]` write batched into the same call to the top level instead. Phase A Completion later fills `.pr` and copies `started_at` into `.prs["{PR_NUMBER}"].pipeline_started_at` (Step 9). Field contract: `.claude/reference/session-state-schema.json`.
 
-Record each spawned agent in `session-state.json` under its OWN key in the `active_agents` map, batched into the same atomic `session-state.sh` call as the pipeline and `monitoring_active` writes above. **Build the entry as real JSON first, then interpolate it** — `--set` parses its value as JSON and *falls back to a plain string* when the parse fails, so a bare field list (`{id, task, …}`) lands as a string under the agent key and readers can no longer reach `.phase` or `.status`. The whole-field type check does not catch it, because `.active_agents` is still an object. Use the same shape `pmm-act.md` does, with the fields `id`, `task`, `issue`, `pr`, `phase`, `status`, `launched`:
+Record each spawned agent in `session-state.json` under its OWN key in the `active_agents` map, batched into the same atomic `session-state.sh` call as the pipeline and `monitoring_active` writes above. **Build the entry as real JSON first, then interpolate it** — `--set` parses its value as JSON and *falls back to a plain string* when the parse fails, so a bare field list (`{id, task, …}`) lands as a string under the agent key and readers can no longer reach `.phase` or `.status`. The whole-field type check does not catch it, because `.active_agents` is still an object. Use the same shape `pmm-act.md` does, with the fields `id`, `task`, `issue`, `pr`, `phase`, `status`, `launched`, `session_id` (the owning thread; `/safe-close` cannot attribute a record without it — `state-owner-stamp-lint.sh`):
 
 That build is the `AGENT_ENTRY` / `AGENT_SET` pair in 7.1's block above, and `"${AGENT_SET[@]}"` is passed to the **same** `session-state.sh` invocation as the pipeline and `monitoring_active` writes — do not issue a second call for it. A separate agent write is not merely non-atomic: when it fails, the pipeline is left active with no `active_agents` record, which is the partial launch record every reader downstream then has to guess about. `.pr` is `null` at spawn for the reason 7.1 gives (no PR exists yet); Phase A Completion fills it later.
 
@@ -1580,7 +1598,7 @@ thread believes the hourly guarantee is live while the tick reads an absent
 record and exits silently every minute. Reporting it is what turns a silent
 non-guarantee into a known degraded mode with a stated fallback.
 
-Then arm the floor the same way the silence ceiling is armed (`subagent-orchestration.md` step 7): **only when `CLOCK_RECORDED` is true**, run `"$TABLE_FRESHNESS_SH" --arm-command --repo "$REPO_KEY" --session "$TF_SESSION"` and hand its output to the `Monitor` tool with `persistent: true`. Then keep the pair the watch was armed with: `FLOOR_REPO_KEY="$REPO_KEY"` and `FLOOR_SESSION="$TF_SESSION"`. Expiry recovery (Step 8) reads only these, because the Step 8 gate re-derives `REPO_KEY` from the current directory on every wake-up.
+Then arm the floor the same way the silence ceiling is armed (`subagent-orchestration.md` step 7): **only when `CLOCK_RECORDED` is true**, run `"$TABLE_FRESHNESS_SH" --arm-command --repo "$REPO_KEY" --session "$TF_SESSION"` and hand its output to the `Monitor` tool with `timeout_ms` at the runtime maximum (`persistent: true` only if the schema lists it; re-arm on expiry per Step 8 and `.claude/reference/monitor-expiry.md`). Then keep the pair the watch was armed with: `FLOOR_REPO_KEY="$REPO_KEY"` and `FLOOR_SESSION="$TF_SESSION"`. Expiry recovery (Step 8) reads only these, because the Step 8 gate re-derives `REPO_KEY` from the current directory on every wake-up.
 
 **The record cannot show that the watch is armed.** A script cannot observe Monitor liveness, so this step is the only evidence of arming. If the `Monitor` call fails or is not made when `CLOCK_RECORDED` is true, print one line `DEGRADED: floor watch not armed — re-render the "Running now" table on every heartbeat instead` and treat the floor as absent for the round.
 
@@ -1782,7 +1800,7 @@ Cadence: `"$ACTIVE_WORK_CAP_SH" --poll-interval <running pipelines>` prints 120 
 
    **A `TABLE FLOOR:` line from the armed watch is an instruction to render**, not a status to acknowledge: re-render the full table in your next message and record it.
 
-   **A floor-watch expiry notice re-arms the watch.** The desktop Monitor expires after 30 minutes (Issue #2201), so a floor watch dies on its own. When its expiry notice arrives, re-arm only if **this thread still has a round open**. Recount `ACTIVE_COUNT` from this thread's own current board (the running and queued pipelines it launched), and require that count above zero and `--status --repo "$FLOOR_REPO_KEY" --session "$FLOOR_SESSION"` to show `active_pipelines` above zero. Neither the round slot nor the stored count is enough on its own: 7.0 may have skipped recording the slot, and a failed round-end write or teardown can leave a positive count or a set slot after the round has ended. When both hold, re-run `"$TABLE_FRESHNESS_SH" --arm-command --repo "$FLOOR_REPO_KEY" --session "$FLOOR_SESSION"`, hand its output to `Monitor` with `persistent: true`, then run the table-freshness gate above on this same wake-up. If the pair was lost in a compaction, re-derive it once as the gate does and confirm with `--status` that `last_rendered_at` is this round's render before re-arming (the residual case above applies). A zero current count means the round has ended, so there is nothing to re-arm. The round slot never decides this either way: its presence does not prove a round is open, and its absence does not prove one has ended, because Step 7.0 can dispatch without recording it.
+   **A floor-watch expiry notice re-arms the watch.** The desktop Monitor expires after 30 minutes (Issue #2201), so a floor watch dies on its own. When its expiry notice arrives, re-arm only if **this thread still has a round open**. Recount `ACTIVE_COUNT` from this thread's own current board (the running and queued pipelines it launched), and require that count above zero and `--status --repo "$FLOOR_REPO_KEY" --session "$FLOOR_SESSION"` to show `active_pipelines` above zero. Neither the round slot nor the stored count is enough on its own: 7.0 may have skipped recording the slot, and a failed round-end write or teardown can leave a positive count or a set slot after the round has ended. When both hold, re-run `"$TABLE_FRESHNESS_SH" --arm-command --repo "$FLOOR_REPO_KEY" --session "$FLOOR_SESSION"`, hand its output to `Monitor` with `timeout_ms` at the runtime maximum (`persistent: true` only if the schema lists it), then run the table-freshness gate above on this same wake-up. If the pair was lost in a compaction, re-derive it once as the gate does and confirm with `--status` that `last_rendered_at` is this round's render before re-arming (the residual case above applies). A zero current count means the round has ended, so there is nothing to re-arm. The round slot never decides this either way: its presence does not prove a round is open, and its absence does not prove one has ended, because Step 7.0 can dispatch without recording it.
 
    One residual case re-deriving cannot fix: if `CLAUDE_SESSION_ID` was set when 7.3 armed the watch but is unset now, the watch polls the real id while these calls resolve `default`, and the floor fires against a board you are faithfully re-rendering. The tell is a `TABLE FLOOR` line that keeps arriving right after you rendered. Confirm with `"$TABLE_FRESHNESS_SH" --status --repo "$REPO_KEY" --session "$TF_SESSION"`: an `age_s` that keeps growing across renders means you are writing a different record than the watch reads. Re-arm with the session the renders actually use rather than editing state by hand.
 
@@ -2148,7 +2166,9 @@ fi
    ```
 
    Then:
-   - Tick that child's box in the parent's `## Increment chain` checklist (`gh issue edit --body`, fetch-then-edit as in Step 5.1).
+   - **If the parent body cannot be read (a failed read or an empty answer), stop this step.** Leave the parent open, report the read failure once, and skip every bullet below, the close included: an unread body cannot show whether the parent is an epic, so it never takes the no-marker branch.
+   - **A parent whose body carries the `<!-- pm-epic-scope v1 -->` marker or a `## Epic scope` heading (either one; a damaged record still counts) is an epic split in waves: do not edit or close it here.** Run only `pm-epic.sh close-if-done {owner}/{repo} {PARENT}`. It keeps the parent open while scope remains and fails closed on an unreadable or malformed record (`scope malformed`: report it, leave the parent open). A fetch-then-edit tick here could overwrite a concurrent `pm-epic.sh record` and lose a recorded child; the issue states, not the box, are the fact. **That call is the whole of this step for an epic parent: skip every bullet below**, including the close — `close-if-done` alone decides it, so a parent whose children are all closed but whose scope still has remaining items stays open for its next wave.
+   - Otherwise (no marker), tick that child's box in the parent's `## Increment chain` checklist (`gh issue edit --body`, fetch-then-edit as in Step 5.1).
    - **Then re-read the parent's children from GitHub**, don't trust the checklist you just wrote: close the parent only when every child issue is actually `CLOSED`. A child can be closed by hand, or its box ticked while its PR later reverts — the issue states are the fact, the checklist is the display.
    - When the last one closes, `gh issue close` the parent with a comment naming the merged children, and emit one line: `closed parent #N — all {n} increments merged`. Report the closure; never close silently.
    - A child that ends `blocked` leaves the parent open with its box unticked. That is the correct resting state — the parent is what makes the unfinished slice findable.
