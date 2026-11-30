@@ -3092,8 +3092,13 @@ IMPORT_VALIDATE_JQ="$IDS_JQ_DEFS"'
          (if ($a | has("plan_override")) and (($a.plan_override | type) != "object" or (($a.plan_override | keys - ["tier", "usd_per_month"] | length) > 0) or ((($a.plan_override.tier // null) | type) != "string") or ((($a.plan_override.tier // "") | test("^[ -~]{1,32}$")) | not) or (($a.plan_override.tier // "") | (startswith(" ") or endswith(" ")))
             or (($a.plan_override | has("usd_per_month")) and (($a.plan_override.usd_per_month | type) != "number" or $a.plan_override.usd_per_month < 0 or $a.plan_override.usd_per_month > 99999.99 or ((($a.plan_override.usd_per_month * 100) | round) / 100) != $a.plan_override.usd_per_month))) then "\($w): invalid plan_override" else empty end),
          (({claude: ["oauth-usage", "browser"], codex: ["app-server", "http"], cursor: ["ide-token", "browser"], antigravity: ["backend", "terminal", "observation"]}[$a.provider] // []) as $allowed
+          # jq 1.8 parses `and . as $v | ...` as `(... and .) as $v` (binding
+          # precedence fix, NEWS "binding syntax against unary and binary
+          # operators"). jq 1.7 bound the value first. Parentheses keep the
+          # membership test: without them a real source is "invalid" on the
+          # jq macOS runners ship (1.8) and import exits 3 before writing.
           | if ($a | has("sources")) and (($a.sources | type) != "array" or ($a.sources | length) == 0 or (($a.sources | unique | length) != ($a.sources | length))
-              or (($a.sources | all(type == "string" and . as $v | $allowed | index($v))) | not))
+              or (($a.sources | all(type == "string" and (. as $v | $allowed | index($v)))) | not))
             then "\($w): invalid sources for \($a.provider) (allowed: \($allowed | join(", ")); no repeats)" else empty end),
          (if ($a | has("ids")) and (($a.ids | type) != "object"
               or (($a.ids | to_entries | all(.key | id_key_ok)) | not)
