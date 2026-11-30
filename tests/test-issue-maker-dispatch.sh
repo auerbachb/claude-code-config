@@ -968,6 +968,12 @@ set_log() {
     expect=next(b for b in blocks('modules/batch.md') if 'SET_EXPECTED_DELTA' in b)
     assert '.issues' not in expect and 'length' not in expect
     assert source('modules/retract.md').count('SET_EXPECTED_DELTA=-1')==1
+    close=next(b for b in blocks('modules/retract.md') if 'gh issue close' in b)
+    assert close.index('PRIOR_STATUS') < close.index('set_log')
+    owed=next(b for b in blocks('modules/retract.md') if 'EXPECTED_DELTA_OWED' in b)
+    r=run(setup+'PRIOR_STATUS=open\n'+owed); assert r.returncode==0 and 'EXPECTED_DELTA=apply' in r.stdout,(r.stdout,r.stderr)
+    r=run(setup+'PRIOR_STATUS=closed\nEXPECTED_DELTA_OWED=1\n'+owed); assert r.returncode==0 and 'EXPECTED_DELTA=apply' in r.stdout,(r.stdout,r.stderr)
+    r=run(setup+'PRIOR_STATUS=closed\n'+owed); assert r.returncode==0 and r.stdout.strip()=='EXPECTED_DELTA=skip',r.stdout
     assert '.active_set.expected =' not in source('modules/retract.md')
     assert '.active_set.expected =' not in source('modules/create/postfile.md')
     seed([]); before=log.read_bytes()

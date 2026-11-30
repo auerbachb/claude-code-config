@@ -64,7 +64,7 @@ set_log "$MINE_DEF"'(.active_set.set_id // "") as $open
 }
 ```
 
-After the set is open, its expected count changes only through the helper below — never by counting filed rows. When the user adds an issue mid-filing, run it with `SET_EXPECTED` set to the new count (the stored count plus how many were added). When `retract:close` retracts one member mid-filing and other open members of the set remain, it runs the helper with `SET_EXPECTED_DELTA=-1`. When that retraction leaves no open member, it does not run the helper; the next filing closes the set as `abandoned`, as above. A set with no `expected` number, opened before this count was recorded, is left unchanged.
+After the set is open, its expected count changes only through the helper below — never by counting filed rows. When the user adds an issue mid-filing, run it with `SET_EXPECTED` set to the new count (the stored count plus how many were added). When `retract:close` retracts one member mid-filing and other open members of the set remain, it runs the helper with `SET_EXPECTED_DELTA=-1` only for the reconciliation that closed the row, or a retry whose checkpoint still owes that delta. A retry that finds the row already closed and the delta already applied does not run the helper. When that retraction leaves no open member, it does not run the helper; the next filing closes the set as `abandoned`, as above. A set with no `expected` number, opened before this count was recorded, is left unchanged.
 
 <!-- test-anchor: issue-maker-set-expected -->
 ```bash

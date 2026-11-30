@@ -65,6 +65,12 @@ fi
 
 # Only remote confirmation authorizes a local status change. Retain the token
 # until offer/registry cleanup confirms success, so cleanup can be retried.
+# PRIOR_STATUS is the row before this write. A later retry sees closed.
+PRIOR_STATUS=$(jq -r --arg n "$N" --arg repo "$REPO" \
+  "$MINE_DEF"'first(.issues[] | select(.number == ($n|tonumber) and same_repo) | .status) // "absent"' "$LOG") || {
+  echo "ERROR: could not read the issue row before closing it; log state was not changed" >&2
+  exit 1
+}
 set_log "$MINE_DEF"'(.issues[] | select(.number == ($n|tonumber) and same_repo) | .status) = "closed" |
   if .active_chain.chain_id == $chain and .active_chain.repository == $repo
      and ([.issues[] | mine | select(.chain.chain_id == $chain)] | length) == 0
@@ -75,7 +81,24 @@ set_log "$MINE_DEF"'(.issues[] | select(.number == ($n|tonumber) and same_repo) 
 }
 ```
 
-**Coherence set.** After that log update, when the closed row's `set_id` is the open set's id and the pass has not started (`review` is null): if other open members of the set remain and the set has an expected count, run the expected-count helper in `batch:chain` Step 6b with `SET_EXPECTED_DELTA=-1`. The helper adds that delta to the stored count; do not set the count by counting rows. If no open member remains, leave the count unchanged — the next filing closes the set as `abandoned`. A set with no expected count is left unchanged.
+**Coherence set.** After that log update, when the closed row's `set_id` is the open set's id and the pass has not started (`review` is null): if other open members of the set remain and the set has an expected count, run the block below and, only when it prints `EXPECTED_DELTA=apply`, the expected-count helper in `batch:chain` Step 6b. The helper adds that delta to the stored count; do not set the count by counting rows. A retry whose row was already `closed`, and whose checkpoint does not still owe the delta, prints `EXPECTED_DELTA=skip` and does not run the helper. If no open member remains, leave the count unchanged — the next filing closes the set as `abandoned`. A set with no expected count is left unchanged.
+
+```bash
+# PRIOR_STATUS was read before the log update. EXPECTED_DELTA_OWED stays set
+# until the helper succeeds, so a retry after a lost helper still applies once.
+if [[ "${PRIOR_STATUS:-}" != closed ]]; then
+  EXPECTED_DELTA_OWED=1
+fi
+if [[ "${EXPECTED_DELTA_OWED:-}" == 1 ]]; then
+  SET_EXPECTED_DELTA=-1
+  echo EXPECTED_DELTA=apply
+else
+  unset SET_EXPECTED_DELTA
+  echo EXPECTED_DELTA=skip
+fi
+```
+
+After the helper succeeds, clear `EXPECTED_DELTA_OWED`. Until then a retry keeps it.
 
 ### Re-cut bookkeeping (only after confirmed remote edits)
 
