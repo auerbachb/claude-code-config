@@ -3,16 +3,75 @@ Route `rank:load`. Load the project config, operator order, pause and scope befo
 <!-- pm-routing:end -->
 ### 1B.1: Load or bootstrap pm-config.md
 
+<!-- test-anchor: pm-rank-load-config -->
 ```bash
-# Probe for the config file via the shared parser. rc=2 means the file is missing.
-"$PM_CONFIG_GET" --list >/dev/null 2>&1
-LIST_RC=$?
+pm_rank_config() (
+  umask 077
+  local source_config=.claude/pm-config.md config_snapshot
+  local list_rc=0 section_rc=0 okr_rc=0 section_names section_name section_body config_body=""
+  local okr_body="" okr_mode=false
+  if [ -z "${PM_CONFIG_GET:-}" ]; then
+    printf '%s\n' 'RANK_CONFIG=defaults' 'LIST_RC=1' 'OKR_MODE=false'
+    return
+  fi
+  if [ ! -e "$source_config" ] && [ ! -L "$source_config" ]; then
+    printf '%s\n' 'RANK_CONFIG=missing' 'LIST_RC=2' 'OKR_MODE=false'
+    return
+  fi
+  if [ ! -f "$source_config" ] || ! config_snapshot=$(mktemp "${TMPDIR:-/tmp}/pm-rank-config.XXXXXX"); then
+    printf '%s\n' 'RANK_CONFIG=unreadable' 'LIST_RC=2' 'OKR_MODE=false'
+    return
+  fi
+  trap 'rm -f "$config_snapshot"' EXIT
+  # A copy that spans an in-place edit can contain more than one version.
+  if ! cat "$source_config" > "$config_snapshot" || ! cmp -s "$source_config" "$config_snapshot"; then
+    printf '%s\n' 'RANK_CONFIG=unreadable' 'LIST_RC=2' 'OKR_MODE=false'
+    return
+  fi
+
+  section_names=$("$PM_CONFIG_GET" --list --file "$config_snapshot" 2>/dev/null) || list_rc=$?
+  if [ "$list_rc" -eq 0 ]; then
+    while IFS= read -r section_name; do
+      [ -n "$section_name" ] || continue
+      section_rc=0
+      section_body=$("$PM_CONFIG_GET" --section "$section_name" --file "$config_snapshot" 2>/dev/null) ||
+        section_rc=$?
+      case "$section_rc" in
+        0|1) printf -v config_body '%s## %s\n%s\n' "$config_body" "$section_name" "$section_body" ;;
+        *) list_rc="$section_rc"; break ;;
+      esac
+    done <<< "$section_names"
+  fi
+  if [ "$list_rc" -eq 0 ] || [ "$list_rc" -eq 1 ]; then
+    okr_body=$("$PM_CONFIG_GET" --section OKRs --file "$config_snapshot" 2>/dev/null) || okr_rc=$?
+    case "$okr_rc" in
+      0)
+        # True only when this snapshot body does not start with the placeholder.
+        if [ "${okr_body#"No OKRs set"}" = "$okr_body" ]; then
+          okr_mode=true
+        fi
+        ;;
+      1) ;;
+      *) list_rc="$okr_rc" ;;
+    esac
+  fi
+  case "$list_rc" in
+    0) printf 'RANK_CONFIG=ready\nLIST_RC=0\nOKR_MODE=%s\n%s' "$okr_mode" "$config_body" ;;
+    1) printf '%s\n' 'RANK_CONFIG=empty' 'LIST_RC=1' 'OKR_MODE=false' ;;
+    *) printf 'RANK_CONFIG=failed\nLIST_RC=%s\nOKR_MODE=false\n' "$list_rc" ;;
+  esac
+)
+pm_rank_config
 ```
 
-- If `LIST_RC == 2` (**BOOTSTRAP**): resolve `shared:config` and run its bootstrap (detect infrastructure, map architecture, generate pm-config.md). When it returns without an error, run `--list` again and parse sections from the effective file (the new bootstrap file or a concurrent winner) exactly as the `CONFIG_EXISTS` branch does. If that second `--list` exits with any status other than 0 or 1, report the error and stop without partial sections. Then continue.
-- Otherwise (**CONFIG_EXISTS**): parse sections via `--list` + per-section `--section <name>` as in 1A.1. The Step 1 start gate has already refreshed an existing file (automatic, or explicit when `/pm refresh config` was given); do not run the refresh again here.
+Run `pm-rank-load-config` for every rank config load. Section names, section bodies, and `OKR_MODE` come from that one private snapshot, whose bytes matched a second read of the source before parsing. Do not make any other live `--section` read for those values.
 
-Extract the `## OKRs` section via `"$PM_CONFIG_GET" --section OKRs`. If `rc=0` **and** the body does not start with "No OKRs set", set `OKR_MODE=true`.
+- `ready` or `empty` (**CONFIG_EXISTS**): use only the sections and `OKR_MODE` printed by this `pm-rank-load-config` run. The Step 1 start gate has already refreshed an existing file (automatic, or explicit when `/pm refresh config` was given); do not run the refresh again here.
+- `missing`: resolve `shared:config` and run its bootstrap (detect infrastructure, map architecture, generate pm-config.md). When it returns without an error, run `pm-rank-load-config` again. That second run is the post-bootstrap re-read of the effective file (the new bootstrap file or a concurrent winner). Use that result. If the post-bootstrap `pm-rank-load-config` re-read is `missing`, `unreadable`, or `failed`, report the bootstrap or read failure, do not run bootstrap again, and continue with no section bodies and `OKR_MODE=false`.
+- `unreadable` or `failed` on the first run: report the read failure. Do not bootstrap and do not overwrite the file. Continue with no section bodies and `OKR_MODE=false`.
+- `defaults`: continue with defaults and `OKR_MODE=false`.
+
+`OKR_MODE` is true only when that same snapshot's `OKRs` read returns rc 0 and the body does not start with `No OKRs set`.
 
 <!-- pm-routing:begin -->
 At this gate, read `shared:priority` and apply its existing instructions.

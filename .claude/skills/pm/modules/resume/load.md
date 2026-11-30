@@ -55,6 +55,7 @@ On `missing`, tell the user that `.claude/pm-config.md` does not exist yet (a co
 and finish this resume as config unavailable. On `unreadable` or `failed`,
 report the read failure and stop before using any section. The list and
 all section lookups use one private snapshot whose bytes matched a second read before parsing.
+Rank's **CONFIG_EXISTS** branch and its post-bootstrap re-read apply that same one-version rule through `pm-rank-load-config` in `rank/load.md`.
 
 ### 1A.2: Load in-flight state
 
