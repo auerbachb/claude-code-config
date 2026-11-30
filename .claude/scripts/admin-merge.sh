@@ -133,6 +133,12 @@
 #        modification is prohibited for Claude), --ac-verified was not passed, an
 #        auto attempt already ran for this PR, or the repeat-guard marker could not
 #        be written. The bypass command is printed; nothing was executed.
+#   9 — refused by --auto-plain or --execute before any merge or protection
+#        change: a commit message, the PR title, or the PR body closes an issue
+#        that is not a native closing link, or that evidence could not be read
+#        (unverified-closing-reference). The repeat-guard marker is not written
+#        and no bypass command is printed. Rewrite the keyword to Refs and push.
+#        A revalidated head_sha that is missing or not 40 hex is exit 4, not 9.
 
 set -uo pipefail
 printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(basename "$0")" "${*//$'\n'/ }" 2>/dev/null >> "$HOME/.claude/script-usage.log" || true
@@ -792,6 +798,37 @@ print_warning_block() {
   echo "# ───────────────────────────────────────────────────────────────────"
 }
 
+# Issue #2482. Executed merges (--auto-plain and --execute) are pinned to the
+# HEAD this guard just read. The printed BYPASS_CMD stays the unpinned command
+# the user pastes; this function never prints it. A refusal exits 9 before the
+# attempt marker and before any protection change.
+guard_merge_closing_refs() {
+  local head="$1" guard="" candidate rc=0 errfile
+  if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "ERROR: revalidated head_sha is not a full 40-hex SHA (${head:-empty}) — refusing to merge." >&2
+    exit 4
+  fi
+  for candidate in \
+    "$SCRIPT_DIR/merge-closing-refs.sh" \
+    "$HOME/.claude/skills-worktree/.claude/scripts/merge-closing-refs.sh" \
+    "$HOME/.claude/scripts/merge-closing-refs.sh"; do
+    if [[ -x "$candidate" ]]; then guard="$candidate"; break; fi
+  done
+  if [[ -z "$guard" ]]; then
+    echo "REFUSED: unverified-closing-reference — merge-closing-refs.sh not found, so commit-message closing keywords are unverified. Nothing was merged." >&2
+    exit 9
+  fi
+  errfile="$(mktemp 2>/dev/null)" || errfile="${TMPDIR:-/tmp}/merge-closing-refs.$$"
+  "$guard" --repo "$OWNER_REPO" --pr "$PR_NUMBER" --head "$head" >/dev/null 2>"$errfile" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "REFUSED: unverified-closing-reference — a commit message, PR title, or PR body closes an issue that is not a native closing link (merge-closing-refs.sh exit $rc). Rewrite the keyword to Refs, push the new HEAD, and rerun the gate. Nothing was merged." >&2
+    cat "$errfile" >&2
+    rm -f "$errfile"
+    exit 9
+  fi
+  rm -f "$errfile"
+}
+
 # --------------------------------------------------------------------------
 # Mode: print
 # --------------------------------------------------------------------------
@@ -937,6 +974,7 @@ if [[ "$MODE" == "auto-plain" ]]; then
     printf '%s' "$v"
   }
   AUTO_HEAD_SHA="$(ev '.head_sha')"
+  guard_merge_closing_refs "$AUTO_HEAD_SHA"
 
   # Arm the repeat guard BEFORE merging, and fail closed if it cannot be armed —
   # merging with a silently-disarmed guard is exactly the unbounded-retry scenario
@@ -952,7 +990,7 @@ if [[ "$MODE" == "auto-plain" ]]; then
 
   print_warning_block
   echo "[admin-merge] auto-plain: squash-merging PR #$PR_NUMBER with --admin (strict up-to-date + re-validated clean-BEHIND) ..."
-  if ! $MERGE_CALL; then
+  if ! $MERGE_CALL --match-head-commit "$AUTO_HEAD_SHA"; then
     echo "ERROR: 'gh pr merge --admin' failed." >&2
     exit 7
   fi
@@ -1013,11 +1051,20 @@ if [[ "$MODE" == "execute" ]]; then
     fi
   fi
 
+  EXEC_HEAD=""
+  if [[ "$CLEAN_BEHIND_OK" == true && -n "$CBC_JSON" ]]; then
+    EXEC_HEAD="$(printf '%s' "$CBC_JSON" | jq -r '.head_sha // empty' 2>/dev/null || true)"
+  fi
+  if [[ -z "$EXEC_HEAD" ]]; then
+    EXEC_HEAD="$(gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
+  fi
+  guard_merge_closing_refs "$EXEC_HEAD"
+
   # Plain shape (no protection toggles): just run the admin merge directly.
   if [[ "$BYPASS_MODE" == "plain" ]]; then
     print_warning_block
     echo "[admin-merge] squash-merging PR #$PR_NUMBER with --admin (strict up-to-date + clean-BEHIND) ..."
-    if ! $MERGE_CALL; then
+    if ! $MERGE_CALL --match-head-commit "$EXEC_HEAD"; then
       echo "ERROR: 'gh pr merge --admin' failed." >&2
       exit 7
     fi
@@ -1063,7 +1110,7 @@ if [[ "$MODE" == "execute" ]]; then
   ENFORCE_DISABLED=1
 
   echo "[admin-merge] squash-merging PR #$PR_NUMBER with --admin ..."
-  if ! $MERGE_CALL; then
+  if ! $MERGE_CALL --match-head-commit "$EXEC_HEAD"; then
     echo "ERROR: 'gh pr merge --admin' failed — trap will re-enable enforce_admins." >&2
     exit 7
   fi

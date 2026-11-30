@@ -19,6 +19,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [ci-status.sh](../ci-status.sh) | Summarize CI check-run health for a commit or PR |
 | [clean-behind-check.sh](../clean-behind-check.sh) | Decide whether a BEHIND PR is safe for /admin-merge (hunk-level overlap check) vs a rebase |
 | [dismiss-stale-bot-changes.sh](../dismiss-stale-bot-changes.sh) | Dismiss stale bot CHANGES_REQUESTED reviews on old SHAs after a push |
+| [merge-closing-refs.sh](../merge-closing-refs.sh) | Refuse a merge when commit messages, the title, or the body close an issue that is not a native closing link |
 | [merge-gate.sh](../merge-gate.sh) | Verify the full merge gate (reviewer approval, CI, threads, mergeStateStatus) |
 | [merge-sequence.sh](../merge-sequence.sh) | Overlap-aware merge dispatch planner to avoid conflict rounds across a PR fleet |
 | [no-review-override.sh](../no-review-override.sh) | Decide whether the merge gate may waive missing AI-review coverage after the no-review window |
@@ -44,6 +45,8 @@ Pick the helper from the last `merge-gate.sh` JSON, refreshed after acceptance v
 | Any other unmet gate, or a merge state not listed above | Do not merge. |
 
 `UNSTABLE` is accepted only on the override row; an ordinary reviewed merge needs `CLEAN`. After any merge-command error, check the PR's native state before routing — GitHub may already have merged it.
+
+Both helpers refuse, before `gh pr merge`, when a commit message, the PR title, or the PR body closes an issue that is not a native `closingIssuesReferences` link (issue #2482). The ledger exits 10. `admin-merge.sh --auto-plain` and `--execute` exit 9. Neither rewrites the squash message.
 
 Mechanism and ledger exit codes: [no-review-override.md](../../reference/no-review-override.md).
 

@@ -23,6 +23,8 @@
 #   supplied HEAD. For an override, publish the complete final gate first.
 #   Reviewed merges clear unused override snapshots before merging. Both paths
 #   hold the same repository/PR snapshot lock through the GitHub merge request.
+#   Before either merge, merge-closing-refs.sh must accept that HEAD. A refusal
+#   or an unreadable commit list exits 10 and leaves the snapshot untouched.
 #   Routing: a met gate with `no_review_override.applied == true` goes to
 #   --gate-json; a met normal (approved) gate on CLEAN goes to --sha
 #   <head_sha>. A complete normal met gate passed to --gate-json exits 9 and
@@ -65,9 +67,14 @@
 #   6 lock timeout · 7 no snapshot · 8 HOME unset
 #   9 (merge --gate-json only) the gate is a met normal gate, not an override;
 #     nothing merged, no snapshot written — rerun as merge --sha <head_sha>
+#   10 (merge) the closing-reference guard refused, or could not read the commit
+#     messages, title, and body. Nothing merged. The snapshot is left as it was.
+#     Stderr names unverified-closing-reference, or the indeterminate read.
+#     Rewrite the keyword to Refs, push, and rerun the gate. Do not rebase.
 #   merge --gate-json: 1 when the GitHub merge request fails (snapshot retained;
 #     check the PR state first, GitHub may have merged it).
-#   merge --sha: returns the `gh pr merge` status unchanged.
+#   merge --sha: returns the `gh pr merge` status unchanged when the guard passes.
+#     Exit 10 is the guard and is returned before `gh pr merge`.
 #
 # Mechanism: .claude/reference/no-review-override.md
 
@@ -227,8 +234,34 @@ if [[ "$CMD" == snapshot || "$CMD" == merge || "$FROM_SNAPSHOT" == 1 ]]; then
     ' <<<"$pr_view" >/dev/null || die 4 "PR merge state changed; refresh the gate before merging"
   }
 
+  # Issue #2482: a Refs body does not stop a Closes trailer in a commit message
+  # from closing the issue when the squash message reuses commit text. Run this
+  # under the snapshot lock, after the live HEAD check and before any snapshot
+  # change, so a refusal leaves the snapshot as it was and never calls gh pr merge.
+  refuse_unverified_closing_refs() {
+    local head="$1" guard="" candidate rc=0 errfile
+    for candidate in \
+      "$SCRIPT_DIR/merge-closing-refs.sh" \
+      "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/merge-closing-refs.sh}" \
+      "${HOME:+$HOME/.claude/scripts/merge-closing-refs.sh}"; do
+      if [[ -n "$candidate" && -x "$candidate" ]]; then guard="$candidate"; break; fi
+    done
+    if [[ -z "$guard" ]]; then
+      die 10 "merge-closing-refs.sh not found — refusing to merge while commit-message closing keywords are unverified"
+    fi
+    errfile="$(mktemp)" || die 10 "cannot capture the closing-reference guard"
+    "$guard" --repo "$REPO_RAW" --pr "$PR" --head "$head" >/dev/null 2>"$errfile" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      cat "$errfile" >&2
+      rm -f "$errfile"
+      die 10 "closing-reference guard refused $REPO PR #$PR at $head (exit $rc); nothing merged"
+    fi
+    rm -f "$errfile"
+  }
+
   if [[ -n "$SHA" ]]; then
     verify_merge_target "$SHA"
+    refuse_unverified_closing_refs "$SHA"
     remove_snapshot
     gh pr merge "$PR" --repo "$REPO_RAW" --squash --match-head-commit "$SHA"
     exit $?
@@ -270,6 +303,7 @@ if [[ "$CMD" == snapshot || "$CMD" == merge || "$FROM_SNAPSHOT" == 1 ]]; then
   SNAPSHOT_HEAD="$(jq -er .head_sha "$SNAPSHOT_TMP")" || die 4 "cannot read snapshot HEAD"
   ALLOW_UNSTABLE="$(jq -r '.merge_state == "UNSTABLE"' "$SNAPSHOT_TMP")" || die 4 "cannot read snapshot merge state"
   verify_merge_target "$SNAPSHOT_HEAD" "$ALLOW_UNSTABLE"
+  refuse_unverified_closing_refs "$SNAPSHOT_HEAD"
   state_lock_commit "$SNAPSHOT_TMP" "$SNAPSHOT" || die 5 "cannot publish $SNAPSHOT"
   if ! gh pr merge "$PR" --repo "$REPO_RAW" --squash --match-head-commit "$SNAPSHOT_HEAD"; then
     echo "unreviewed-merge-ledger.sh: verify merge state; snapshot retained at $SNAPSHOT" >&2
