@@ -75,6 +75,8 @@ set_log "$MINE_DEF"'(.issues[] | select(.number == ($n|tonumber) and same_repo) 
 }
 ```
 
+**Coherence set.** After that log update, when the closed row's `set_id` is the open set's id and the pass has not started (`review` is null): if other open members of the set remain and the set has an expected count, run the expected-count helper in `batch:chain` Step 6b with `SET_EXPECTED_DELTA=-1`. The helper adds that delta to the stored count; do not set the count by counting rows. If no open member remains, leave the count unchanged — the next filing closes the set as `abandoned`. A set with no expected count is left unchanged.
+
 ### Re-cut bookkeeping (only after confirmed remote edits)
 
 For a re-cut, resolve/read `update:edit` and use its fetch → concrete diff → confirm → apply → verify path for each surviving member, including predecessors whose title denominator changes. Preserve chain order, replace/drop the immediate successor's dependency, and rename every survivor to its new `{i}/{n}` marker. Stage the complete re-cut plan before closing; after the close, run these approved edits. A failed/uncertain edit stops the re-cut with its next step checkpointed; do not claim that all survivors were repaired. After each survivor's remote edit is verified, persist **both** its title and chain coordinates in the same atomic log update:
