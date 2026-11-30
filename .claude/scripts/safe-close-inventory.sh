@@ -26,8 +26,14 @@
 #   --scratchpad D  The thread's scratchpad directory, when it has one.
 #   --session-start T
 #                   The session's first recorded activity, ISO-8601 UTC
-#                   (default: the first `timestamp` in the session's own
-#                   transcript, ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<session>.jsonl).
+#                   (default: the first string `timestamp` in the first 200
+#                   lines of the session's own transcript,
+#                   ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<session>.jsonl).
+#                   Stays null when no such file exists, when those lines hold
+#                   no string timestamp, or when that timestamp is not UTC
+#                   (`Z` or `+00:00`). A long transcript used to report null
+#                   even then: jq stops at the first match, head is SIGPIPEd,
+#                   and pipefail threw the timestamp away (issue #2610).
 #   --json          Machine-readable output (default).
 #   --text          Short human report: verdict line, then outstanding items.
 #
@@ -45,8 +51,9 @@
 #   categories        {<name>: {status: "ok"|"unknown", reason, items: N}}
 #   items[]           {category, id, summary, consequence, detail, ref}
 #                     consequence: lost | keeps_running | orphaned | harmless | unknown
-#   excluded[]        other threads' / other authors' items, and ownerless
-#                     records that predate the session: context only, never counted
+#   excluded[]        other threads' / other authors' items, ownerless records
+#                     that name another repo, and ownerless records that
+#                     predate the session: context only, never counted
 #   session_start     {at, source} or null — the time the predate rule compares against
 #   agent_checks[]    {id, what, how} facts only the harness can see
 #
@@ -54,6 +61,12 @@
 #   An item counts only when the thread's ownership of it is shown: the session
 #   id on its record, the thread's own worktree or branch, or a runtime id the
 #   session registered. A record naming another session or repo is excluded.
+#   `owner_repo` and `repo` are the same test, compared case-insensitively
+#   (issue #2610): if either names a different repository, the record is
+#   listed under excluded[] and the reason names that repository. A `repo`
+#   equal to this thread's repo, or a record with neither field, is not
+#   excluded by that rule. It applies to every category that uses this
+#   classifier, queued pipeline records included.
 #   A non-terminal record that names no owner cannot be attributed: it is
 #   reported as ONE `unknown` item per category, never claimed and never ignored.
 #   One narrowing (issue #2448): an ownerless record whose own launch or start
@@ -196,7 +209,10 @@ elif [[ -n "$SESSION_ID" && "$SESSION_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
   # start can only err early (fewer exclusions), never late.
   for tf in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$SESSION_ID".jsonl; do
     [[ -f "$tf" && -r "$tf" ]] || continue
-    ts="$(head -n 200 "$tf" 2>/dev/null | jq -rRn 'first(inputs | fromjson? | objects | .timestamp? | strings)' 2>/dev/null)" || ts=""
+    # jq exits at the first timestamp. On a long transcript head is still
+    # writing, gets SIGPIPE, and pipefail would discard the timestamp jq
+    # already printed (issue #2610). Keep that stdout.
+    ts="$(head -n 200 "$tf" 2>/dev/null | jq -rRn 'first(inputs | fromjson? | objects | .timestamp? | strings)' 2>/dev/null || true)"
     [[ -n "$ts" ]] || continue
     ep="$(iso_epoch "$ts")"
     [[ -n "$ep" ]] || continue
@@ -209,13 +225,20 @@ fi
 # jq: normalise a collection (object, array, null) into records carrying _key.
 JQ_RECS='def recs: if . == null then [] elif type == "object" then (to_entries | map(if (.value|type)=="object" then .value + {_key:.key} else {_key:.key, _value:.value} end)) elif type == "array" then (to_entries | map(if (.value|type)=="object" then .value + {_key:(.key|tostring)} else {_key:(.key|tostring), _value:.value} end)) else error("unexpected shape") end;'
 # jq: classify one record as this | other | unknown | terminal.
+# `repo` and `owner_repo` are one test (issue #2610), and only for a record
+# nothing else owns. A matching session, claim, or registered id stays this
+# thread even if a repo field names somewhere else. Either field naming a
+# different repository, case-insensitively, is another repo when the record
+# has no owner. A matching `repo`, or neither field, stays unknown. A
+# non-string value is ignored so a bad field fails closed instead of aborting.
 JQ_ATTR='def terminal: (.outcome != null) or ((.status // "") | tostring | test("^(done|merged|completed|failed|stopped|abandoned|closed|cancelled)$"));
+def repo_names: [(.owner_repo // empty), (.repo // empty)] | map(select(type == "string" and length > 0));
 def attr($s; $h; $r; $ids):
   if terminal then "terminal"
-  elif ((.owner_repo // null) != null and ((.owner_repo|ascii_downcase) != $r) and $r != "") then "other"
   elif ((.session_id // .session // "") | tostring) != "" then (if ((.session_id // .session)|tostring) == $s and $s != "" then "this" else "other" end)
   elif ((.claim_holder // "") | tostring) != "" then ((.claim_holder|tostring) as $ch | if ([$s,$h] | index($ch)) != null then "this" else "other" end)
   elif ([(.id // null), (.agent // null), (._key // null)] | map(select(. != null) | tostring) | map(. as $x | ($ids | index($x)) != null) | any) then "this"
+  elif ($r != "" and (repo_names | map(ascii_downcase) | any(. != $r))) then "other"
   else "unknown" end;'
 
 # ---- 1. background tasks (registry) ---------------------------------------------
@@ -256,7 +279,7 @@ fi
 
 # ---- 2. subagent records, 3. queued work, 4. pause/resume markers (session-state)
 scan_records() { # category jq-path label consequence-for-this
-  local cat="$1" path="$2" label="$3" cons="$4" raw recs row n_unk=0 unk_ids="" cls id c
+  local cat="$1" path="$2" label="$3" cons="$4" raw recs row n_unk=0 unk_ids="" cls id c foreign
   if ! raw="$(ss_get "$path")"; then
     cat_unknown "$cat" "session-state $path unreadable"
     return
@@ -279,7 +302,15 @@ scan_records() { # category jq-path label consequence-for-this
         add_item "$cat" "$path:$id" "$label $id ($(jq -r '.task // .phase // .status // "recorded"' <<<"$row"))" "$c" \
           "$(if [[ "$c" == lost ]]; then echo "queued but not started; closing drops it"; elif [[ "$c" == orphaned ]]; then echo "pipeline started; nothing will carry it forward"; else echo "recorded as live; closing leaves it unattended"; fi)" \
           "$(jq -c --arg p "$path" '{kind:"state_record",path:$p,key:._key,issue:(.issue // null),pr:(.pr // null)}' <<<"$row")" ;;
-      other) add_excluded "$cat" "$path:$id" "$label $id" "owned by another thread or repo" ;;
+      other)
+        foreign="$(jq -r --arg r "$REPO" '[ (.owner_repo // empty), (.repo // empty) ]
+          | map(select(type == "string" and length > 0 and (ascii_downcase != $r)))
+          | unique | join(", ")' <<<"$row")"
+        if [[ -n "$foreign" ]]; then
+          add_excluded "$cat" "$path:$id" "$label $id" "names repo ${foreign}, which is not this thread's repo"
+        else
+          add_excluded "$cat" "$path:$id" "$label $id" "owned by another thread or repo"
+        fi ;;
       unknown)
         # Provably older than this thread (issue #2448): context, not this thread's work.
         rep="$(jq -r '._ts_epoch // empty' <<<"$row")"
