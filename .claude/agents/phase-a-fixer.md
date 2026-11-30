@@ -72,10 +72,13 @@ Read reference docs the same way, `$HOME/.claude/skills-worktree/.claude/referen
 ## Cost-first runtime context
 
 The parent supplies the stable routing task identity and current record/request
-file pointers. Load `MODEL_ROUTE_RECORD` into the shell from the record file;
-use its `.request` for `MODEL_ROUTE_REQUEST`, preserving attempts. If missing,
-resolve the current scoped session/handoff record rather than guessing a model.
-Follow `task-model-routing.md`, including the post-edit submission preflight.
+file pointers. Load `MODEL_ROUTE_RECORD` (JSON text) from the record file,
+preserving attempts. Run `model-route-request-file` so `MODEL_ROUTE_REQUEST`
+is the resulting request file path, never JSON text. Later pushes in the same
+phase reuse the request file path named in the brief (see "Later pushes in the
+same phase" in `task-model-routing.md`). If the record is missing, resolve the
+current scoped session/handoff record rather than guessing a model. Follow
+`task-model-routing.md`, including the post-edit submission preflight.
 
 ## Runtime Context
 
@@ -122,8 +125,10 @@ Fix ALL valid findings before committing. Also fix any lint/CI failures.
 Commit all fixes in ONE commit. If the review was already clean and no code changes were needed, skip the commit but **still proceed through Steps 4-6** (reply to any existing threads, resolve them, and write the handoff file). Only Step 3 itself is conditional — the handoff file MUST be written regardless of OUTCOME, or Phase B will have no state to read from.
 
 Before this step, run appropriate local checks/local review, batch related fixes,
-and compare the proposed tree with the last pushed tree. Refresh
-`MODEL_ROUTE_REQUEST`'s submission flags only from those results and persist the
+and compare the proposed tree with the last pushed tree. `MODEL_ROUTE_REQUEST`
+is the request file path, never JSON text. A later push in this phase reuses
+the path named in the brief: rewrite it with `model-route-request-file`, then
+refresh its submission flags only from those results and persist the
 request/result and evidence pointers through the existing scoped phase record.
 The pre-spawn route does not count as this post-edit check. The push guard below
 is mandatory; on refusal preserve a recovery handoff and report the blocker.
@@ -143,6 +148,10 @@ else
   if (
 # model-route-submission
 : "${MODEL_ROUTE_REQUEST:?post-edit routing request required}"
+if [ ! -f "$MODEL_ROUTE_REQUEST" ] || [ ! -r "$MODEL_ROUTE_REQUEST" ]; then
+  echo "ERROR: MODEL_ROUTE_REQUEST must name a request file, not JSON text — submission unavailable" >&2
+  exit 5
+fi
 MODEL_ROUTE_SH=""
 for ROUTE_CANDIDATE in \
   "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/model-route.sh}" \

@@ -505,6 +505,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert normalize(handoff_block) in normalize(skill)
     assert normalize(submission_block) in normalize(phase_a)
     assert normalize(submission_block) in normalize(phase_b)
+    assert 'model-route-request-file' in phase_a
+    assert 'use its `.request` for `MODEL_ROUTE_REQUEST`' not in phase_a
+    assert 'Later pushes in the same phase' in reference
+    assert 'request file path the parent named in the brief' in reference
+    assert 'Later pushes in the same phase' in phase_b
     for role in ['phase-a-fixer', 'phase-b-reviewer', 'phase-c-merger', 'pm-worker', 'researcher']:
         agent = (root / '.claude/agents' / (role + '.md')).read_text(encoding="utf-8")
         assert '\nmodel: haiku\n' in agent
@@ -589,13 +594,57 @@ mkdir -p "$HOME/.claude/scripts"
 ln -s "$MODEL_ROUTE_SH" "$HOME/.claude/scripts/model-route.sh"
 ln -s "$ROOT/.claude/scripts/lib" "$HOME/.claude/scripts/lib"
 extract_skill_bash "$ROOT/.claude/reference/task-model-routing.md" model-route-submission > "$ROUTE_TMP/submission.sh"
-printf '\nprintf "allowed"\n' >> "$ROUTE_TMP/submission.sh"
+printf '\nprintf "%%s\\n" "$SUBMISSION_RESULT"\n' >> "$ROUTE_TMP/submission.sh"
 rc=0
 bash "$ROUTE_TMP/submission.sh" > "$ROUTE_TMP/submission.out" || rc=$?
 [[ "$rc" == 5 && ! -s "$ROUTE_TMP/submission.out" ]]
 jq '.submission={local_checks_passed:true,distinct_changes:true,batched:true}' "$MODEL_ROUTE_REQUEST" > "$ROUTE_TMP/checked-request.json"
-[[ "$(MODEL_ROUTE_REQUEST="$ROUTE_TMP/checked-request.json" bash "$ROUTE_TMP/submission.sh")" == allowed ]]
+submission_out=$(MODEL_ROUTE_REQUEST="$ROUTE_TMP/checked-request.json" bash "$ROUTE_TMP/submission.sh")
+jq -e '.submission_allowed == true' <<<"$submission_out" >/dev/null
+# JSON text is not a path: refuse before the router, and do not reach the sentinel.
+JSON_TEXT=$(jq -c . "$ROUTE_TMP/checked-request.json")
+rc=0
+MODEL_ROUTE_REQUEST="$JSON_TEXT" bash "$ROUTE_TMP/submission.sh" > "$ROUTE_TMP/json-text.out" 2>"$ROUTE_TMP/json-text.err" || rc=$?
+[[ "$rc" == 5 && ! -s "$ROUTE_TMP/json-text.out" ]]
+grep -q 'must name a request file, not JSON text' "$ROUTE_TMP/json-text.err"
+rc=0
+MODEL_ROUTE_REQUEST="$ROUTE_TMP/missing-request.json" bash "$ROUTE_TMP/submission.sh" > "$ROUTE_TMP/missing-request.out" 2>"$ROUTE_TMP/missing-request.err" || rc=$?
+[[ "$rc" == 5 && ! -s "$ROUTE_TMP/missing-request.out" ]]
 echo 'Real handoff/submit blocks: completed task retained, new task seeded, unknown fields kept, post-edit push guard enforced.'
+
+# Two pushes in the same phase reuse the brief's request file. Each push rewrites
+# that file from the durable record, then refreshes submission flags from new evidence.
+extract_skill_bash "$ROOT/.claude/reference/task-model-routing.md" model-route-request-file > "$ROUTE_TMP/request-file.sh"
+PUSH_RECORD=$(jq -cn --slurpfile request "$MODEL_ROUTE_REQUEST" '{request:$request[0], decision:{action:"start", model:"haiku"}}')
+BRIEF="$ROUTE_TMP/brief-request.json"
+MODEL_ROUTE_REQUEST="$BRIEF" MODEL_ROUTE_RECORD="$PUSH_RECORD" bash "$ROUTE_TMP/request-file.sh"
+jq '.submission={local_checks_passed:true,distinct_changes:true,batched:true}' "$BRIEF" > "$ROUTE_TMP/push1.json"
+mv "$ROUTE_TMP/push1.json" "$BRIEF"
+submission_out=$(MODEL_ROUTE_REQUEST="$BRIEF" bash "$ROUTE_TMP/submission.sh")
+jq -e '.submission_allowed == true' <<<"$submission_out" >/dev/null
+MODEL_ROUTE_REQUEST="$BRIEF" MODEL_ROUTE_RECORD="$PUSH_RECORD" bash "$ROUTE_TMP/request-file.sh"
+jq '.submission={local_checks_passed:true,distinct_changes:false,batched:true}' "$BRIEF" > "$ROUTE_TMP/push2-stale.json"
+mv "$ROUTE_TMP/push2-stale.json" "$BRIEF"
+rc=0
+MODEL_ROUTE_REQUEST="$BRIEF" bash "$ROUTE_TMP/submission.sh" > "$ROUTE_TMP/stale-push.out" || rc=$?
+[[ "$rc" == 5 && ! -s "$ROUTE_TMP/stale-push.out" ]]
+MODEL_ROUTE_REQUEST="$BRIEF" MODEL_ROUTE_RECORD="$PUSH_RECORD" bash "$ROUTE_TMP/request-file.sh"
+jq '.submission={local_checks_passed:true,distinct_changes:true,batched:true}' "$BRIEF" > "$ROUTE_TMP/push2-fresh.json"
+mv "$ROUTE_TMP/push2-fresh.json" "$BRIEF"
+submission_out=$(MODEL_ROUTE_REQUEST="$BRIEF" bash "$ROUTE_TMP/submission.sh")
+jq -e '.submission_allowed == true' <<<"$submission_out" >/dev/null
+cp "$ROUTE_TMP/request-file.sh" "$ROUTE_TMP/request-file-print.sh"
+printf '\nprintf "%%s\\n" "$MODEL_ROUTE_REQUEST"\n' >> "$ROUTE_TMP/request-file-print.sh"
+GOOD_RECORD=$(jq -c '.request.submission={local_checks_passed:true,distinct_changes:true,batched:true}' <<<"$PUSH_RECORD")
+created=$(env -u MODEL_ROUTE_REQUEST TMPDIR="$ROUTE_TMP" MODEL_ROUTE_RECORD="$GOOD_RECORD" bash "$ROUTE_TMP/request-file-print.sh")
+[[ -r "$created" && "$created" != "$BRIEF" ]]
+submission_out=$(MODEL_ROUTE_REQUEST="$created" bash "$ROUTE_TMP/submission.sh")
+jq -e '.submission_allowed == true' <<<"$submission_out" >/dev/null
+rc=0
+MODEL_ROUTE_RECORD='{"decision":{}}' MODEL_ROUTE_REQUEST="$ROUTE_TMP/bad-request.json" bash "$ROUTE_TMP/request-file.sh" >"$ROUTE_TMP/bad-request.out" 2>"$ROUTE_TMP/bad-request.err" || rc=$?
+[[ "$rc" != 0 && ! -e "$ROUTE_TMP/bad-request.json" ]]
+grep -q 'MODEL_ROUTE_RECORD.request must be a JSON object' "$ROUTE_TMP/bad-request.err"
+echo 'Later push in the same phase: brief path rewritten from the record, stale flags refused, fresh flags allowed, missing path materialized, malformed record refused.'
 
 # Execute the actual Phase A commit/submission block with a denied submission.
 # A local commit must survive, pushes must not run, and recovery must be reached.

@@ -213,11 +213,12 @@ choice when one was applied, else the recommendation), keeping its existing
 agent type, permissions, tools, worktree, claim and silence ceiling. Agent
 frontmatter is a cheap fallback, never a substitute for this preflight.
 
-Run this block before **every** Agent call with `MODEL_ROUTE_REQUEST` naming
-that phase's request JSON, `OWNER_REPO` verified, and the three helpers resolved
-through the shared-tool candidate order. Set `PR_NUMBER` only after that PR's
-handoff exists; otherwise task state is owned by the repo session record. The
-resulting `ROUTED_MODEL` is the Agent call's alias, not a literal default.
+Run this block before **every** Agent call. `MODEL_ROUTE_REQUEST` is the path
+of that phase's request JSON file, never the JSON text. `OWNER_REPO` is
+verified, and the three helpers are resolved through the shared-tool candidate
+order. Set `PR_NUMBER` only after that PR's handoff exists; otherwise task
+state is owned by the repo session record. The resulting `ROUTED_MODEL` is the
+Agent call's alias, not a literal default.
 
 <!-- test-anchor: task-model-route-dispatch -->
 ```bash
@@ -253,10 +254,34 @@ ROUTED_MODEL=$(jq -er '.model | strings | select(length > 0)' <<<"$MODEL_ROUTE_D
 
 ### Creating or updating a Phase A handoff
 
-Pass the stable task identity and current request/record file pointers in every
-child prompt. The child loads `MODEL_ROUTE_RECORD` into a shell variable from
-the current record file (without printing whole histories into model context),
-and creates/updates `MODEL_ROUTE_REQUEST` from its `.request` as needed.
+Pass the stable task identity and the request file path in every child prompt.
+`MODEL_ROUTE_RECORD` is JSON text: the durable `{request, decision}` object.
+`MODEL_ROUTE_REQUEST` is always a file path, never JSON text. The parent must
+name that path in every child brief. A later push in the same phase reuses it
+(see "Later pushes in the same phase"). The child loads `MODEL_ROUTE_RECORD`
+from the current record file into a shell variable (without printing whole
+histories into model context) and runs `model-route-request-file` to write
+`.request` to that path.
+
+<!-- test-anchor: model-route-request-file -->
+```bash
+# model-route-request-file
+: "${MODEL_ROUTE_RECORD:?routing record JSON required}"
+if ! jq -e '.request | type == "object"' <<<"$MODEL_ROUTE_RECORD" >/dev/null; then
+  echo "ERROR: MODEL_ROUTE_RECORD.request must be a JSON object" >&2
+  exit 5
+fi
+if [ -z "${MODEL_ROUTE_REQUEST:-}" ]; then
+  MODEL_ROUTE_REQUEST=$(mktemp "${TMPDIR:-/tmp}/model-route-request.XXXXXX") || exit 5
+fi
+MODEL_ROUTE_REQUEST_TMP=$(mktemp "$(dirname "$MODEL_ROUTE_REQUEST")/model-route-request.XXXXXX") || exit 5
+jq -c '.request' <<<"$MODEL_ROUTE_RECORD" > "$MODEL_ROUTE_REQUEST_TMP" || {
+  rm -f "$MODEL_ROUTE_REQUEST_TMP"
+  exit 5
+}
+mv -f "$MODEL_ROUTE_REQUEST_TMP" "$MODEL_ROUTE_REQUEST"
+```
+
 The initial PR handoff must copy that current phase record from session state;
 subsequent fix tasks retain earlier task histories. Use this write block with
 the existing `HANDOFF_JSON` metadata instead of an overwriting `--create`.
@@ -364,14 +389,39 @@ Persist the updated request/result and evidence pointers in its existing phase
 record before pushing. A pre-spawn decision with false submission flags is not
 post-edit verification. The Phase A/B push guards execute this check immediately
 before a push; their prompts must carry the current request file pointer.
+The parent names that path in every child brief.
 Run this block in a subshell and catch refusal in the caller: preserve the
 unpushed SHA and recovery evidence, write the existing handoff, and print a
 blocked exit report. Never mark a rejected submission ready for Phase B.
+
+### Later pushes in the same phase
+
+A later push in the same phase uses the request file path the parent named in the brief.
+Before every push, rewrite that file from the current task/phase
+record with `model-route-request-file`, then refresh `local_checks_passed`,
+`distinct_changes`, and `batched` from post-edit evidence. Do not reuse flags
+from an earlier push. Persist the refreshed `{request, decision}` on that same
+task/phase record before the push.
+
+If the brief names no path, or the named file is missing, reload the durable
+record and run `model-route-request-file`. When `MODEL_ROUTE_REQUEST` is unset
+or empty, that block creates a new path with `mktemp`. Before a handoff exists,
+read the record with `session-state.sh --get-json` at
+`.repos[<repo>].tasks[<task>].model_routing[<phase>]`. After a handoff exists,
+read it with `handoff-state.sh --get` at `.model_routing[<task>][<phase>]`.
+
+If no record and no request file are available, do not skip the guard. Run
+`model-route-submission`; a missing file or JSON text in `MODEL_ROUTE_REQUEST`
+refuses the push. Follow the existing blocked-recovery path.
 
 <!-- test-anchor: model-route-submission -->
 ```bash
 # model-route-submission
 : "${MODEL_ROUTE_REQUEST:?post-edit routing request required}"
+if [ ! -f "$MODEL_ROUTE_REQUEST" ] || [ ! -r "$MODEL_ROUTE_REQUEST" ]; then
+  echo "ERROR: MODEL_ROUTE_REQUEST must name a request file, not JSON text — submission unavailable" >&2
+  exit 5
+fi
 MODEL_ROUTE_SH=""
 for ROUTE_CANDIDATE in \
   "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/model-route.sh}" \
