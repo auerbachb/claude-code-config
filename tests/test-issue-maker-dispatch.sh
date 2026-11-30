@@ -921,24 +921,27 @@ set_log() {
     log.write_text('{not json'); before=log.read_bytes()
     r=run(setup+gate); assert r.returncode!=0 and 'COHERENCE=run' not in r.stdout and log.read_bytes()==before,(r.returncode,r.stdout)
     print('ok workflow: an unreadable log stops the coherence gate instead of skipping the pass')
-    seed([]); r=run(setup+'SOURCE_ASK="a and b"\n'+open_set); assert r.returncode==0,r.stderr
+    seed([]); r=run(setup+'SOURCE_ASK="a and b"\nSET_EXPECTED=2\n'+open_set); assert r.returncode==0 and state()['active_set']['expected']==2,r.stderr
     sid=state()['active_set']['set_id']
     before=log.read_bytes()
-    r=run(setup+'SOURCE_ASK="a different filing"\n'+open_set); assert r.returncode!=0 and log.read_bytes()==before,(r.returncode,r.stderr)
-    r=run(setup+'SOURCE_ASK="later ask"\nIS_CHAIN_SET=true\nSET_CONTINUE=true\n'+open_set); assert r.returncode==0 and state()['active_set']['set_id']==sid and state()['active_set']['source']['ask']=='a and b' and state()['active_set']['has_chain'] is True,r.stderr
+    r=run(setup+'SOURCE_ASK="a different filing"\nSET_EXPECTED=2\n'+open_set); assert r.returncode!=0 and log.read_bytes()==before,(r.returncode,r.stderr)
+    r=run(setup+'SOURCE_ASK="later ask"\nIS_CHAIN_SET=true\nSET_CONTINUE=true\nTOTAL=9\n'+open_set); assert r.returncode==0 and state()['active_set']['set_id']==sid and state()['active_set']['source']['ask']=='a and b' and state()['active_set']['has_chain'] is True and state()['active_set']['expected']==2,r.stderr
     d=state(); d['active_set']['has_chain']=False; log.write_text(json.dumps(d))
-    file_member(1); file_member(2)
+    file_member(1)
+    before=log.read_bytes()
+    r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before and state()['active_set']['set_id']==sid,(r.stdout,r.stderr)
+    file_member(2)
     r=run(setup+gate); d=state()
     assert r.returncode==0 and r.stdout=='' and d['active_set'] is None and d['coherence_runs'][0]['status']=='skipped' and [x['set_id'] for x in d['issues']]==[sid,sid],(r.stdout,r.stderr,d)
     d['active_set']=dict(set_id='x',repository='other/repo',has_chain=False,source=dict(ask='q',ref=None));log.write_text(json.dumps(d));before=log.read_bytes()
-    r=run(setup+'SOURCE_ASK=q\n'+open_set); assert r.returncode!=0 and log.read_bytes()==before
-    seed([]); run(setup+'SOURCE_ASK="abandoned"\n'+open_set); old=state()['active_set']['set_id']; file_member(1)
-    r=run(setup+'SOURCE_ASK="next filing"\n'+open_set); assert r.returncode!=0,r.stderr
+    r=run(setup+'SOURCE_ASK=q\nSET_EXPECTED=1\n'+open_set); assert r.returncode!=0 and log.read_bytes()==before
+    seed([]); run(setup+'SOURCE_ASK="abandoned"\nSET_EXPECTED=1\n'+open_set); old=state()['active_set']['set_id']; file_member(1)
+    r=run(setup+'SOURCE_ASK="next filing"\nSET_EXPECTED=1\n'+open_set); assert r.returncode!=0,r.stderr
     d=state(); d['issues'][0]['status']='closed'; log.write_text(json.dumps(d))
-    r=run(setup+'SOURCE_ASK="next filing"\n'+open_set); d=state()
-    assert r.returncode==0 and d['active_set']['set_id']!=old and d['active_set']['source']['ask']=='next filing' and d['coherence_runs'][-1]['set_id']==old and d['coherence_runs'][-1]['status']=='abandoned',(r.stderr,d)
+    r=run(setup+'SOURCE_ASK="next filing"\nSET_EXPECTED=1\n'+open_set); d=state()
+    assert r.returncode==0 and d['active_set']['set_id']!=old and d['active_set']['expected']==1 and d['active_set']['source']['ask']=='next filing' and d['coherence_runs'][-1]['set_id']==old and d['coherence_runs'][-1]['status']=='abandoned',(r.stderr,d)
     print('ok workflow: a two-issue batch closes its set silently; an open set is reused only to continue its own filing, a foreign one is refused, and a set whose members were all retracted is closed as abandoned')
-    seed([]); run(setup+'SOURCE_ASK="three things"\n'+open_set); sid=state()['active_set']['set_id']
+    seed([]); run(setup+'SOURCE_ASK="three things"\nSET_EXPECTED=3\n'+open_set); sid=state()['active_set']['set_id']
     for n in (1,2): file_member(n)
     file_member(9,member=False); assert state()['issues'][-1]['set_id'] is None
     r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and state()['active_set']['set_id']==sid and 'coherence_runs' not in state(),(r.stdout,r.stderr)
@@ -955,11 +958,98 @@ set_log() {
     r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before
     r=run(setup+'SET_ID='+sid+'\n'+begin); assert r.returncode==0 and 'COHERENCE=done' in r.stdout and 'Gap: export lands nowhere' in r.stdout and log.read_bytes()==before,(r.stdout,r.stderr)
     print('ok workflow: a three-issue batch runs the pass once, keeps a standalone issue out of its set and its gate from closing it early, and records each fix by issue and kind; recovery reprints the stored report and never reruns it')
-    seed([]); run(setup+'SOURCE_ASK="one chain"\nIS_CHAIN_SET=true\n'+open_set); sid=state()['active_set']['set_id']
+    seed([]); run(setup+'SOURCE_ASK="one chain"\nIS_CHAIN_SET=true\nTOTAL=2\n'+open_set); sid=state()['active_set']['set_id']
+    assert state()['active_set']['expected']==2
     for n in (1,2): file_member(n,dict(chain_id='c',position=n,total=2))
     r=run(setup+gate); assert r.returncode==0 and r.stdout.strip()=='COHERENCE=run SET_ID='+sid,(r.stdout,r.stderr)
-    r=run(setup+'SOURCE_ASK="one chain"\nSET_CONTINUE=true\nSOURCE_REF="#9 § PRD"\n'+open_set); assert r.returncode==0 and state()['active_set']['source']['ref']=='#9 § PRD',r.stderr
+    r=run(setup+'SOURCE_ASK="one chain"\nSET_CONTINUE=true\nSOURCE_REF="#9 § PRD"\n'+open_set); assert r.returncode==0 and state()['active_set']['source']['ref']=='#9 § PRD' and state()['active_set']['expected']==2,r.stderr
     print('ok workflow: any chain qualifies for the pass and a document reference replaces the ask as source')
+    # Issue #2585: the gate waits until filed members equal the recorded count.
+    expect=next(b for b in blocks('modules/batch.md') if 'SET_EXPECTED_DELTA' in b)
+    assert '.issues' not in expect and 'length' not in expect
+    assert source('modules/retract.md').count('SET_EXPECTED_DELTA=-1')==1
+    close=next(b for b in blocks('modules/retract.md') if 'gh issue close' in b)
+    assert close.index('PRIOR_STATUS') < close.index('set_log')
+    owed=next(b for b in blocks('modules/retract.md') if 'EXPECTED_DELTA_OWED' in b)
+    r=run(setup+'PRIOR_STATUS=open\n'+owed); assert r.returncode==0 and 'EXPECTED_DELTA=apply' in r.stdout,(r.stdout,r.stderr)
+    r=run(setup+'PRIOR_STATUS=closed\nEXPECTED_DELTA_OWED=1\n'+owed); assert r.returncode==0 and 'EXPECTED_DELTA=apply' in r.stdout,(r.stdout,r.stderr)
+    r=run(setup+'PRIOR_STATUS=closed\n'+owed); assert r.returncode==0 and r.stdout.strip()=='EXPECTED_DELTA=skip',r.stdout
+    assert '.active_set.expected =' not in source('modules/retract.md')
+    assert '.active_set.expected =' not in source('modules/create/postfile.md')
+    seed([]); before=log.read_bytes()
+    r=run(setup+'SOURCE_ASK="four chain"\nIS_CHAIN_SET=true\n'+open_set); assert r.returncode!=0 and log.read_bytes()==before,(r.returncode,r.stderr)
+    r=run(setup+'SOURCE_ASK="plain batch"\n'+open_set); assert r.returncode!=0 and log.read_bytes()==before,(r.returncode,r.stderr)
+    run(setup+'SOURCE_ASK="four chain"\nIS_CHAIN_SET=true\nTOTAL=4\n'+open_set)
+    assert state()['active_set']['expected']==4 and state()['active_set']['has_chain'] is True
+    sid=state()['active_set']['set_id']
+    file_member(1,dict(chain_id='c4',position=1,total=4))
+    before=log.read_bytes()
+    r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before and state()['active_set']['set_id']==sid,(r.stdout,r.stderr)
+    for n in (2,3):
+        file_member(n,dict(chain_id='c4',position=n,total=4))
+        before=log.read_bytes()
+        r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before,(n,r.stdout,r.stderr)
+    file_member(4,dict(chain_id='c4',position=4,total=4))
+    r=run(setup+gate); assert r.returncode==0 and r.stdout.strip()=='COHERENCE=run SET_ID='+sid,(r.stdout,r.stderr)
+    print('ok workflow: gate after member 1 of a 4-chain does nothing; gate after the last member prints COHERENCE=run')
+    seed([]); run(setup+'SOURCE_ASK="three batch"\nSET_EXPECTED=3\n'+open_set)
+    sid=state()['active_set']['set_id']; assert state()['active_set']['expected']==3 and state()['active_set']['has_chain'] is False
+    file_member(1); file_member(2)
+    before=log.read_bytes()
+    r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before and state()['active_set']['set_id']==sid,(r.stdout,r.stderr)
+    file_member(3)
+    r=run(setup+gate); assert r.returncode==0 and r.stdout.strip()=='COHERENCE=run SET_ID='+sid,(r.stdout,r.stderr)
+    print('ok workflow: gate after member 2 of a 3-batch does nothing; gate after the last member prints COHERENCE=run')
+    seed([]); run(setup+'SOURCE_ASK="batch around a chain"\nSET_EXPECTED=4\n'+open_set)
+    sid=state()['active_set']['set_id']
+    r=run(setup+'SOURCE_ASK="batch around a chain"\nIS_CHAIN_SET=true\nSET_CONTINUE=true\nTOTAL=2\nCHAIN_ROLE=parent\n'+open_set)
+    assert r.returncode==0 and state()['active_set']['set_id']==sid and state()['active_set']['expected']==4 and state()['active_set']['has_chain'] is True,r.stderr
+    file_member(1,dict(chain_id='nest',position=1,total=2))
+    file_member(2,dict(chain_id='nest',position=2,total=2))
+    before=log.read_bytes()
+    r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before,(r.stdout,r.stderr)
+    file_member(3)
+    before=log.read_bytes()
+    r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before,(r.stdout,r.stderr)
+    file_member(4)
+    r=run(setup+gate); assert r.returncode==0 and r.stdout.strip()=='COHERENCE=run SET_ID='+sid,(r.stdout,r.stderr)
+    print('ok workflow: a chain nested in a batch runs the pass once, after the batch last member')
+    seed([]); run(setup+'SOURCE_ASK="parent chain"\nIS_CHAIN_SET=true\nTOTAL=4\nCHAIN_ROLE=parent\n'+open_set)
+    assert state()['active_set']['expected']==5 and state()['active_set']['has_chain'] is True
+    sid=state()['active_set']['set_id']
+    for n in range(1,5):
+        file_member(n)
+        r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and state()['active_set']['set_id']==sid,(n,r.stdout,r.stderr)
+    file_member(5)
+    r=run(setup+gate); assert r.returncode==0 and r.stdout.strip()=='COHERENCE=run SET_ID='+sid,(r.stdout,r.stderr)
+    print('ok workflow: a tracking parent chain records the parent plus its children')
+    seed([])
+    legacy=dict(set_id='legacy-chain',repository='owner/repo',has_chain=True,source=dict(ask='old',ref=None),review=None,applied_fixes=[])
+    log.write_text(json.dumps(dict(issues=[row(1,origin='create',set_id='legacy-chain',chain=dict(chain_id='c',position=1,total=4))],target_repo='owner/repo',active_set=legacy)))
+    r=run(setup+gate); assert r.returncode==0 and r.stdout.strip()=='COHERENCE=run SET_ID=legacy-chain',(r.stdout,r.stderr)
+    legacy=dict(set_id='legacy-batch',repository='owner/repo',has_chain=False,source=dict(ask='old',ref=None),review=None,applied_fixes=[])
+    log.write_text(json.dumps(dict(issues=[row(1,origin='create',set_id='legacy-batch'),row(2,origin='create',set_id='legacy-batch')],target_repo='owner/repo',active_set=legacy)))
+    r=run(setup+gate); d=state()
+    assert r.returncode==0 and r.stdout=='' and d['active_set'] is None and d['coherence_runs'][0]['status']=='skipped',(r.stdout,r.stderr,d)
+    print('ok workflow: a legacy open set with no expected count behaves as before')
+    seed([]); run(setup+'SOURCE_ASK="grows"\nSET_EXPECTED=3\n'+open_set); sid=state()['active_set']['set_id']
+    file_member(1); file_member(2)
+    r=run(setup+'SET_EXPECTED=4\n'+expect); assert r.returncode==0 and state()['active_set']['expected']==4,r.stderr
+    file_member(3)
+    before=log.read_bytes(); r=run(setup+gate); assert r.returncode==0 and r.stdout=='' and log.read_bytes()==before,(r.stdout,r.stderr)
+    d=state(); d['issues'][0]['status']='closed'; log.write_text(json.dumps(d))
+    r=run(setup+'SET_EXPECTED_DELTA=-1\n'+expect); assert r.returncode==0 and state()['active_set']['expected']==3 and state()['active_set'] is not None,r.stderr
+    file_member(4)
+    r=run(setup+gate); assert r.returncode==0 and r.stdout.strip()=='COHERENCE=run SET_ID='+sid,(r.stdout,r.stderr)
+    seed([]); run(setup+'SOURCE_ASK="one left"\nSET_EXPECTED=1\n'+open_set)
+    file_member(1); d=state(); d['issues'][0]['status']='closed'; log.write_text(json.dumps(d)); before=log.read_bytes()
+    r=run(setup+'SET_EXPECTED_DELTA=-1\n'+expect); assert r.returncode!=0 and log.read_bytes()==before,(r.returncode,r.stderr)
+    r=run(setup+'SOURCE_ASK="next"\nSET_EXPECTED=1\n'+open_set); d=state()
+    assert r.returncode==0 and d['coherence_runs'][-1]['status']=='abandoned' and d['active_set']['expected']==1,(r.stderr,d)
+    del d['active_set']['expected']; log.write_text(json.dumps(d)); before=log.read_bytes()
+    r=run(setup+'SET_EXPECTED=9\n'+expect); assert r.returncode==0 and log.read_bytes()==before and 'expected' not in state()['active_set'],(r.stderr,state())
+    r=run(setup+'SET_EXPECTED_DELTA=-1\n'+expect); assert r.returncode==0 and log.read_bytes()==before and 'expected' not in state()['active_set'],(r.stderr,state())
+    print('ok workflow: a retraction lowers the expected count through the helper, a size change uses that same helper, and a legacy set is left unchanged')
     # Epic offer (#2547): driven only by the session-filed tracking parent's
     # recorded scope; recovery, stale parents and wrong rows never misfire.
     epic_gate=next(b for b in blocks('modules/create/postfile.md') if 'EPIC_GATE=' in b)

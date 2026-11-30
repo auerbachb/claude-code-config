@@ -149,7 +149,7 @@ For a **large gap** (e.g. Heavy batch on a Haiku or Sonnet thread), additionally
 
 ### Step 9b2: Read a finished set back before the offer
 
-Run this once, right after the **last** member of a batch or chain has its per-issue summary and decision points and the `/update #N` / `close #N` reminder, and before the Step 9c offer. The last member is the final request of a batch (every increment included, when a request became a chain) or the final position of a standalone chain. With no open set — a single issue — skip this step silently; the gate also does nothing when the issue just recorded is not a member of the open set, so a standalone issue filed while an earlier set is unfinished leaves that set open for its own last member.
+Run this once, right after the **last** member of a batch or chain has its per-issue summary and decision points and the `/update #N` / `close #N` reminder, and before the Step 9c offer. The last member is the filing that brings the set's open rows up to its expected count: the batch's count when a chain sits inside a larger batch, not that chain's last increment. With no open set — a single issue — skip this step silently; the gate also does nothing when the issue just recorded is not a member of the open set, so a standalone issue filed while an earlier set is unfinished leaves that set open for its own last member. Reaching the gate before the expected count is met prints nothing, writes no receipt, and leaves `.active_set` open. A set with no `expected` number, opened before this count was recorded, keeps the previous rule and acts whenever the row just recorded belongs to the set.
 
 <!-- test-anchor: issue-maker-coherence-gate -->
 ```bash
@@ -157,8 +157,15 @@ Run this once, right after the **last** member of a batch or chain has its per-i
 OPEN_RC=0
 # Open in this repo AND the row just recorded is one of its members: a standalone
 # issue filed while an unfinished set is open neither closes nor runs that set.
-jq -e --arg repo "$REPO" "$MINE_DEF"'.active_set != null and .active_set.repository == $repo
-  and ([.issues[] | select(same_repo)] | last | .set_id) == .active_set.set_id' "$LOG" >/dev/null || OPEN_RC=$?
+# A recorded expected count holds the gate until the open filed members equal it.
+# No expected number means a set opened before the count existed: membership alone.
+jq -e --arg repo "$REPO" "$MINE_DEF"'.active_set as $set
+  | $set != null and $set.repository == $repo
+  and ([.issues[] | select(same_repo)] | last | .set_id) == $set.set_id
+  and (
+    ($set.expected | type) != "number"
+    or ([.issues[] | select(same_repo and .status == "open" and .set_id == $set.set_id)] | length) == $set.expected
+  )' "$LOG" >/dev/null || OPEN_RC=$?
 case "$OPEN_RC" in 0|1) ;; *) echo "ERROR: could not read $LOG for the coherence gate; stop before the offer" >&2; exit 1 ;; esac
 if [ "$OPEN_RC" -eq 0 ]; then
   SET_ID=$(jq -er '.active_set.set_id' "$LOG") || exit 1
@@ -174,7 +181,7 @@ if [ "$OPEN_RC" -eq 0 ]; then
 fi
 ```
 
-`COHERENCE=run` loads `create:coherence` and follows it to the end before Step 9c. Anything else prints nothing here: a one- or two-issue batch with no chain closes its set with a `skipped` receipt and adds no output. A failed receipt write stops before the offer, with the set still open for recovery.
+`COHERENCE=run` loads `create:coherence` and follows it to the end before Step 9c. Anything else prints nothing here: a one- or two-issue batch with no chain closes its set with a `skipped` receipt and adds no output, and only once its open filed members equal the expected count. Before that count is met the step prints nothing and writes nothing. A failed receipt write stops before the offer, with the set still open for recovery.
 
 ### Step 9c: Offer the inline run before the closing table
 
