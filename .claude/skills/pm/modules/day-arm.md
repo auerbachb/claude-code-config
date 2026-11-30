@@ -103,7 +103,39 @@ for c in "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/monitor-quiet-ti
          "${HOME:+$HOME/.claude/scripts/monitor-quiet-tick.sh}" ".claude/scripts/monitor-quiet-tick.sh"; do
   if [[ -n "$c" && -x "$c" ]]; then QUIET_SH="$c"; break; fi
 done
-while sleep "$(( DAY_CADENCE_MIN * 60 ))"; do
+# Issue #2508. The first sleep of this process is only the time left until the
+# next tick (DAY_CADENCE_MIN minus the age of day.last_tick_at, floored at 0).
+# A re-arm after the runtime's timeout_ms cap (30 minutes) must not restart a
+# full cadence the cap will kill again. Later sleeps stay the full cadence, so
+# a tick that is already due cannot tight-loop before last_tick_at is recorded.
+# An absent or unreadable tick keeps the full cadence (first arm).
+DAY_FIRST_SLEEP=1
+while true; do
+  delay=$(( DAY_CADENCE_MIN * 60 ))
+  if [[ "$DAY_FIRST_SLEEP" == 1 ]]; then
+    DAY_FIRST_SLEEP=0
+    DAY_STATE_SH=""
+    for c in "${SESSION_STATE_SH:-}" \
+             "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/session-state.sh}" \
+             "${HOME:+$HOME/.claude/scripts/session-state.sh}" \
+             ".claude/scripts/session-state.sh"; do
+      if [[ -n "$c" && -x "$c" ]]; then DAY_STATE_SH="$c"; break; fi
+    done
+    if [[ -n "$DAY_STATE_SH" && -n "${REPO_KEY:-}" ]]; then
+      last=$("$DAY_STATE_SH" --get ".repos[\"$REPO_KEY\"].day.last_tick_at" 2>/dev/null) || last=""
+      if [[ "$last" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+        last_epoch=$(TZ=UTC date -j -f '%Y-%m-%dT%H:%M:%SZ' "$last" '+%s' 2>/dev/null \
+          || date -u -d "$last" '+%s' 2>/dev/null || true)
+        now_epoch=$(date -u +%s 2>/dev/null || true)
+        if [[ "$last_epoch" =~ ^[0-9]+$ && "$now_epoch" =~ ^[0-9]+$ ]]; then
+          elapsed=$(( now_epoch - last_epoch ))
+          if (( elapsed < 0 )); then elapsed=0; fi
+          if (( elapsed >= delay )); then delay=0; else delay=$(( delay - elapsed )); fi
+        fi
+      fi
+    fi
+  fi
+  sleep "$delay" || break
   if [[ -n "$QUIET_SH" ]]; then
     quiet_rc=0
     "$QUIET_SH" --kind pm-day --repo "$REPO_KEY" --generation "$DAY_GENERATION" >/dev/null 2>&1 || quiet_rc=$?
@@ -112,6 +144,8 @@ while sleep "$(( DAY_CADENCE_MIN * 60 ))"; do
   printf '%s\n' "/pm day --tick --day-generation $DAY_GENERATION --cadence ${DAY_CADENCE_MIN}m"
 done
 ```
+
+The first sleep is the remainder until the next tick, not a fresh full cadence (issue #2508, `.claude/reference/monitor-expiry.md`). A cadence of 30 minutes or more would otherwise expire on every re-arm and never tick.
 
 **An unchanged tick prints nothing** (issue #2459). `monitor-quiet-tick.sh` exits `10` only when the shell-computed input digest matches the contract D5 recorded and the next streak stays inside the current cadence tier and below `stable-frozen`. It then advances `digest_streak`, `tick_count` and `last_tick_at` itself. Every other case prints the line as before: a changed digest, the tick that would widen the cadence or reach streak 9, a stale or missing contract, a park or stop, or any read/write failure.
 

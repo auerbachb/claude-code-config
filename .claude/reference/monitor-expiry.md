@@ -21,6 +21,12 @@ Treat every Monitor as expiring. Code that is correct on an expiring runtime is 
 3. Otherwise re-arm **the same command shape** with a fresh generation (where the workflow uses generations), and publish the new task ID through the workflow's existing compare-and-set or guarded publication. Never arm beside a recorded task that may still be live.
 4. Re-arming after expiry is automatic recovery: it is silent (`decision-only-output.md`). Surface a line only when the watch cannot be restored.
 
+### Sleep-first loops and the 30-minute cap
+
+A Monitor dies at `timeout_ms` — 30 minutes, 1,800,000 ms, where the runtime caps it — even while its shell is still inside `sleep`. Two loops sleep first and tick after: the PMM command printed by `pmm-pre-dispatch.sh --monitor-command`, whose wait is `.pmm_cadence` and then `gh-rate-budget.sh --interval`, and the `/pm day` loop in `.claude/skills/pm/modules/day-arm.md`, whose wait is `DAY_CADENCE_MIN` (or `DAY_EFF_MIN` after stable-state backoff). When that wait is 30 minutes or longer, the sleep never finishes. Re-arming the same full sleep starts it over, so the loop never ticks (issue #2508).
+
+Each fresh process, the initial arm and every expiry re-arm, sleeps first only for the time still left: the effective wait minus the seconds since the last recorded tick (`.pmm_last_tick_at`, or `.repos[<key>].day.last_tick_at`), floored at 0. Zero means the tick is already due, so the loop emits it immediately and the following sleep is a full cadence. An absent or unreadable tick keeps the full wait; that is the first arm, before any tick has been recorded. Later sleeps in the same process stay the full effective wait, so a due tick cannot tight-loop before that tick is recorded. A cadence that is still longer than the cap reaches its tick on the re-arm where the recorded tick is at least one cadence old, which is inside the cap once the tick is due.
+
 ### The expiry receipt
 
 Most workflows require an exact, successful `TaskStop` of the recorded task before a replacement may be armed, and they rightly refuse to read silence or an "absent" stop error as proof of death. An expired task cannot return a successful stop, so the expiry notice takes its place under a narrow definition:
