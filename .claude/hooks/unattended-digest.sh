@@ -31,11 +31,17 @@
 # quota-reserve.sh --classify-prompt uses). An automated event it does not recognise would count as
 # the operator: that can end away handling early, and it can never keep it from ending.
 #
-# Fast path: neither a questions directory nor presence/unattended state → exit at once. Fails open
-# (prints nothing) without jq or unattended.sh. Always exits 0.
+# Fast path: neither a questions directory nor presence/unattended state → exit at once, after stdin
+# has been read (issue #2601). Fails open (prints nothing) without jq or unattended.sh. Always exits 0.
 #
 # Bash 3.2 compatible (macOS /bin/bash).
 set -u
+
+# Buffer the whole payload before any early exit (issue #2601). The attended fast path below used
+# to return without this read, which closed the caller's pipe while jq was still writing. With
+# SIGPIPE ignored, that jq exits 2 ("writing output failed: Broken pipe") and a pipefail caller
+# reports this hook as failed even though there is nothing to list.
+payload=$(cat 2>/dev/null) || exit 0
 
 HERE=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || exit 0
 UNATTENDED_SH="${UNATTENDED_SH:-${HERE%/hooks}/scripts/unattended.sh}"
@@ -61,7 +67,6 @@ fi
 # The scripts this hook runs need jq on PATH too: append, never prepend.
 case "$JQ" in /*) PATH="$PATH:$(dirname "$JQ")"; export PATH ;; esac
 
-payload=$(cat 2>/dev/null) || exit 0
 [ -n "$payload" ] || exit 0
 prompt=$(printf '%s' "$payload" | "$JQ" -r '(.prompt // .message // "") | tostring' 2>/dev/null) || exit 0
 cwd=$(printf '%s' "$payload" | "$JQ" -r '(.cwd // "") | tostring' 2>/dev/null) || cwd=""

@@ -97,6 +97,19 @@ OUT=$(session_payload "$REPO_A" | "$GUARD"; echo "rc=$?")
 check "guard: start_session runs when attended" "$OUT" "rc=0"
 OUT=$(prompt_payload "$REPO_A" "hello" | "$DIGEST"; echo "rc=$?")
 check "digest hook: nothing to list" "$OUT" "rc=0"
+# Issue #2601: the attended fast path must read stdin before exiting. A payload larger than the
+# pipe buffer used to close that pipe while jq was still writing, so under pipefail the pipeline
+# exited 2 ("writing output failed: Broken pipe") instead of the hook's own 0. Built on disk so
+# the padding is never an argument (ARG_MAX).
+BIG="$TMP/big-prompt.json"
+{
+  printf '{"session_id":"s-1","cwd":%s,"hook_event_name":"UserPromptSubmit","prompt":"hello","pad":"' \
+    "$(jq -cn --arg cwd "$REPO_A" '$cwd')"
+  dd if=/dev/zero bs=65536 count=4 2>/dev/null | tr '\0' 'x'
+  printf '"}\n'
+} >"$BIG"
+OUT=$(cat "$BIG" | "$DIGEST"; echo "rc=$?")
+check "digest hook: nothing to list (payload larger than the pipe)" "$OUT" "rc=0"
 
 # ---------------------------------------------------------------- usage
 printf '== usage\n'
