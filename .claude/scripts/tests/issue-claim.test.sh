@@ -1983,7 +1983,7 @@ check_eq "closed override: claim_state claimed" "claimed" "$(jq -r .claim_state 
 check_eq "closed override: no post" "$POSTS" "$(posts_made)"
 check_eq "closed override: markers unchanged" "$IDS" "$(marker_ids)"
 check_eq "closed override: no edit" 0 "$(cat "$STATE/edit_calls")"
-check_eq "closed override: does not announce an override" "false" "$(printf '%s' "$ERR" | grep -q OVERRIDE && echo true || echo false)"
+check_eq "closed override: does not announce an override" "false" "$(grep -q OVERRIDE <<<"$ERR" && echo true || echo false)"
 # An unreadable newest marker is not absence, even on a closed issue.
 reset_issue
 echo closed > "$STATE/issue_state"
