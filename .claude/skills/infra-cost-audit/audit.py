@@ -671,9 +671,23 @@ def issue_checks(run, row, name, title, body, apply):
 def write_snapshot(path, output):
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as dst:
+    except OSError as exc:
+        raise Unavailable("could not write a new private snapshot") from exc
+    try:
+        try:
+            dst = os.fdopen(fd, "w", encoding="utf-8")
+        except OSError:
+            os.close(fd)
+            raise
+        with dst:
             dst.write(output)
     except OSError as exc:
+        # This call created the file, so a partial write is ours to remove;
+        # left in place it would block every retry at the same path.
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
         raise Unavailable("could not write a new private snapshot") from exc
 
 

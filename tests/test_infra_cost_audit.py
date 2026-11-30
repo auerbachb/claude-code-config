@@ -274,6 +274,16 @@ class AuditTest(unittest.TestCase):
             with self.assertRaises(m.Unavailable):
                 m.private_json(path)
 
+    def test_failed_snapshot_write_leaves_no_partial_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snapshot.json"
+            with patch.object(m.os, "fdopen", side_effect=OSError("disk full")):
+                with self.assertRaises(m.Unavailable):
+                    m.write_snapshot(path, '{"first":true}')
+            self.assertFalse(path.exists())
+            m.write_snapshot(path, '{"first":true}')
+            self.assertEqual(m.private_json(path), {"first": True})
+
     def test_preview_query_does_not_count_a_production_deployment(self):
         f = Fixture()
         f.preview_target = "production"
