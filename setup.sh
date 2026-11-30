@@ -251,8 +251,8 @@ def load_ledger(path):
     try:
         with open(path) as f:
             data = json.load(f)
-    except json.JSONDecodeError as e:
-        print(f"  WARNING: {path} has invalid JSON ({e}); initializing the deny ledger from the original defaults and the current deny array")
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
+        print(f"  WARNING: {path} could not be read as a deny ledger ({e}); initializing the deny ledger from the original defaults and the current deny array")
         return None
     if (
         not isinstance(data, dict)
@@ -311,13 +311,16 @@ if "hooks" not in settings:
     settings["hooks"] = {}
 
 def write_atomic(path, obj):
-    directory = os.path.dirname(path) or "."
+    # os.replace replaces a symlink with a regular file. Write the target so a
+    # symlinked settings.json stays a symlink to the managed config.
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    directory = os.path.dirname(target) or "."
     fd, tmp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(obj, f, indent=2)
             f.write("\n")
-        os.replace(tmp_path, path)
+        os.replace(tmp_path, target)
     except BaseException:
         try:
             os.unlink(tmp_path)
