@@ -49,6 +49,9 @@
 #   2  usage error (missing --window or conflicting flags)
 #   3  unrecognized window format
 #   4  system date error
+#      Also missing or unresolvable America/New_York zone data on a clock-time
+#      window: a known winter instant must format as offset -0500, and the
+#      planner refuses the deadline instead of silently using UTC.
 #   70  --help header extraction produced no output (internal defect).
 
 set -euo pipefail
@@ -134,6 +137,22 @@ elif [[ "$w" =~ ^until[[:space:]]+([0-9]+):([0-9]{2})([[:space:]]*([ap]m)?)?([[:
     if [[ "$HR_24" -gt 23 ]]; then
       printf 'window-plan.sh: invalid 24-hour value %s (must be 0-23 without am/pm)\n' "$HR" >&2; exit 3
     fi
+  fi
+
+  # America/New_York must actually resolve before any clock-time conversion.
+  # On glibc with missing tzdata, `TZ=America/New_York date` does not fail: it
+  # falls back to UTC and exits 0, so a deadline lands 4-5 hours off (issue
+  # #2504). Epoch 946782245 is 2000-01-02 03:04:05 UTC, which is EST (-0500)
+  # only when that zone data is present. Same BSD-then-GNU shape as TODAY_ET
+  # below; do not use `date -r` (GNU reads it as a filename).
+  WINTER_EPOCH=946782245
+  NY_OFFSET=$(TZ='America/New_York' date -j -f '%s' "$WINTER_EPOCH" '+%z' 2>/dev/null \
+    || TZ='America/New_York' date -d "@$WINTER_EPOCH" '+%z' 2>/dev/null \
+    || true)
+  if [[ "$NY_OFFSET" != "-0500" ]]; then
+    printf 'window-plan.sh: America/New_York timezone data unavailable (known winter instant gave '\''%s'\'', expected -0500); refusing clock-time deadline\n' \
+      "$NY_OFFSET" >&2
+    exit 4
   fi
 
   # Compute target epoch in ET (America/New_York) — derive from NOW_EPOCH for
