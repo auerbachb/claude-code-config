@@ -171,6 +171,7 @@
 #            Human-readable refusal / warning / override lines go to stderr, so a
 #            caller reading only the exit code still surfaces a clear message.
 #   --json:  {"issue":N,"repo":...,"viewer":...,"holder":...,"verdict":...,
+#             "issue_state":"open"|"closed"|null,"claim_state":...|null,
 #             "claimant":...,"claimant_holder":...,"provider":...,"device":...,
 #             "label":...,"claim_comment_id":...,"claimed_at":...,
 #             "claimed_since":...,"previous_claimed_at":...,"renewed":true|false,
@@ -194,18 +195,40 @@
 #              claimant_checkout_holder_form  "digest" (h-…) or "legacy"
 #              claimant_checkout_holder  that default, derived locally from the
 #                                        worktree path (not copied from GitHub)
+#            issue_state is "open" or "closed" from the startup snapshot, or
+#            null when that state is missing or not one of those two words.
+#            claim_state is the ownership classification (unclaimed | mine |
+#            claimed | stale) once the label and marker reads succeed, or null
+#            when that evidence is unreadable, the read failed, or the issue
+#            was not found. Closure, a null claim_comment_id, or a missing
+#            label is not itself absence. A closed issue with no claim
+#            (issue #2517) reports verdict unknown and keeps claim_state
+#            unclaimed. Verified absence is all three: verdict unknown,
+#            issue_state closed, claim_state unclaimed. A bare unknown is
+#            still unreadable evidence, never absence.
 #
 # EXIT STATUS
 #   0  startable / authorized — unclaimed, mine, stale, or an --allow-claimed
-#      override; also every successful --claim / --release.
+#      override; also every successful --claim / --release. `unclaimed` on
+#      --check is an issue whose state is not exactly "closed". --release of
+#      a closed issue that holds no claim is still unclaimed/0.
 #   1  blocked   — a fresh claim held by another thread or person, or (--check
 #                  / --claim) the issue carries the `human-tasks` label: the
 #                  owner's own to-do list, never agent work (issue #2539).
 #                  Verdict `claimed`; --allow-claimed does not lift it.
 #   2  usage     — bad/missing issue number, unknown or conflicting flags.
 #   3  not_found — no such issue.
-#   4  unknown   — claim state undetermined. FAIL-CLOSED: treat as claimed.
+#   4  unknown   — claim state undetermined, OR a closed issue that is not
+#                  startable (issue #2517). FAIL-CLOSED: treat as claimed.
 #                  Includes a renewal that could not be written or verified.
+#                  --check on a closed issue with no claim returns unknown,
+#                  not unclaimed. --claim that would acquire, take over a
+#                  stale claim, or override one on a closed issue returns
+#                  unknown and writes nothing. A missing or unexpected state
+#                  does not take this path. Ownership receipts on a closed
+#                  issue (mine, claimed, stale), the not-due same-holder
+#                  no-op, the closed renewal not-held result, and --release
+#                  are unchanged.
 #   5  not held  — --renew found no claim held by this holder (`not-held`,
 #                  `renew-not-authorized`), or a renewal was superseded by a
 #                  newer foreign marker (`superseded`) or released under it /
@@ -600,6 +623,9 @@ IS_STALE="false"
 OVERRIDDEN="false"
 # The repository actually read: --repo, else the issue's repository_url (#2366).
 RESOLVED_REPO="$REPO"
+# Lifecycle vs ownership (issue #2517). Empty until a successful read fills them.
+ISSUE_STATE=""
+CLAIM_STATE=""
 # Claimant evidence for --check (issue #2366). Empty = not computed (null).
 EV_IS_VIEWER=""
 EV_DEVICE_LOCAL=""
@@ -625,6 +651,8 @@ emit() {
       --arg viewer "$VIEWER" \
       --arg holder "$HOLDER" \
       --arg verdict "$verdict" \
+      --arg issue_state "$ISSUE_STATE" \
+      --arg claim_state "$CLAIM_STATE" \
       --arg claimant "$CLAIMANT" \
       --arg claimant_holder "$CLAIMANT_HOLDER" \
       --arg provider "$CLAIM_PROVIDER" \
@@ -645,6 +673,8 @@ emit() {
         viewer: (if $viewer == "" then null else $viewer end),
         holder: $holder,
         verdict: $verdict,
+        issue_state: (if ($issue_state == "open" or $issue_state == "closed") then $issue_state else null end),
+        claim_state: (if ($claim_state == "unclaimed" or $claim_state == "mine" or $claim_state == "claimed" or $claim_state == "stale") then $claim_state else null end),
         claimant: (if $claimant == "" then null else $claimant end),
         claimant_holder: (if $claimant_holder == "" then null else $claimant_holder end),
         provider: (if $provider == "" then null else $provider end),
@@ -712,6 +742,7 @@ if [[ -z "$RESOLVED_REPO" ]]; then
   [[ "$RESOLVED_REPO" =~ $REPO_RE ]] || RESOLVED_REPO=""
 fi
 
+ISSUE_STATE="$(printf '%s' "$ISSUE_JSON" | jq -r 'if (.state == "open" or .state == "closed") then .state else "" end' 2>/dev/null || true)"
 HAS_LABEL="$(printf '%s' "$ISSUE_JSON" | jq -r --arg l "$CLAIM_LABEL" '[.labels[]?.name] | index($l) != null' 2>/dev/null || echo "ERR")"
 [[ "$HAS_LABEL" == "ERR" ]] && fail_closed "could not parse issue #$ISSUE_NUMBER labels"
 ASSIGNEES="$(printf '%s' "$ISSUE_JSON" | jq -r '[.assignees[]?.login] | join(" ")' 2>/dev/null || echo "ERR")"
@@ -872,6 +903,9 @@ elif is_stale; then
 else
   VERDICT="claimed"
 fi
+# Ownership classification, kept even when --check / --claim later report
+# unknown for a closed issue. Unset on every path that failed before this.
+CLAIM_STATE="$VERDICT"
 
 viewer_owns_claim() {
   # Account-level ownership, for --release only (see the header's asymmetry
@@ -941,6 +975,13 @@ compute_claimant_evidence() {
 # --- action: --check -----------------------------------------------------------
 if [[ "$ACTION" == "check" ]]; then
   compute_claimant_evidence
+  # A closed issue is not startable (issue #2517). Only the unclaimed
+  # classification changes: mine / claimed / stale stay ownership receipts,
+  # and --release / --renew still see the classifier above. A missing or
+  # unexpected state does not take this path.
+  if [[ "$ISSUE_STATE" == "closed" && "$VERDICT" == "unclaimed" ]]; then
+    emit unknown 4 "issue #$ISSUE_NUMBER is closed — not startable; no claim observed"
+  fi
   case "$VERDICT" in
     unclaimed) emit unclaimed 0 "issue #$ISSUE_NUMBER is unclaimed — startable" ;;
     mine)      emit mine 0 "issue #$ISSUE_NUMBER is already claimed by this thread (holder $HOLDER) — startable" ;;
@@ -1422,9 +1463,21 @@ if [[ "$VERDICT" == "mine" ]]; then
   emit mine 0 "issue #$ISSUE_NUMBER is already claimed by this thread (holder $HOLDER) — no-op$REPAIR_NOTE"
 fi
 
+# Closed issues are not startable (issue #2517). Refuse before the first write
+# — including repository-label creation — on acquisition, stale takeover, and
+# an --allow-claimed override. The startup snapshot is the only state read; a
+# close that lands after it is the documented residual race. A fresh foreign
+# claim without the override still refuses as claimed/1, below.
+if [[ "$ISSUE_STATE" == "closed" && "$VERDICT" != "claimed" ]]; then
+  emit unknown 4 "issue #$ISSUE_NUMBER is closed — not claimable; nothing written"
+fi
+
 if [[ "$VERDICT" == "claimed" ]]; then
   if (( ! ALLOW_CLAIMED )); then
     emit claimed 1 "$(describe_claim). Refusing to claim it. Only an explicit per-issue instruction from the user (\"start it anyway\") authorizes taking it, per $GUARD_REF."
+  fi
+  if [[ "$ISSUE_STATE" == "closed" ]]; then
+    emit unknown 4 "issue #$ISSUE_NUMBER is closed — not claimable; nothing written"
   fi
   OVERRIDDEN="true"
 fi
