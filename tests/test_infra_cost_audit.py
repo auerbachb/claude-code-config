@@ -275,14 +275,42 @@ class AuditTest(unittest.TestCase):
                 m.private_json(path)
 
     def test_failed_snapshot_write_leaves_no_partial_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "snapshot.json"
-            with patch.object(m.os, "fdopen", side_effect=OSError("disk full")):
-                with self.assertRaises(m.Unavailable):
-                    m.write_snapshot(path, '{"first":true}')
-            self.assertFalse(path.exists())
-            m.write_snapshot(path, '{"first":true}')
-            self.assertEqual(m.private_json(path), {"first": True})
+        real_fdopen = m.os.fdopen
+
+        class Failing:
+            # Wraps the real stream; fails partway through write or at close.
+            def __init__(self, fd, fail_on):
+                self.dst, self.fail_on = real_fdopen(fd, "w", encoding="utf-8"), fail_on
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.dst.close()
+                if self.fail_on == "close":
+                    raise OSError("close failed")
+
+            def write(self, text):
+                self.dst.write(text[:3])
+                self.dst.flush()
+                if self.fail_on == "write":
+                    raise OSError("disk full")
+                self.dst.write(text[3:])
+
+        failures = {
+            "wrap": OSError("cannot wrap descriptor"),
+            "write": lambda fd, *a, **k: Failing(fd, "write"),
+            "close": lambda fd, *a, **k: Failing(fd, "close"),
+        }
+        for name, side_effect in failures.items():
+            with self.subTest(failure=name), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "snapshot.json"
+                with patch.object(m.os, "fdopen", side_effect=side_effect):
+                    with self.assertRaises(m.Unavailable):
+                        m.write_snapshot(path, '{"first":true}')
+                self.assertFalse(path.exists())
+                m.write_snapshot(path, '{"first":true}')
+                self.assertEqual(m.private_json(path), {"first": True})
 
     def test_preview_query_does_not_count_a_production_deployment(self):
         f = Fixture()
