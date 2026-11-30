@@ -287,11 +287,11 @@ section=$(awk '
   /^\*\*Read the refill pause/ { keep = 0 }
   keep { print }
 ' "$load_md")
-if ! printf '%s\n' "$section" | grep -F 'CONFIG_EXISTS' | grep -Fq 'pm-rank-load-config'; then
+if ! grep -Fq 'pm-rank-load-config' <<<"$(grep -F 'CONFIG_EXISTS' <<<"$section")"; then
   printf 'FAIL: CONFIG_EXISTS branch does not name pm-rank-load-config\n' >&2
   exit 1
 fi
-if ! printf '%s\n' "$section" | grep -F 'post-bootstrap' | grep -Fq 'pm-rank-load-config'; then
+if ! grep -Fq 'pm-rank-load-config' <<<"$(grep -F 'post-bootstrap' <<<"$section")"; then
   printf 'FAIL: post-bootstrap re-read does not name pm-rank-load-config\n' >&2
   exit 1
 fi
