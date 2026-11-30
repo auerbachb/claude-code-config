@@ -209,6 +209,10 @@ def evaluate(repo, number, head):
         'head': head,
         'commit_count': total,
         'native_links': sorted(native),
+        # The caller re-reads these immediately before merge. A later edit of
+        # either one is a different text than the text this check accepted.
+        'title': title,
+        'body': body,
     }
 
 

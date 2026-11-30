@@ -803,7 +803,7 @@ print_warning_block() {
 # the user pastes; this function never prints it. A refusal exits 9 before the
 # attempt marker and before any protection change.
 guard_merge_closing_refs() {
-  local head="$1" guard="" candidate rc=0 errfile
+  local head="$1" guard="" candidate rc=0 errfile outfile title body live
   if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
     echo "ERROR: revalidated head_sha is not a full 40-hex SHA (${head:-empty}) — refusing to merge." >&2
     exit 4
@@ -819,14 +819,32 @@ guard_merge_closing_refs() {
     exit 9
   fi
   errfile="$(mktemp 2>/dev/null)" || errfile="${TMPDIR:-/tmp}/merge-closing-refs.$$"
-  "$guard" --repo "$OWNER_REPO" --pr "$PR_NUMBER" --head "$head" >/dev/null 2>"$errfile" || rc=$?
+  outfile="$(mktemp 2>/dev/null)" || outfile="${TMPDIR:-/tmp}/merge-closing-refs-out.$$"
+  "$guard" --repo "$OWNER_REPO" --pr "$PR_NUMBER" --head "$head" >"$outfile" 2>"$errfile" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     echo "REFUSED: unverified-closing-reference — a commit message, PR title, or PR body closes an issue that is not a native closing link (merge-closing-refs.sh exit $rc). Rewrite the keyword to Refs, push the new HEAD, and rerun the gate. Nothing was merged." >&2
     cat "$errfile" >&2
-    rm -f "$errfile"
+    rm -f "$errfile" "$outfile"
     exit 9
   fi
   rm -f "$errfile"
+  # --match-head-commit pins the commits, not the title or body. Re-read the
+  # text the guard accepted and refuse if either one changed before merge.
+  title="$(jq -er 'if (.title | type) == "string" then .title else empty end' "$outfile" 2>/dev/null)" || true
+  body="$(jq -er 'if (.body | type) == "string" then .body else empty end' "$outfile" 2>/dev/null)" || true
+  if ! jq -e '(.title | type) == "string" and (.body | type) == "string"' "$outfile" >/dev/null 2>&1; then
+    rm -f "$outfile"
+    echo "REFUSED: unverified-closing-reference — the closing-reference guard did not report the title and body it checked. Nothing was merged." >&2
+    exit 9
+  fi
+  rm -f "$outfile"
+  live="$(gh pr view "$PR_NUMBER" --json title,body,headRefOid 2>/dev/null)" || live=""
+  if ! jq -e --arg head "$head" --arg title "$title" --arg body "$body" \
+      '(.headRefOid == $head) and ((.title // "") == $title) and ((.body // "") == $body)' \
+      <<<"$live" >/dev/null 2>&1; then
+    echo "REFUSED: unverified-closing-reference — the PR title or body changed after the closing-reference check. Nothing was merged." >&2
+    exit 9
+  fi
 }
 
 # --------------------------------------------------------------------------

@@ -111,6 +111,12 @@ case "$ARGS" in
       '{state:$s, headRefOid:$h, mergeCommit:{oid:"feedface00000000000000000000000000000001"},
         mergedAt:"2026-11-06T06:00:00Z", title:"Fixture PR", url:"https://github.com/solo/repo/pull/1"}'
     exit 0 ;;
+  *" pr view 1 --repo solo/repo --json title,body,headRefOid "*)
+    jq -cn --arg head "${FAKE_MERGED_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" \
+      --arg title "${FAKE_LIVE_TITLE:-Fixture PR}" \
+      --arg body "${FAKE_LIVE_BODY:-No closing keyword here.}" \
+      '{title:$title, body:$body, headRefOid:$head}'
+    exit 0 ;;
   *" label create "*) exit 0 ;;
   *" pr edit 1 --repo solo/repo --add-label merged-unreviewed "*)
     [[ "${FAKE_LABEL_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
@@ -779,7 +785,21 @@ check_eq "10" "$?" "#2482 an unreadable guard query blocks the merge"
 check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 query failure leaves the PR open"
 check_eq "0" "$(merge_calls)" "#2482 query failure: no gh pr merge call"
 check_eq "sentinel-fail" "$(cat "$SNAPSHOT_PATH")" "#2482 query failure leaves the snapshot untouched"
-unset FAKE_CLOSING_QUERY_FAIL FAKE_CLOSING_BODY FAKE_CLOSING_MESSAGE FAKE_NRO_STATE_PATH FAKE_MERGED_HEAD
+unset FAKE_CLOSING_QUERY_FAIL
+
+printf '%s\n' OPEN >"$FAKE_NRO_STATE_PATH"
+export FAKE_CLOSING_BODY='No closing keyword here.'
+export FAKE_CLOSING_MESSAGE='implement the change'
+export FAKE_LIVE_BODY='Closes #2363'
+printf '%s\n' 'sentinel-race' >"$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "10" "$?" "#2482 a title or body edit after the check blocks the merge"
+check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 body edit leaves the PR open"
+check_eq "0" "$(merge_calls)" "#2482 body edit: no gh pr merge call"
+check_eq "sentinel-race" "$(cat "$SNAPSHOT_PATH")" "#2482 body edit leaves the snapshot untouched"
+check_eq "yes" "$(grep -q 'title or body changed' "$TMP/ledger.err" && echo yes || echo no)" "#2482 body edit names the changed text"
+unset FAKE_LIVE_BODY FAKE_CLOSING_BODY FAKE_CLOSING_MESSAGE FAKE_NRO_STATE_PATH FAKE_MERGED_HEAD
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

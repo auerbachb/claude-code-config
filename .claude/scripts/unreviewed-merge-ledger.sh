@@ -239,7 +239,7 @@ if [[ "$CMD" == snapshot || "$CMD" == merge || "$FROM_SNAPSHOT" == 1 ]]; then
   # under the snapshot lock, after the live HEAD check and before any snapshot
   # change, so a refusal leaves the snapshot as it was and never calls gh pr merge.
   refuse_unverified_closing_refs() {
-    local head="$1" guard="" candidate rc=0 errfile
+    local head="$1" guard="" candidate rc=0 errfile outfile title body live
     for candidate in \
       "$SCRIPT_DIR/merge-closing-refs.sh" \
       "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/merge-closing-refs.sh}" \
@@ -250,13 +250,27 @@ if [[ "$CMD" == snapshot || "$CMD" == merge || "$FROM_SNAPSHOT" == 1 ]]; then
       die 10 "merge-closing-refs.sh not found — refusing to merge while commit-message closing keywords are unverified"
     fi
     errfile="$(mktemp)" || die 10 "cannot capture the closing-reference guard"
-    "$guard" --repo "$REPO_RAW" --pr "$PR" --head "$head" >/dev/null 2>"$errfile" || rc=$?
+    outfile="$(mktemp)" || die 10 "cannot capture the closing-reference report"
+    "$guard" --repo "$REPO_RAW" --pr "$PR" --head "$head" >"$outfile" 2>"$errfile" || rc=$?
     if [[ "$rc" -ne 0 ]]; then
       cat "$errfile" >&2
-      rm -f "$errfile"
+      rm -f "$errfile" "$outfile"
       die 10 "closing-reference guard refused $REPO PR #$PR at $head (exit $rc); nothing merged"
     fi
     rm -f "$errfile"
+    # --match-head-commit pins the commits, not the title or body. Re-read the
+    # text the guard accepted and refuse if either one changed before merge.
+    title="$(jq -er 'if (.title | type) == "string" then .title else empty end' "$outfile")" \
+      || die 10 "closing-reference guard did not report the title it checked; nothing merged"
+    body="$(jq -er 'if (.body | type) == "string" then .body else empty end' "$outfile")" \
+      || die 10 "closing-reference guard did not report the body it checked; nothing merged"
+    rm -f "$outfile"
+    live="$(gh pr view "$PR" --repo "$REPO_RAW" --json title,body,headRefOid)" \
+      || die 10 "cannot re-read the PR title and body; nothing merged"
+    jq -e --arg head "$head" --arg title "$title" --arg body "$body" \
+      '(.headRefOid == $head) and ((.title // "") == $title) and ((.body // "") == $body)' \
+      <<<"$live" >/dev/null \
+      || die 10 "PR title or body changed after the closing-reference check; nothing merged"
   }
 
   if [[ -n "$SHA" ]]; then

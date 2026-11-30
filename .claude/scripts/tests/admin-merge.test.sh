@@ -171,7 +171,16 @@ if [ "$rc" -ne 0 ]; then
   echo "owner/repo#2363 commit deadbeefcafedeadbeefcafedeadbeefcafedead" >&2
   exit "$rc"
 fi
-echo '{"repo":"solo/repo","pr":1,"head":"deadbeefcafedeadbeefcafedeadbeefcafedead","commit_count":1,"native_links":[]}'
+head=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--head" ]; then head="$a"; fi
+  prev="$a"
+done
+jq -cn --arg head "$head" \
+  --arg title "${FAKE_CLOSING_TITLE:-Fixture PR}" \
+  --arg body "${FAKE_CLOSING_BODY:-No closing keyword here.}" \
+  '{repo:"solo/repo", pr:1, head:$head, commit_count:1, native_links:[], title:$title, body:$body}'
 exit 0
 EOF
 chmod +x "$SCRIPTS/merge-closing-refs.sh"
@@ -220,6 +229,12 @@ case "$ARGS" in
     exit 0 ;;
   "pr view "*"--json state"*)
     echo "${FAKE_MERGED_STATE:-true}"; exit 0 ;;
+  "pr view "*"--json title,body,headRefOid"*)
+    jq -cn --arg head "${FAKE_LIVE_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" \
+      --arg title "${FAKE_LIVE_TITLE:-Fixture PR}" \
+      --arg body "${FAKE_LIVE_BODY:-No closing keyword here.}" \
+      '{title:$title, body:$body, headRefOid:$head}'
+    exit 0 ;;
   "api user --jq .login")
     echo "${FAKE_USER:-solouser}"; exit 0 ;;
   api*collaborators*)
@@ -1057,6 +1072,21 @@ if [[ -e "$HOME/.claude/admin-merge-auto/solo__repo__42" ]]; then
   bad "a short HEAD wrote the repeat-guard marker"
 else
   ok "a short HEAD leaves the repeat-guard marker unwritten"
+fi
+
+# 43. Issue #2482: a title or body edit after the guard, on the same HEAD, is
+#     still a closing-reference refusal. The SHA pin does not cover that text.
+new_log
+FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
+  FAKE_LIVE_BODY='Closes #2363' \
+  run 43 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
+expect_rc 9 "a title or body edit after the check stops --auto-plain (exit 9)"
+grep_ok "title or body changed" "the refusal names the changed title or body"
+log_absent "^pr merge" "a changed title or body issues no merge call"
+if [[ -e "$HOME/.claude/admin-merge-auto/solo__repo__43" ]]; then
+  bad "a changed title or body wrote the repeat-guard marker"
+else
+  ok "a changed title or body leaves the repeat-guard marker unwritten"
 fi
 
 echo "----------------------------------------"
