@@ -87,24 +87,17 @@ function strip(line,    i, n, c, out, sq, dq, sqch) {
 function names_script(s) {
   return index(s, ".claude/scripts/session-state.sh") || index(s, ".claude/scripts/execution-pause.sh")
 }
-function assigns_home(s,    i, n, c) {
-  n = length(s)
-  for (i = 1; i <= n - 4; i++) {
-    if (substr(s, i, 5) != "HOME=") continue
-    if (i == 1) return 1
-    c = substr(s, i - 1, 1)
-    if (c !~ /[A-Za-z0-9_]/) return 1
-  }
-  # `export HOME` with no "=", as its own word.
-  if (match(s, /(^|[^A-Za-z0-9_])export[ \t]+HOME([^A-Za-z0-9_=]|$)/)) return 1
+function assigns_home(s) {
+  # A real assignment only: at the start of a command, or via export/env.
+  # `echo "HOME=/tmp"` and a bare `export HOME` do not change the directory.
+  if (match(s, /(^|[;&|()])[[:space:]]*(export|env)[[:space:]]+HOME=/)) return 1
+  if (match(s, /(^|[;&|()])[[:space:]]*HOME=/)) return 1
   return 0
 }
 BEGIN { file_line = 0; file_home = 0 }
 {
   stripped = strip($0)
-  if (names_script(stripped)) {
-    if (file_line == 0) file_line = FNR
-  }
+  if (names_script(stripped) && file_line == 0) file_line = FNR
   if (assigns_home(stripped)) file_home = 1
 }
 END { printf "%d %d\n", file_line + 0, file_home + 0 }

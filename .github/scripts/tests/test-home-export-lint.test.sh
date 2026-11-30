@@ -41,15 +41,16 @@ bash "$LINT" --root "$d" >/dev/null 2>&1
 ok "CLAUDE_SESSION_STATE_FILE does not count as a HOME redirect"
 
 d="$(fixture covered \
-  'GATE="$ROOT/.claude/scripts/execution-pause.sh"' \
   'export HOME="$TMP/home"' \
+  'GATE="$ROOT/.claude/scripts/execution-pause.sh"' \
   '"$GATE" --status')"
 bash "$LINT" --root "$d" >/dev/null || fail "export HOME was reported"
 ok "export HOME covers a suite"
 
 d="$(fixture assigned \
+  'HOME="$TMP/home"' \
   'STATE="$ROOT/.claude/scripts/session-state.sh"' \
-  'HOME="$TMP/home" "$STATE" --get .repos')"
+  '"$STATE" --get .repos')"
 bash "$LINT" --root "$d" >/dev/null || fail "a HOME= prefix assignment was reported"
 ok "a HOME= assignment covers a suite"
 
@@ -66,6 +67,20 @@ rc=${rc:-0}
 [[ "$rc" -eq 1 ]] || fail "a single-quoted mention counted as a call (rc=$rc)"
 grep -q 'the check did not run' <<<"$out" || fail "a single-quoted mention was not treated as an empty scan"
 ok "a single-quoted mention is not a call"
+
+d="$(fixture echoed \
+  'echo "HOME=/tmp/not-a-home"' \
+  'GATE="$ROOT/.claude/scripts/execution-pause.sh"')"
+bash "$LINT" --root "$d" >/dev/null 2>&1
+[[ $? -eq 1 ]] || fail "echo HOME= was treated as an assignment"
+ok "echo HOME= does not assign HOME"
+
+d="$(fixture bareexport \
+  'export HOME' \
+  'GATE="$ROOT/.claude/scripts/execution-pause.sh"')"
+bash "$LINT" --root "$d" >/dev/null 2>&1
+[[ $? -eq 1 ]] || fail "export HOME with no value was treated as an assignment"
+ok "export HOME with no value does not assign HOME"
 
 d="$(fixture heredoc \
   "python3 - <<'PY'" \
