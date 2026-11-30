@@ -162,6 +162,22 @@ grep -q 'before this session' <<<"$(jqr '.excluded[]|select(.id==".active_agents
 [[ "$(jqr .session_start.at)" == "2026-11-17T09:00:00.123Z" ]] || fail "session start not read from the transcript"
 ok "an ownerless record that predates the session's first activity is excluded with a reason"
 
+# A transcript longer than the pipe buffer must still yield that timestamp.
+# jq exits at the first match; head then gets SIGPIPE, and pipefail used to
+# discard the timestamp (issue #2610).
+python3 - "$HOME/.claude/projects/proj/$SESSION.jsonl" <<'PY'
+import sys
+path, pad = sys.argv[1], "x" * 4000
+with open(path, "w") as fh:
+    fh.write('{"type":"user","timestamp":"2026-11-17T09:00:00.123Z","pad":"%s"}\n' % pad)
+    for i in range(400):
+        fh.write('{"type":"x","n":%d,"pad":"%s"}\n' % (i, pad))
+PY
+OUT="$(run)"
+[[ "$(jqr .session_start.at)" == "2026-11-17T09:00:00.123Z" && "$(jqr .verdict)" == safe ]] \
+  || { echo "$OUT" >&2; fail "a long transcript dropped session_start"; }
+ok "a long transcript still supplies session_start"
+
 # Same record without a timestamp and without a PR: fail closed, one unknown item.
 jq -n '{active_agents:{"a-old":{id:"a-old",task:"issue-873",phase:"B",status:"spawned"}}}' > "$STATE"
 OUT="$(run)"; rc=$?
@@ -182,6 +198,43 @@ OUT="$(run --session-start 2026-11-01T00:00:00Z)"
 run --session-start yesterday >/dev/null 2>&1; [[ $? == 2 ]] || fail "an unparsable --session-start should exit 2"
 echo '{}' > "$STATE"
 ok "no timestamp, a newer record, or no session start keeps the record unknown (fail closed)"
+
+# ---- 10c. an ownerless record naming another repo is excluded (issue #2610) ----------------
+# Shared classifier: one .active_agents record and one queued pipeline record.
+# Mixed case must still match, and the excluded reason must name that repo.
+export STUB_PR_LIST="$TMP/pr-merged.json"
+jq -n '{active_agents:{"a-inv":{id:"a-inv",status:"spawned",repo:"Other/Repo",issue:1534,launched:"2026-11-20T15:37:00Z"}},
+        pipelines:{"1555":{status:"spawned",repo:"other/repo",started_at:"2026-11-20T15:40:00Z"}}}' > "$STATE"
+OUT="$(run)"; rc=$?
+[[ $rc == 0 && "$(jqr .verdict)" == safe ]] || { echo "$OUT" >&2; fail "another repo's ownerless records blocked the verdict (rc=$rc)"; }
+[[ "$(jqr '[.excluded[]|select(.id==".active_agents:a-inv" or .id==".pipelines:1555")]|length')" == 2 ]] \
+  || { echo "$OUT" >&2; fail "other-repo records not both listed in excluded[]"; }
+grep -q 'Other/Repo' <<<"$(jqr '.excluded[]|select(.id==".active_agents:a-inv")|.reason')" \
+  || { echo "$OUT" >&2; fail "excluded reason does not name the other repo"; }
+grep -q 'other/repo' <<<"$(jqr '.excluded[]|select(.id==".pipelines:1555")|.reason')" \
+  || fail "pipeline exclusion reason does not name the other repo"
+echo '[]' > "$TMP/live-empty.json"
+VOUT="$(cd "$W" && "$ROOT/.claude/scripts/safe-close-stop.sh" verify --session "$SESSION" --repo "$REPO" --worktree "$W" --runtime-live-file "$TMP/live-empty.json")"; vrc=$?
+[[ $vrc == 0 && "$(printf '%s\n' "$VOUT" | head -1)" == "Nothing owned by this thread is still running." ]] \
+  || { echo "$VOUT" >&2; fail "verify did not print the clean line (rc=$vrc)"; }
+ok "ownerless records naming another repo are excluded, the verdict is safe, and verify is clean"
+
+# Same repo, including a case-only difference, stays unknown. So does no repo field.
+jq -n --arg r "ACME/Widgets" '{active_agents:{"a-same":{id:"a-same",status:"spawned",repo:$r}},
+        pipelines:{"9":{status:"spawned",repo:$r}}}' > "$STATE"
+OUT="$(run)"; rc=$?
+[[ $rc == 1 && "$(jqr .verdict)" == not_yet ]] || { echo "$OUT" >&2; fail "a same-repo ownerless record was not not_yet (rc=$rc)"; }
+[[ "$(jqr .categories.subagents.status)" == unknown && "$(jqr .categories.queued_work.status)" == unknown ]] \
+  || { echo "$OUT" >&2; fail "a same-repo ownerless record was not unknown"; }
+[[ "$(jqr '[.excluded[]|select(.id==".active_agents:a-same" or .id==".pipelines:9")]|length')" == 0 ]] \
+  || fail "a same-repo record was excluded"
+jq -n '{active_agents:{"a-none":{id:"a-none",status:"spawned"}},
+        pipelines:{"10":{status:"running"}}}' > "$STATE"
+OUT="$(run)"; rc=$?
+[[ $rc == 1 && "$(jqr .verdict)" == not_yet && "$(jqr .categories.subagents.status)" == unknown && "$(jqr .categories.queued_work.status)" == unknown ]] \
+  || { echo "$OUT" >&2; fail "an ownerless record with no repo field was not unknown"; }
+echo '{}' > "$STATE"
+ok "an ownerless record in this repo, or with no repo field, stays unknown"
 
 # ---- 11. no session id and a failing GitHub read are unknown -------------------------------
 OUT="$(cd "$W" && env -u CLAUDE_SESSION_ID "$SCRIPT" --repo "$REPO" --worktree "$W")"
