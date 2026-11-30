@@ -52,11 +52,15 @@ Read reference docs the same way, `$HOME/.claude/skills-worktree/.claude/referen
 ## Cost-first runtime context
 
 The parent supplies the stable task identity and current routing record/request
-file pointers. Preserve attempt history. Before any fix push, refresh the
-submission request from actual local checks, distinct changes and batched fixes;
-persist request/result and evidence through the existing scoped phase record.
-Never treat a pre-spawn route as post-edit verification. Apply the mandatory
-submission guard before pushing and retain recovery evidence if it refuses.
+file pointers. Preserve attempt history. Later pushes in the same phase reuse
+the request file path named in the brief: rewrite it with
+`model-route-request-file` before refreshing submission flags (see "Later
+pushes in the same phase" in `task-model-routing.md`). Before any fix push,
+refresh the submission request from actual local checks, distinct changes and
+batched fixes; persist request/result and evidence through the existing scoped
+phase record. Never treat a pre-spawn route as post-edit verification. Apply
+the mandatory submission guard before pushing and retain recovery evidence if
+it refuses.
 
 ## Runtime Context
 
@@ -112,6 +116,10 @@ git checkout -b "$LOCAL" origin/<branch>
 if (
 # model-route-submission
 : "${MODEL_ROUTE_REQUEST:?post-edit routing request required}"
+if [ ! -f "$MODEL_ROUTE_REQUEST" ] || [ ! -r "$MODEL_ROUTE_REQUEST" ]; then
+  echo "ERROR: MODEL_ROUTE_REQUEST must name a request file, not JSON text — submission unavailable" >&2
+  exit 5
+fi
 MODEL_ROUTE_SH=""
 for ROUTE_CANDIDATE in \
   "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/model-route.sh}" \
