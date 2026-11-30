@@ -1999,9 +1999,11 @@ rm -f "$HOME/.claude/session-state.json"
 agent_record() {  # id, issue, owner_repo ("" = omit), session, extra jq object
   local extra="${5:-}"
   [[ -n "$extra" ]] || extra='{}'
-  jq -nc --arg id "$1" --argjson issue "$2" --arg owner "$3" --arg sid "$4" --argjson extra "$extra" \
+  local launched
+  launched=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  jq -nc --arg id "$1" --argjson issue "$2" --arg owner "$3" --arg sid "$4" --arg launched "$launched" --argjson extra "$extra" \
     '{id:$id, task:"pre-pr", issue:$issue, pr:null, phase:"A", status:"spawned",
-      launched:"2026-11-30T22:00:00Z", session_id:$sid} + $extra
+      launched:$launched, session_id:$sid} + $extra
      + (if $owner == "" then {} else {owner_repo:$owner} end)'
 }
 declare -a AGENT_PIDS=()
