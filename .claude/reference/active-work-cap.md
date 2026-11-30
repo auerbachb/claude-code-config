@@ -159,11 +159,19 @@ Four author-scoped, durable sources, summed by `active-work-cap.sh`:
 | Open PRs you authored | `gh pr list --state open --author @me` | Work already consuming reviewer budget. Author-scoped per #732/#733 — a collaborator's PR is context, never a gate. |
 | Registry chip offers | `chip-offer-registry.sh --list` (snapshot filtered to `offered`/`running`, non-expired entries; supplies both the entry count and the issue list for dedup) | One registry entry = one chip = one capacity slot. Batch reservations store multiple issues per entry; the entry count is used for capacity, not the issue count. |
 | Live offered issue-maker chips (legacy) | `~/.claude/handoffs/issue-maker-*-log.json`, **distinct** `chip_task_id`s among entries with `status: "open"` and non-null `chip_task_id` | Backward-compatible source for emitters not yet using the registry. Deduplicated against registry by issue number so no chip is counted twice. |
-| Running inline pipelines not yet at PR | `session-state.sh --session-view`, `active_agents` entries with no `.pr` | Work in motion that has not yet become a PR, so it is invisible to the first source. |
+| Running inline pipelines not yet at PR | `session-state.sh --session-view --all-repos`, live `active_agents` entries with no `.pr` that name this repo or name no repo | Work in motion that has not yet become a PR, so it is invisible to the first source. |
 
 **Offered-but-not-yet-accepted work counts.** A pending inline-run offer or an unclicked chip both invite an execution start — that was the observed 2026-08-18 failure mode, so an offer is treated as committed work regardless of delivery mode. Deferred issues are re-offered as active work drains; nothing is dropped.
 
 **Sources 1 and 4 are disjoint by construction**, and need no reconciliation: an `active_agents` entry acquires a `.pr` the moment its pipeline opens a PR, at which point the first source counts it and the fourth stops.
+
+**Which pre-PR agents count (issue #2589).** The census reads one `--all-repos` snapshot, not the scoped view. The scoped view keeps every untagged pre-PR agent and does not look at a legacy `.repo` tag, so it cannot be the filter. Each surviving agent (no `.pr`, not terminal, inside the TTL) is classified by the first non-empty string of `owner_repo`, then `repo`, trimmed and lowercased:
+
+- A tag equal to the target repo key counts. `Owner/Repo` and `owner/repo` are the same repo.
+- Any other tag is another repo. That agent is excluded and its issue number is not subtracted from chips.
+- No tag at all still counts. Unknown ownership is not evidence the agent belongs somewhere else, including when its issue and `session_id` match another repo's pipeline record. Dropping it would under-count work that may be local.
+
+Spawn writes `owner_repo` as that normalized key (`/subagent` 7.1 from `REPO_KEY`, PMM from `OWNER_REPO`). `_unknown`, an empty string, and a mixed-case value are never stamped; an unresolved key is JSON `null`.
 
 **Sources 1 and 3 are not**, and the script performs two explicit narrowings to keep them from double-counting or over-reaching. Do not remove either on the assumption that the sources are independent:
 

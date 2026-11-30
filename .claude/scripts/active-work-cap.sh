@@ -87,8 +87,14 @@
 #        Offered-but-not-yet-accepted work COUNTS: twenty offered batches invite
 #        twenty starts, which was the observed failure mode.
 #     3. Running inline pipelines not yet at PR — `active_agents` values with
-#        no `.pr`, read through `session-state.sh --session-view` (which
-#        already drops other repos' entries and keeps unattributable ones).
+#        no `.pr`, read from one `session-state.sh --session-view --all-repos`
+#        snapshot (issue #2589). A record whose `owner_repo`, or legacy `repo`
+#        when `owner_repo` is absent, names a different repo is excluded and
+#        never counted, and its issue number is not used to dedupe chips.
+#        Comparison is case-insensitive. A record that names no repo at all
+#        still counts: unknown ownership is not evidence it belongs elsewhere.
+#        The scoped view is not the census — it keeps unattributable pre-PR
+#        entries, and it does not read `.repo`.
 #
 #   Sources 1 and 3 are disjoint by construction: an active_agents entry gains
 #   a `.pr` the moment its pipeline opens a PR, at which point source 1 counts
@@ -112,7 +118,8 @@
 #   count): when a pipeline (source 3) is running for an issue but has not yet
 #   opened a PR, the issue's chip is still live in the log. Counting both the
 #   pipeline and the chip bills the same work twice — so issue numbers from
-#   active_agents entries (source 3) are also excluded from the chip count.
+#   active_agents entries this repo actually counts (source 3) are also
+#   excluded from the chip count. Another repo's agent must not erase a chip.
 #
 #   Sources 2a and 2b need deduplication by issue number: an emitter that writes
 #   to the registry AND the legacy log for the same offer must not count twice.
@@ -1298,10 +1305,14 @@ load_legacy_offers() {
 }
 
 # Inline pipelines not yet at PR: active_agents values with no `.pr`. The field
-# is a map keyed by agent id since issue #1631; `.active_agents[]?` iterates an
-# object's values exactly as it iterated the array's elements, so the filter
-# below is shape-agnostic and needed no change.
-# Also extracts the issue numbers of those entries for cross-source dedup
+# is a map keyed by agent id since issue #1631. The census reads the whole
+# migrated document (`--session-view --all-repos`) and keeps an entry only when
+# it names this repo or names no repo (issue #2589). `owner_repo` wins over a
+# legacy `repo` tag; both are compared case-insensitively. A named other repo
+# is excluded and contributes no issue number. A record with neither tag still
+# counts, including one whose issue and session match another repo's pipeline:
+# that match is not proof, and dropping it would under-count real local work.
+# Also extracts the issue numbers of the counted entries for cross-source dedup
 # (#1285 self-referential count fix). Sets globals _PIPELINE_COUNT_OUT and
 # _PIPELINE_ISSUE_NUMS_OUT from a single session-state read so no TOCTOU
 # window exists between the count and the issue-number extraction.
@@ -1319,7 +1330,10 @@ load_pipeline_source() {
 
   local view rc=0 errfile
   errfile="$(mktemp)" || die_read "could not create a temp file to capture session-state stderr"
-  view="$("$getter" ${REPO:+--repo "$REPO"} --session-view 2>"$errfile")" || rc=$?
+  # --all-repos: the scoped view drops an owner_repo mismatch but keeps every
+  # untagged pre-PR agent and never looks at a legacy `.repo` tag. The census
+  # applies its own rule to the full map (issue #2589).
+  view="$("$getter" ${REPO:+--repo "$REPO"} --session-view --all-repos 2>"$errfile")" || rc=$?
 
   local errtext=""
   [[ -s "$errfile" ]] && errtext="$(tr '\n' ' ' < "$errfile")"
@@ -1351,17 +1365,31 @@ load_pipeline_source() {
   # Single jq pass: emit the count on the first line, then the issue number of
   # each live entry that carries one (subsequent lines). Splitting one pass
   # avoids a TOCTOU window and keeps the count and the issue list consistent.
-  local result rc2=0
+  local result rc2=0 target
+  target="$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
   result="$(printf '%s' "$view" | jq -r \
-        --argjson ttl "$stale_s" --argjson now "$(date -u +%s)" '
-        [ .active_agents[]?
+        --argjson ttl "$stale_s" --argjson now "$(date -u +%s)" \
+        --arg target "$target" '
+        # First non-empty string of owner_repo, then repo, trimmed and
+        # lowercased. Anything else — null, blank, non-string — names no repo.
+        def _agent_repo_tag:
+          def _norm:
+            if type == "string"
+            then (gsub("^\\s+|\\s+$"; "") | ascii_downcase)
+            else "" end;
+          (.owner_repo | _norm) as $owner
+          | if $owner != "" then $owner else (.repo | _norm) end;
+        [ (.active_agents // {})
+          | if type == "object" then . else {} end
+          | .[]?
+          | select(type == "object")
           | select((.pr // "") == "")
           # No writer sets a lifecycle field on these entries today — the
-          # schema is id/task/issue/pr/phase/launched/last_seen_at, and the
-          # parent REMOVES an entry on completion rather than marking it. This
-          # honours one anyway so that if a drain signal is ever added, a
-          # finished agent frees its slot immediately instead of waiting out
-          # the TTL below.
+          # schema is id/task/issue/pr/phase/launched/last_seen_at/owner_repo,
+          # and the parent REMOVES an entry on completion rather than marking
+          # it. This honours one anyway so that if a drain signal is ever
+          # added, a finished agent frees its slot immediately instead of
+          # waiting out the TTL below.
           | select(((.status // "") | ascii_downcase)
                    | . != "complete" and . != "completed" and . != "failed")
           # An entry with no usable timestamp is KEPT: unknown age must not
@@ -1373,6 +1401,12 @@ load_pipeline_source() {
                        | if $e == null then true else ($now - $e) < $ttl end)
                  end)
             )
+          # A different repo is never counted. No name at all still counts.
+          | select(
+              (_agent_repo_tag) as $tag
+              | if $target == "" then true
+                else ($tag == "" or $tag == $target)
+                end)
         ] as $live
         | ($live | length | tostring),
           ($live[] | select(.issue != null) | .issue | tostring)' 2>&1)" || rc2=$?
