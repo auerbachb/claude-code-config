@@ -139,10 +139,12 @@ case "${1:-}" in
     # killed the suite at its 240s budget with zero assertion failures: the
     # slowest groups were still passing checks (browser-resume 13/54,
     # claude-browser 25/76). Capping at the CPU count keeps that budget honest
-    # instead of stretching it. bash 4.3+ has `wait -n`; older bash keeps the
-    # unbounded launch (the Bash 3.2 budget is a separate, shorter ceiling).
+    # instead of stretching it. Linux finishes under its 180s budget only when
+    # every group runs at once, so the cap stays off there. bash 4.3+ has
+    # `wait -n`; older bash keeps the unbounded launch (the Bash 3.2 budget is
+    # a separate, shorter ceiling).
     GROUP_JOBS=0
-    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+    if [[ "${RUNNER_OS:-}" == macOS ]] && (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
       GROUP_JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
       [[ "$GROUP_JOBS" =~ ^[1-9][0-9]*$ ]] || GROUP_JOBS=1
     fi
