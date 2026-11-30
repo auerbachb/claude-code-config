@@ -225,18 +225,20 @@ fi
 # jq: normalise a collection (object, array, null) into records carrying _key.
 JQ_RECS='def recs: if . == null then [] elif type == "object" then (to_entries | map(if (.value|type)=="object" then .value + {_key:.key} else {_key:.key, _value:.value} end)) elif type == "array" then (to_entries | map(if (.value|type)=="object" then .value + {_key:(.key|tostring)} else {_key:(.key|tostring), _value:.value} end)) else error("unexpected shape") end;'
 # jq: classify one record as this | other | unknown | terminal.
-# `repo` and `owner_repo` are one test (issue #2610): either naming a different
-# repository, case-insensitively, is another repo. A matching `repo`, or
-# neither field, does not attribute the record. A non-string value is ignored
-# so a bad field fails closed to unknown instead of aborting the category.
+# `repo` and `owner_repo` are one test (issue #2610), and only for a record
+# nothing else owns. A matching session, claim, or registered id stays this
+# thread even if a repo field names somewhere else. Either field naming a
+# different repository, case-insensitively, is another repo when the record
+# has no owner. A matching `repo`, or neither field, stays unknown. A
+# non-string value is ignored so a bad field fails closed instead of aborting.
 JQ_ATTR='def terminal: (.outcome != null) or ((.status // "") | tostring | test("^(done|merged|completed|failed|stopped|abandoned|closed|cancelled)$"));
 def repo_names: [(.owner_repo // empty), (.repo // empty)] | map(select(type == "string" and length > 0));
 def attr($s; $h; $r; $ids):
   if terminal then "terminal"
-  elif ($r != "" and (repo_names | map(ascii_downcase) | any(. != $r))) then "other"
   elif ((.session_id // .session // "") | tostring) != "" then (if ((.session_id // .session)|tostring) == $s and $s != "" then "this" else "other" end)
   elif ((.claim_holder // "") | tostring) != "" then ((.claim_holder|tostring) as $ch | if ([$s,$h] | index($ch)) != null then "this" else "other" end)
   elif ([(.id // null), (.agent // null), (._key // null)] | map(select(. != null) | tostring) | map(. as $x | ($ids | index($x)) != null) | any) then "this"
+  elif ($r != "" and (repo_names | map(ascii_downcase) | any(. != $r))) then "other"
   else "unknown" end;'
 
 # ---- 1. background tasks (registry) ---------------------------------------------

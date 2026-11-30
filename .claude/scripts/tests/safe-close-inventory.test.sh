@@ -236,6 +236,17 @@ OUT="$(run)"; rc=$?
 echo '{}' > "$STATE"
 ok "an ownerless record in this repo, or with no repo field, stays unknown"
 
+# A session match is ownership. A repo field must not exclude this thread's own agent.
+jq -n --arg s "$SESSION" '{active_agents:{"a-own":{id:"a-own",status:"spawned",session_id:$s,repo:"other/repo"}}}' > "$STATE"
+OUT="$(run)"; rc=$?
+[[ $rc == 1 && "$(jqr .verdict)" == not_yet ]] || { echo "$OUT" >&2; fail "a matching session with another repo was not not_yet (rc=$rc)"; }
+[[ "$(jqr '[.excluded[]|select(.id==".active_agents:a-own")]|length')" == 0 ]] \
+  || { echo "$OUT" >&2; fail "a matching session was excluded because its repo field differed"; }
+[[ "$(jqr '[.items[]|select(.id==".active_agents:a-own" and .consequence=="keeps_running")]|length')" == 1 ]] \
+  || { echo "$OUT" >&2; fail "a matching session was not kept as this thread's agent"; }
+echo '{}' > "$STATE"
+ok "a matching session stays owned even when repo names another repository"
+
 # ---- 11. no session id and a failing GitHub read are unknown -------------------------------
 OUT="$(cd "$W" && env -u CLAUDE_SESSION_ID "$SCRIPT" --repo "$REPO" --worktree "$W")"
 [[ "$(jqr .categories.background_tasks.status)" == unknown && "$(jqr .verdict)" == not_yet ]] || fail "missing session id not unknown"
