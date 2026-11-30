@@ -21,7 +21,7 @@
 # Issue #2432: a met normal gate sent to the ledger's merge --gate-json exits 9
 #   with the --sha route named and nothing merged; malformed input keeps exit 4.
 # Issue #2482: a Refs body plus a Closes commit trailer exits 10 and merges nothing.
-# covers: .claude/scripts/merge-closing-refs.sh .claude/scripts/lib/merge_closing_refs.py
+# covers: .claude/scripts/merge-closing-refs.sh .claude/scripts/lib/merge_closing_refs.py .claude/pm-config.md
 #
 # Built on tests/lib/merge-gate-test-fixtures.sh without editing it: its fake gh
 # is kept as gh.base, and a wrapper answers the PR-metadata, timeline,
