@@ -136,6 +136,9 @@ chmod +x "$SCRIPT_DIR/.claude/hooks"/*.sh "$SCRIPT_DIR/.claude/hooks"/*.py 2>/de
 
 # Merge non-hook keys from template into existing settings.json.
 # Existing keys are NEVER overwritten — only missing keys are seeded.
+# permissions.deny is the exception (issue #2606): entries the template adds
+# are appended once. A ledger under ~/.claude/ remembers what was offered, so
+# an entry the owner removed is not put back and nothing is duplicated.
 # Hooks are NOT touched here — setup-skills-worktree.sh Step 6 handles them.
 # `statusLine` is skipped for the same reason (issue #779): see SKIP_KEYS below.
 if ! python3 - "$SETTINGS_SRC" "$SETTINGS_DST" <<'PYTHON_MERGE'
@@ -210,25 +213,135 @@ for key, value in template.items():
                     settings[key][sub_key] = sub_value
                     added.append(f"{key}.{sub_key}")
 
+# permissions.deny is appended, not replaced (issue #2606).
+# PRE_LEDGER_DEFAULTS is frozen history: the 19 entries that shipped before
+# the ledger. It is not a second copy of the template. New template entries
+# stay out of this list so an upgrade can still offer them once.
+PRE_LEDGER_DEFAULTS = [
+    "Read(**/node_modules/**)",
+    "Glob(**/node_modules/**)",
+    "Grep(**/node_modules/**)",
+    "Read(**/.git/objects/**)",
+    "Glob(**/.git/objects/**)",
+    "Read(**/dist/**)",
+    "Glob(**/dist/**)",
+    "Read(**/build/**)",
+    "Glob(**/build/**)",
+    "Read(**/.venv/**)",
+    "Glob(**/.venv/**)",
+    "Read(**/__pycache__/**)",
+    "Glob(**/__pycache__/**)",
+    "Read(**/.tox/**)",
+    "Read(**/.mypy_cache/**)",
+    "Read(**/.pytest_cache/**)",
+    "Read(**/.ruff_cache/**)",
+    "Read(**/.next/**)",
+    "Glob(**/.next/**)",
+]
+LEDGER_NAME = ".config-seeded-permissions.json"
+
+def deny_strings(value):
+    if not isinstance(value, list):
+        return []
+    return [entry for entry in value if isinstance(entry, str)]
+
+def load_ledger(path):
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        print(f"  WARNING: {path} has invalid JSON ({e}); initializing the deny ledger from the original defaults and the current deny array")
+        return None
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("deny"), list)
+        or not all(isinstance(entry, str) for entry in data["deny"])
+    ):
+        print(f"  WARNING: {path} is not a deny ledger; initializing from the original defaults and the current deny array")
+        return None
+    return data["deny"]
+
+def extend_unique(dest, items):
+    for item in items:
+        if item not in dest:
+            dest.append(item)
+
+template_perms = template.get("permissions")
+template_deny = deny_strings(template_perms.get("deny")) if isinstance(template_perms, dict) else []
+deny_added = 0
+update_ledger = False
+offered = []
+
+if template_deny:
+    perms = settings.get("permissions")
+    if not isinstance(perms, dict):
+        print("  WARNING: permissions is not an object; leaving permissions.deny unchanged")
+    else:
+        deny = perms.get("deny", None)
+        if not isinstance(deny, list):
+            if deny is not None or "deny" in perms:
+                print("  WARNING: permissions.deny is not an array; leaving it unchanged")
+            else:
+                print("  WARNING: permissions.deny is absent after seeding; leaving it unchanged")
+        else:
+            settings_dir = os.path.dirname(settings_path) or "."
+            ledger_path = os.path.join(settings_dir, LEDGER_NAME)
+            ledger = load_ledger(ledger_path)
+            if ledger is None:
+                offered = list(PRE_LEDGER_DEFAULTS)
+                extend_unique(offered, deny_strings(deny))
+            else:
+                offered = list(ledger)
+            present = set(deny_strings(deny))
+            new_entries = [entry for entry in template_deny if entry not in offered and entry not in present]
+            if new_entries:
+                negation_at = next((i for i, entry in enumerate(deny) if isinstance(entry, str) and "(!" in entry), None)
+                if negation_at is None:
+                    deny.extend(new_entries)
+                else:
+                    perms["deny"] = deny[:negation_at] + new_entries + deny[negation_at:]
+                deny_added = len(new_entries)
+            extend_unique(offered, template_deny)
+            update_ledger = True
+
 # Ensure hooks key exists (setup-skills-worktree.sh expects it)
 if "hooks" not in settings:
     settings["hooks"] = {}
 
-# Write atomically
+def write_atomic(path, obj):
+    directory = os.path.dirname(path) or "."
+    fd, tmp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+# Write atomically. The ledger is written only after settings.json is in place.
 settings_dir = os.path.dirname(settings_path) or "."
-fd, tmp_path = tempfile.mkstemp(dir=settings_dir, suffix=".tmp")
-try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(settings, f, indent=2)
-        f.write("\n")
-    os.replace(tmp_path, settings_path)
-except BaseException:
-    os.unlink(tmp_path)
-    raise
+ledger_path = os.path.join(settings_dir, LEDGER_NAME)
+write_atomic(settings_path, settings)
+if update_ledger:
+    try:
+        write_atomic(ledger_path, {"deny": offered})
+    except BaseException as e:
+        print(f"  FAIL: could not write deny ledger {ledger_path}: {e}", file=sys.stderr)
+        sys.exit(1)
 
 if added:
     print(f"  Seeded {len(added)} missing key(s): {', '.join(added)}")
-else:
+if deny_added:
+    noun = "entry" if deny_added == 1 else "entries"
+    print(f"  Added {deny_added} deny {noun}")
+if not added and not deny_added:
     print("  All settings already present — no changes needed")
 PYTHON_MERGE
 then

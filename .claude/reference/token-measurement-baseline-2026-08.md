@@ -171,17 +171,56 @@ Deferral saved about **104.4k MCP tokens** and **124.5k tokens across the four-c
 
 ## `permissions.deny` Junk-Dir Blocks
 
-> **Note on syntax:** `permissions.deny` follows the same `"Tool(pattern)"` format as `permissions.allow` in `global-settings.json`, inferred from the existing allow array. The `A`-tier citation in `token-efficiency-audit-2026-07.md` points to Claude Code docs; the deny array below is consistent with that format. If Claude Code's actual runtime behaviour differs, adjust the patterns and update this doc.
+> **Note on syntax:** `permissions.deny` uses the same `"Tool(pattern)"` form as `permissions.allow` in `global-settings.json`. The array below is the template array. [Issue #2606](https://github.com/auerbachb/claude-code-config/issues/2606) adds the lockfile, generated-file, and dump entries.
 
 ### Rationale
 
-`.claudeignore` is **advisory-only** — Claude Code respects it for file suggestions but does not enforce read boundaries. `permissions.deny` adds enforceable read restrictions that prevent reads from high-noise directories (node_modules, build outputs, caches) that bloat tool results and context window without adding useful content.
+`.claudeignore` is **advisory-only** — Claude Code respects it for file suggestions but does not enforce read boundaries. `permissions.deny` adds enforceable restrictions that keep high-noise directories (node_modules, build outputs, caches) and machine-written files out of tool results.
+
+### Additions (Issue #2606)
+
+| Group | Patterns | Why |
+| --- | --- | --- |
+| Lockfiles | `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Podfile.lock`, `Cargo.lock`, `poetry.lock`, `uv.lock`, `.cursor/hooks/state/*.lock`, `.claude/scheduled_tasks.lock` | Machine-written. One accidental read of a dependency lockfile can cost tens of thousands of tokens. The hook-state and scheduled-task locks are lockfiles, not source. |
+| iOS build output | `DerivedData/**` | Xcode build products. |
+| Coverage | `coverage/**` | Generated reports. |
+| Turborepo | `.turbo/**` | Cache output. |
+| Minified and source maps | `*.min.js`, `*.map` | Bundled output and source maps. |
+| SQL dumps | `*.dump.sql`, `*-dump.sql`, `*_dump.sql`, `dump.sql`, `*.dump` | Database dumps. Migrations such as `desk/schema/NNN_*.sql` and `import.sql` do not match. A repository that names dumps differently adds its own entry. |
+| Generated API types | `*.generated.ts`, `*.gen.ts`, `__generated__/**` | Generated types. Hand-written TypeScript does not match. A repository that uses another generated-name adds its own entry. |
+
+Every pattern is prefixed with `**/`, the same way the existing directory entries are, so a file at the working-directory root matches too.
+
+### Lockfiles are unreadable and unsearchable
+
+Lockfiles are unreadable as well as unsearchable. The template denies `Read`, `Glob`, and `Grep` for each lockfile pattern, including `**/.cursor/hooks/state/*.lock` and `**/.claude/scheduled_tasks.lock`. The same three tools are denied for every other addition in the table. Reads and searches are both denied; the question of leaving search open for a dependency-version lookup is closed. For a version lookup, use the package manifest or a package-manager command (`npm ls`, `pnpm why`, `yarn why`, `cargo tree`, `poetry show`, `uv tree`).
+
+A `Read` deny also excludes matching paths from built-in Grep and Glob on a best-effort basis. Patterns are relative to the working directory, so a file in a parent directory is outside these entries.
+
+### Shell commands are not covered
+
+Shell commands are not covered by these entries. `Bash(*)` stays allowed. A recursive `grep -r`, a script, or a subprocess can still read a denied file. A recognized command that names a file directly, such as `cat`, can be refused; that side effect is not a guarantee.
 
 ### Propagation
 
-The `deny` array is added as a new sub-key under `permissions` in `global-settings.json`. Since `setup.sh` uses a seed-missing-only merge (one level deep), this brand-new sub-key seeds into `~/.claude/settings.json` on the next `bash ./setup.sh` re-run — without disturbing existing `allow` or `defaultMode` values.
+`global-settings.json` is the template. `setup.sh` merges it into `~/.claude/settings.json`. Missing top-level keys and missing immediate sub-keys are still seeded, and existing `allow` and `defaultMode` values are left in place. `permissions.deny` is the exception to the one-level rule: each template entry the installer has not offered yet, and that is not already in the array, is added once, in template order. When the array already contains a `(!` negation, the new entries go before the first one. Otherwise they are appended.
 
-**SETUP CAVEAT:** The `deny` block does NOT propagate automatically. It reaches `~/.claude/settings.json` only on a manual `bash ./setup.sh` re-run. There is no per-session auto-sync for non-hook settings.
+The installer records offered entries in `~/.claude/.config-seeded-permissions.json` (a `deny` list). That file is not a Claude Code settings key. The original 19 junk-dir entries are treated as already offered on a pre-ledger install, so an entry the owner already removed from that original list is not put back.
+
+**SETUP CAVEAT:** Permission entries do not propagate on their own. They reach `~/.claude/settings.json` only on a manual `bash ./setup.sh` run. Session-start sync does not copy them.
+
+- Removing one entry leaves it removed across later runs.
+- Removing the whole `deny` key reseeds the full template array on the next manual run.
+- A new template entry is added once on that manual run.
+- Deleting the ledger causes the next run to treat the original 19 entries as already offered and to offer again any later template entry that is missing from the array.
+
+### How to lift an entry for one repository
+
+A project-level `allow` cannot override a user-level `deny`.
+
+- **This session:** `claude --setting-sources project,local` loads project and local settings only, so the user deny list (and the user hooks) stays unloaded. An optional `--settings <copy of ~/.claude/settings.json with that entry removed>` is inferred from the settings-source docs and was not run for this change. Confirm the loaded sources with `/status`.
+- **Until you put it back:** delete the entry from `~/.claude/settings.json`. Later `setup.sh` runs do not re-add an entry the ledger already records. Add the entry by hand when the work is done.
+- A user-level negation such as `Read(!**/package-lock.json)` applies in every repository. It cannot name one absolute path. Newly offered entries are inserted before the first `(!` entry so an existing negation still covers them.
 
 ### Deny Array (in `global-settings.json`)
 
@@ -205,11 +244,75 @@ The `deny` array is added as a new sub-key under `permissions` in `global-settin
   "Read(**/.pytest_cache/**)",
   "Read(**/.ruff_cache/**)",
   "Read(**/.next/**)",
-  "Glob(**/.next/**)"
+  "Glob(**/.next/**)",
+  "Read(**/package-lock.json)",
+  "Glob(**/package-lock.json)",
+  "Grep(**/package-lock.json)",
+  "Read(**/pnpm-lock.yaml)",
+  "Glob(**/pnpm-lock.yaml)",
+  "Grep(**/pnpm-lock.yaml)",
+  "Read(**/yarn.lock)",
+  "Glob(**/yarn.lock)",
+  "Grep(**/yarn.lock)",
+  "Read(**/Podfile.lock)",
+  "Glob(**/Podfile.lock)",
+  "Grep(**/Podfile.lock)",
+  "Read(**/Cargo.lock)",
+  "Glob(**/Cargo.lock)",
+  "Grep(**/Cargo.lock)",
+  "Read(**/poetry.lock)",
+  "Glob(**/poetry.lock)",
+  "Grep(**/poetry.lock)",
+  "Read(**/uv.lock)",
+  "Glob(**/uv.lock)",
+  "Grep(**/uv.lock)",
+  "Read(**/.cursor/hooks/state/*.lock)",
+  "Glob(**/.cursor/hooks/state/*.lock)",
+  "Grep(**/.cursor/hooks/state/*.lock)",
+  "Read(**/.claude/scheduled_tasks.lock)",
+  "Glob(**/.claude/scheduled_tasks.lock)",
+  "Grep(**/.claude/scheduled_tasks.lock)",
+  "Read(**/DerivedData/**)",
+  "Glob(**/DerivedData/**)",
+  "Grep(**/DerivedData/**)",
+  "Read(**/coverage/**)",
+  "Glob(**/coverage/**)",
+  "Grep(**/coverage/**)",
+  "Read(**/.turbo/**)",
+  "Glob(**/.turbo/**)",
+  "Grep(**/.turbo/**)",
+  "Read(**/*.min.js)",
+  "Glob(**/*.min.js)",
+  "Grep(**/*.min.js)",
+  "Read(**/*.map)",
+  "Glob(**/*.map)",
+  "Grep(**/*.map)",
+  "Read(**/*.dump.sql)",
+  "Glob(**/*.dump.sql)",
+  "Grep(**/*.dump.sql)",
+  "Read(**/*-dump.sql)",
+  "Glob(**/*-dump.sql)",
+  "Grep(**/*-dump.sql)",
+  "Read(**/*_dump.sql)",
+  "Glob(**/*_dump.sql)",
+  "Grep(**/*_dump.sql)",
+  "Read(**/dump.sql)",
+  "Glob(**/dump.sql)",
+  "Grep(**/dump.sql)",
+  "Read(**/*.dump)",
+  "Glob(**/*.dump)",
+  "Grep(**/*.dump)",
+  "Read(**/*.generated.ts)",
+  "Glob(**/*.generated.ts)",
+  "Grep(**/*.generated.ts)",
+  "Read(**/*.gen.ts)",
+  "Glob(**/*.gen.ts)",
+  "Grep(**/*.gen.ts)",
+  "Read(**/__generated__/**)",
+  "Glob(**/__generated__/**)",
+  "Grep(**/__generated__/**)"
 ]
 ```
-
-**Adjusting the deny list:** Users can remove entries from `~/.claude/settings.json` directly. To re-seed after removing, run `bash ./setup.sh` again — it will not re-add entries already present, but a removed entry will not reappear automatically.
 
 ---
 
