@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # catalog: tests — Exercises real PMM/subagent spawn batches, atomic failure, exact lock retry and unconfirmed-registration recovery evidence
-# covers: .claude/skills/subagent/SKILL.md .claude/skills/pr-monitor-and-manage/references/pmm-act.md
+# covers: .claude/skills/subagent/SKILL.md .claude/skills/pr-monitor-and-manage/references/pmm-act.md .claude/scripts/tests/fixtures/spawn-record-pre1642.md
 set -uo pipefail
 TEST_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$TEST_DIR/../../.." && pwd)
