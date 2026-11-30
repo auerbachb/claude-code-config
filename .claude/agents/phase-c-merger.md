@@ -350,9 +350,10 @@ proceeding on an unexplained empty.
   clears both; an `ac-gate` that has not finished is not evidence about the
   `BEHIND` either way. Any *other* name in that residual is a genuinely
   non-clean `BEHIND`: `OUTCOME: blocked`, report `reasons_not_safe`, and the
-  parent runs `/fixpr` as above. `safe_to_offer: true` is the only
-  authorization to carry the candidate forward. `churn.advisory` is context,
-  never a gate.
+  parent runs `/fixpr` as above. An initial exit 1 whose only reasons are
+  unticked acceptance criteria or the ac-gate rows still goes to Step 2.
+  `safe_to_offer: true` is required only after the post-tick re-probe, to
+  carry the candidate into Step 3. `churn.advisory` is context, never a gate.
 
 ## Step 2: Verify Acceptance Criteria
 
