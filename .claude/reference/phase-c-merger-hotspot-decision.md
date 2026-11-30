@@ -81,7 +81,11 @@ sources that define the underlying schemas and gates.
   #1563 later admitted the *verified clean* `BEHIND`, and issue #1588 the
   non-`BEHIND` PR whose only unmet reason is a pre-tick `ac-gate` failure — both
   proceed to AC verification rather than stopping, and neither bypasses a real
-  blocker.)
+  blocker. Issue #2555 keeps that candidate when `blocking[]` also lists the
+  exact inventory row `workflow: .github/workflows/ac-gate.yml (pull_request)`
+  beside an `ac-gate` job row. Dropping the duplicate in `ci-status.sh` or
+  `merge-gate.sh` was rejected: workflow inventory rows are independent
+  evidence for other consumers. Any other blocking name still blocks.)
 - Every unchecked acceptance criterion is verified against relevant source
   files before it is ticked. Missing criteria, failed verification, and helper
   or PR-body update errors block the merge.
