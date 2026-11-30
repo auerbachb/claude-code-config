@@ -222,6 +222,8 @@ class AuditTest(unittest.TestCase):
     def test_configured_cli_directory_joins_the_child_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "nvm" / "bin"
+            # The check returns the canonical directory, which is what joins PATH.
+            canonical = Path(tmp) / "real" / "bin"
             seen = {}
 
             def run(argv, **kw):
@@ -231,18 +233,60 @@ class AuditTest(unittest.TestCase):
             with patch.dict("os.environ", {"PATH": "/usr/bin" + os.pathsep + "/untrusted/bin"}):
                 runner = m.Runner({"vercel": str(bin_dir / "vercel")}, tmp)
                 with patch.object(runner, "tool", return_value=bin_dir / "vercel"), \
+                        patch.object(m.Runner, "private_dir", return_value=canonical), \
                         patch.object(m.subprocess, "run", side_effect=run):
                     runner("vercel", "whoami")
-                    self.assertEqual(seen["path"], [str(bin_dir), "/usr/bin"])
+                    self.assertEqual(seen["path"], [str(canonical), "/usr/bin"])
                     runner("gh", "api", "user")
+                    self.assertEqual(seen["path"], ["/usr/bin"])
+                # A directory another user can write to never joins PATH.
+                with patch.object(runner, "tool", return_value=bin_dir / "vercel"), \
+                        patch.object(m.Runner, "private_dir", return_value=None), \
+                        patch.object(m.subprocess, "run", side_effect=run):
+                    runner("vercel", "whoami")
                     self.assertEqual(seen["path"], ["/usr/bin"])
             # With no trusted entry left, the default PATH still backs the configured directory.
             with patch.dict("os.environ", {"PATH": "/untrusted/bin"}):
                 runner = m.Runner({"vercel": str(bin_dir / "vercel")}, tmp)
                 with patch.object(runner, "tool", return_value=bin_dir / "vercel"), \
+                        patch.object(m.Runner, "private_dir", return_value=canonical), \
                         patch.object(m.subprocess, "run", side_effect=run):
                     runner("vercel", "whoami")
-                    self.assertEqual(seen["path"], [str(bin_dir), *os.defpath.split(os.pathsep)])
+                    self.assertEqual(seen["path"], [str(canonical), *os.defpath.split(os.pathsep)])
+
+    def test_private_cli_directory_returns_its_canonical_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            real = root / "real" / "bin"
+            real.mkdir(parents=True)
+            for part in (root, root / "real", real):
+                part.chmod(0o700)
+            alias = root / "alias"
+            alias.symlink_to(real, target_is_directory=True)
+            real_stat = m.Path.stat
+
+            def stat(self, *a, **k):
+                # Ancestors above the temp root belong to the host; present them
+                # as root-owned and not shared so the result does not depend on it.
+                if self == root or root in self.parents:
+                    return real_stat(self, *a, **k)
+                return os.stat_result((0o40755, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+            with patch.object(m.Path, "stat", stat):
+                self.assertEqual(m.Runner.private_dir(alias), real)
+                self.assertEqual(m.Runner.private_dir(real), real)
+
+    def test_shared_writable_cli_directory_is_not_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            shared.chmod(0o777)
+            self.assertIsNone(m.Runner.private_dir(shared))
+            nested = shared / "bin"
+            nested.mkdir()
+            nested.chmod(0o700)
+            self.assertIsNone(m.Runner.private_dir(nested))
+            self.assertIsNone(m.Runner.private_dir(Path(tmp) / "missing"))
 
     def test_mismatched_project_link_cannot_generate_or_file_findings(self):
         f = Fixture()

@@ -193,14 +193,34 @@ class Runner:
                 continue
         raise Unavailable(f"{name} CLI not available")
 
+    @staticmethod
+    def private_dir(directory):
+        # The directory and every ancestor must be owned by root or this user
+        # and writable by no one else, or another user could plant an
+        # interpreter that receives the provider token. Returns the canonical
+        # directory that passed, so a symlinked alias is never reused, or None.
+        try:
+            directory = Path(directory).resolve(strict=True)
+            for part in (directory, *directory.parents):
+                info = part.stat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in {0, os.getuid()}
+                        or info.st_mode & 0o022):
+                    return None
+            return directory
+        except (OSError, RuntimeError):
+            return None
+
     def __call__(self, tool, *args, body=None):
         env = {k: v for k, v in os.environ.items() if k in SAFE_ENV | TOOLS[tool]}
         path = list(self.path) or os.defpath.split(os.pathsep)
         if tool in self.paths:
             # An operator-configured CLI may be a script whose interpreter sits
             # beside it (an `env node` shebang under a version manager), so its
-            # configured directory joins the trusted PATH for that call only.
-            path.insert(0, str(Path(self.paths[tool]).parent))
+            # configured directory joins the trusted PATH for that call only,
+            # and only when no other user can write to it.
+            directory = self.private_dir(Path(self.paths[tool]).parent)
+            if directory is not None:
+                path.insert(0, str(directory))
         env.update(CI="1", DO_NOT_TRACK="1", GH_PROMPT_DISABLED="1", NO_COLOR="1",
                    PATH=os.pathsep.join(path))
         if tool == "gh":
