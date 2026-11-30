@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # catalog: tests — Verifies rank config load reads every section from one snapshot
-# covers: .claude/skills/pm/modules/rank/load.md .claude/skills/pm/modules/rank/score.md .claude/skills/pm/modules/shared/config.md .claude/skills/pm/modules/resume/load.md
+# covers: .claude/skills/pm/modules/rank/load.md .claude/skills/pm/modules/rank/score.md .claude/skills/pm/modules/shared/config.md .claude/skills/pm/modules/resume/load.md .claude/pm-config.md
 set -euo pipefail
 
 test_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
