@@ -5,7 +5,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 GATE="$ROOT/.claude/scripts/execution-pause.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
-export CLAUDE_SESSION_STATE_FILE="$TMP/state.json"
+# Both scripts resolve state only as $HOME/.claude/session-state.json.
+# CLAUDE_SESSION_STATE_FILE is not read. Export HOME before the first gate
+# call so a local run cannot write or lock the operator's real state file.
+export HOME="$TMP/home"
+mkdir -p "$HOME/.claude"
 export CLAUDE_EXECUTION_PAUSE_MARKER_DIR="$TMP/markers"
 SID=11111111-1111-4111-8111-111111111111
 SIBLING=22222222-2222-4222-8222-222222222222
