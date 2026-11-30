@@ -175,6 +175,7 @@ opt-in of issue #1544.
 | [pm-run-receipt.test.sh](../tests/pm-run-receipt.test.sh) | Test PM step receipts, invocation modes, state guards and skill blocks. |
 | [pm-split-verbatim-check.test.sh](../tests/pm-split-verbatim-check.test.sh) | Exercises PM split parity, resolved links, routing markers, and unverifiable history. |
 | [pm-standing-queue.test.sh](../tests/pm-standing-queue.test.sh) | Exercises actual PM queue selection and refill blocks, scoped plan persistence, board order and the active-work census. |
+| [pmm-act-retrigger-record.test.sh](../tests/pmm-act-retrigger-record.test.sh) | Runs the real Step 5b′ owning-bot re-trigger fence: a successful @coderabbitai full review logs record-request (coderabbit, pmm_retrigger), a failed post records nothing, and a recorder failure only warns (#2514) |
 | [pmm-babysit-horizon.test.sh](../tests/pmm-babysit-horizon.test.sh) | Tests the watch-only usage-horizon contract shared by `/pr-monitor-and-manage` and `/babysit-pr` (#1444) — the §8.1 posture block run over all four verdicts, the read-only park-adopt probe proving neither loop writes the shared day slot, and the wiring at each call site |
 | [pmm-pre-dispatch.test.sh](../tests/pmm-pre-dispatch.test.sh) | Verify PMM pre-dispatch change detection, silent unchanged polling, retry/ack, and Monitor-loop zero-dispatch behavior |
 | [pmm-wake-step-4a.test.sh](../tests/pmm-wake-step-4a.test.sh) | Tests the `--auto-check` fleet scan in `/pr-monitor-and-manage-wake` Step 4a against the real fenced bash |

@@ -103,10 +103,11 @@ Run **before Step 5c** for every PR whose Step 3 verdict is `fixpr` (or refined 
 
 **Dismiss** — run the shared dismiss helper with `DISMISS_MSG="Superseded — review was on a stale commit"`. Idempotent (already-`DISMISSED` counts as success). The helper only dismisses reviews whose `commit_id` ≠ current HEAD; never touches fresh bot CR on HEAD.
 
-**Re-trigger the owning bot** — post an **explicit** trigger for the owning reviewer on the current HEAD. Resolve via `"$REVIEWER_OF_SH" "$N"` (same mapping as `pr-preflight.sh`'s `reviewer_trigger()`).
+**Re-trigger the owning bot** — post an **explicit** trigger for the owning reviewer on the current HEAD. Resolve via `"$REVIEWER_OF_SH" "$N"` (same mapping as `pr-preflight.sh`'s `reviewer_trigger()`). After a successful `@coderabbitai full review` post, log one `review-availability.sh record-request` (`--reviewer coderabbit --reason pmm_retrigger`); a failed post records nothing, and a recorder failure only warns (issue #2514).
 
 > **Since #576, Step 5.0's pre-flight already re-triggers a bot whose only activity is on a superseded commit** — which is exactly this step's situation (the review just dismissed was on a stale SHA). This step therefore **skips** any reviewer pre-flight already triggered on this tick; without that guard both would post for the same PR in the same tick, and for CodeRabbit that burns two of the ≤2/PR/hour explicit-trigger slots at once. It still runs when pre-flight was unavailable, skipped the PR, or reported the reviewer `already-present` / `skipped-rate-cap` — the case this step was written for.
 
+<!-- test-anchor: pmm-act-owning-bot-retrigger -->
 ```bash
 REVIEWER=$("$REVIEWER_OF_SH" "$N" 2>/dev/null || echo unknown)
 
@@ -152,6 +153,56 @@ if [ -n "$PF_KEY" ] && [ "$REVIEWER" != "__already_triggered__" ] && [ -n "$TRIG
   fi
 fi
 ta_release() { [ -n "$TA_CLAIMED" ] && "$TRIGGERS_ALLOWED" "$N" --release "$TA_CLAIMED" >/dev/null 2>&1; return 0; }
+# owner/name, same shape review-availability.sh accepts. Empty, whitespace,
+# a leading or trailing slash, or a second slash are rejected.
+pmm_owner_repo_ok() {
+  case "$1" in
+    ""|*[[:space:]]*|*/*/*|/*|*/) return 1 ;;
+    */*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# Logs one successful CodeRabbit re-trigger in .review_requests (issue #2514).
+# Called only after `gh pr comment` succeeded. One attempt: a retry after a
+# partial write could log the request twice. Always returns 0 — a missing
+# helper, an unresolved repo or HEAD, or a failed record only warns, and
+# never releases the tier claim or changes the fence status.
+pmm_record_cr_retrigger() {
+  local av="" c="" repo="" head_sha="" rr_rc=0 rr_err=""
+  av=""
+  for c in \
+    "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/review-availability.sh}" \
+    "${HOME:+$HOME/.claude/scripts/review-availability.sh}" \
+    ".claude/scripts/review-availability.sh"; do
+    if [ -x "$c" ]; then
+      av="$c"
+      break
+    fi
+  done
+  if [ -z "$av" ]; then
+    echo "[PMM] DEGRADED: review-availability.sh not found (checked \$HOME/.claude/skills-worktree/.claude/scripts/review-availability.sh, \$HOME/.claude/scripts/review-availability.sh, and .claude/scripts/review-availability.sh) — the coderabbit re-trigger on #$N is not logged in .review_requests" >&2
+    return 0
+  fi
+  repo="${OWNER_REPO:-}"
+  if ! pmm_owner_repo_ok "$repo"; then
+    repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" || repo=""
+  fi
+  if ! pmm_owner_repo_ok "$repo"; then
+    echo "[PMM] WARNING: could not resolve the repo for #$N — the coderabbit re-trigger is not logged in .review_requests" >&2
+    return 0
+  fi
+  head_sha="$(gh pr view "$N" --repo "$repo" --json headRefOid --jq '.headRefOid // empty' 2>/dev/null)" || head_sha=""
+  if [ -z "$head_sha" ]; then
+    echo "[PMM] WARNING: could not resolve HEAD for #$N — the coderabbit re-trigger is not logged in .review_requests" >&2
+    return 0
+  fi
+  rr_rc=0
+  rr_err="$("$av" record-request --repo "$repo" --pr "$N" --head "$head_sha" --reviewer coderabbit --reason pmm_retrigger 2>&1 >/dev/null)" || rr_rc=$?
+  if [ "$rr_rc" -ne 0 ]; then
+    echo "[PMM] WARNING: posted the coderabbit re-trigger on #$N but could not log it in .review_requests (review-availability.sh exit ${rr_rc}): ${rr_err:-no detail}" >&2
+  fi
+  return 0
+}
 CR_HOURLY=""
 for c in "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/cr-review-hourly.sh}" \
          "${HOME:+$HOME/.claude/scripts/cr-review-hourly.sh}" \
@@ -165,6 +216,8 @@ case "$REVIEWER" in
        && "$CR_HOURLY" --peek-explicit "$N" >/dev/null 2>&1; then
       if gh pr comment "$N" --body "@coderabbitai full review" >/dev/null 2>&1; then
         "$CR_HOURLY" --record-explicit "$N" >/dev/null 2>&1 || true
+        # Issue #2514. Warn-only; the success message stays last so the fence status does not change.
+        pmm_record_cr_retrigger || true
         echo "[PMM] re-triggered owning bot (cr) on #$N"
       else
         ta_release
