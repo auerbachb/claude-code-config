@@ -4,6 +4,7 @@ import copy
 import datetime as dt
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -217,6 +218,31 @@ class AuditTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"PATH": ""}):
             with self.assertRaisesRegex(m.Unavailable, "vercel CLI not available"):
                 m.Runner({}, tmp).tool("vercel")
+
+    def test_configured_cli_directory_joins_the_child_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "nvm" / "bin"
+            seen = {}
+
+            def run(argv, **kw):
+                seen["path"] = kw["env"]["PATH"].split(os.pathsep)
+                return m.subprocess.CompletedProcess(argv, 0, "{}", "")
+
+            with patch.dict("os.environ", {"PATH": "/usr/bin" + os.pathsep + "/untrusted/bin"}):
+                runner = m.Runner({"vercel": str(bin_dir / "vercel")}, tmp)
+                with patch.object(runner, "tool", return_value=bin_dir / "vercel"), \
+                        patch.object(m.subprocess, "run", side_effect=run):
+                    runner("vercel", "whoami")
+                    self.assertEqual(seen["path"], [str(bin_dir), "/usr/bin"])
+                    runner("gh", "api", "user")
+                    self.assertEqual(seen["path"], ["/usr/bin"])
+            # With no trusted entry left, the default PATH still backs the configured directory.
+            with patch.dict("os.environ", {"PATH": "/untrusted/bin"}):
+                runner = m.Runner({"vercel": str(bin_dir / "vercel")}, tmp)
+                with patch.object(runner, "tool", return_value=bin_dir / "vercel"), \
+                        patch.object(m.subprocess, "run", side_effect=run):
+                    runner("vercel", "whoami")
+                    self.assertEqual(seen["path"], [str(bin_dir), *os.defpath.split(os.pathsep)])
 
     def test_mismatched_project_link_cannot_generate_or_file_findings(self):
         f = Fixture()

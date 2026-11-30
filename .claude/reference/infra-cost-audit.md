@@ -39,7 +39,9 @@ plans or repository visibility. GitHub organizations use
 `"kind": "organization"`. Railway requires an explicit workspace. Prefer
 provider IDs to display names for mapping. If an installed executable is
 outside the standard locations on PATH, set its absolute path in `tools`
-under the key `vercel`, `gh`, or `railway`.
+under the key `vercel`, `gh`, or `railway`. That directory joins PATH for
+that CLI's calls only, so an interpreter installed beside it (Node under a
+version manager) is found.
 
 From the trusted config checkout, run:
 

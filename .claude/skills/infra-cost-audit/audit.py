@@ -195,8 +195,14 @@ class Runner:
 
     def __call__(self, tool, *args, body=None):
         env = {k: v for k, v in os.environ.items() if k in SAFE_ENV | TOOLS[tool]}
+        path = list(self.path) or os.defpath.split(os.pathsep)
+        if tool in self.paths:
+            # An operator-configured CLI may be a script whose interpreter sits
+            # beside it (an `env node` shebang under a version manager), so its
+            # configured directory joins the trusted PATH for that call only.
+            path.insert(0, str(Path(self.paths[tool]).parent))
         env.update(CI="1", DO_NOT_TRACK="1", GH_PROMPT_DISABLED="1", NO_COLOR="1",
-                   PATH=os.pathsep.join(self.path) or os.defpath)
+                   PATH=os.pathsep.join(path))
         if tool == "gh":
             env["GH_HOST"] = "github.com"
         remaining = self.deadline - time.monotonic()
