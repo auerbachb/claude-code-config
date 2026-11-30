@@ -29,6 +29,12 @@ Accepts human-stated windows. Formats:
 | `"overnight"` | 720 min (12 h), unattended flag set |
 | `"12-14 hours"` | 840 min (upper bound), unattended flag set |
 
+Clock-time windows (`until H:MM`) require `America/New_York` tzdata.
+`window-plan.sh` formats a known winter instant in that zone and requires
+offset `-0500`. When the zone does not resolve, the planner writes a
+diagnostic to stderr and exits 4, with no `deadline_epoch` on stdout. Duration
+windows and `overnight` do not use the zone.
+
 ### Stall Margin
 
 Unattended runs (overnight, windows > 6 h) apply a **stall margin** — time
