@@ -107,7 +107,7 @@ So the cap belongs at 5 or 6, and the tie is broken by what a cap is *for*. A ha
 
 ## What the cap protects — coverage, not liveness
 
-Exceeding the cap does **not** deadlock merges. `CodeAnt` is on an unlimited plan and satisfies the CR-path merge gate alone (`cr-merge-gate.md` Step 1), so work keeps landing at any `k`.
+Exceeding the cap does **not** deadlock merges. A merge of a PR already in the count is not a new occupant, so forgotten-PR merge dispatch may run when `--free` is 0 and stays bounded by `--ceiling`. New chips and new pipelines stay at `--free`. `CodeAnt` is on an unlimited plan and satisfies the CR-path merge gate alone (`cr-merge-gate.md` Step 1), so work keeps landing at any `k`.
 
 What degrades is **review coverage**: CodeRabbit blocks, BugBot is cap-exhausted and refusing a majority of PRs, and PRs merge with progressively thinner review. The measured end state is the one number that matters here — **36% of blocked PRs merged unreviewed**. The cap exists to keep the reviewers that find things actually participating, which is why it is worth enforcing even though nothing visibly stalls without it.
 

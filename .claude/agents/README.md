@@ -89,7 +89,7 @@ tier. Do not rely on
 
 ## Spawning Pattern
 
-The parent agent spawns subagents like this. Permission mode is inherited from the parent or set by frontmatter `permissionMode`. Do not pass `mode` on the Agent call.
+The parent agent spawns subagents like this. A child inherits the parent's permission mode. Frontmatter `permissionMode` applies only when the parent is not in `bypassPermissions`, `acceptEdits`, or `auto`; those parent modes override it, so frontmatter cannot restrict them. Do not pass `mode` on the Agent call.
 
 ```text
 Agent tool call:
