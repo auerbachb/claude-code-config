@@ -508,17 +508,25 @@ cursor_cli_token_shaped() { # <token>
 # Explicit override, else the two paths the file store has been documented
 # under. Prints one path, or nothing when no default file is present.
 cursor_cli_auth_file() {
-  local candidate
+  local candidate fallback=""
   if [[ -n "${AI_QUOTAS_CURSOR_CLI_AUTH_FILE:-}" ]]; then
     printf '%s' "$AI_QUOTAS_CURSOR_CLI_AUTH_FILE"
     return 0
   fi
   for candidate in "${_HOME}/.cursor/auth.json" "${_HOME}/.config/cursor/auth.json"; do
-    if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+    [[ -f "$candidate" && ! -L "$candidate" ]] || continue
+    if cursor_cli_file_owner_only "$candidate"; then
       printf '%s' "$candidate"
       return 0
     fi
+    [[ -n "$fallback" ]] || fallback="$candidate"
   done
+  # Every present file failed the owner-only check. Return the first so the
+  # caller reports it unreadable instead of pretending no file exists.
+  if [[ -n "$fallback" ]]; then
+    printf '%s' "$fallback"
+    return 0
+  fi
   return 1
 }
 

@@ -162,6 +162,17 @@ check_eq "$(wc -c < "$STUB_CURL_LOG" | tr -d ' ')" "0" "a loose auth file makes 
 chmod 600 "$CLI_AUTH"
 
 seed_cli_only
+mkdir -p "$CASE_HOME/.cursor" "$CASE_HOME/.config/cursor"
+jq -n --arg t "$CLI_TOKEN" --arg r "$CLI_REFRESH" '{accessToken:$t, refreshToken:$r}' > "$CASE_HOME/.cursor/auth.json"
+cp "$CASE_HOME/.cursor/auth.json" "$CASE_HOME/.config/cursor/auth.json"
+chmod 644 "$CASE_HOME/.cursor/auth.json"
+chmod 600 "$CASE_HOME/.config/cursor/auth.json"
+run --json
+check_eq "$(cursor_field "$CLI_LABEL" cursor-models source)" "cli" "a loose first auth file falls through to the owner-only second file"
+assert_bearer_on_stdin
+rm -rf "$CASE_HOME/.cursor" "$CASE_HOME/.config/cursor"
+
+seed_cli_only
 ln -s "$CLI_AUTH" "$TMP/cursor-cli-auth-link.json"
 export AI_QUOTAS_CURSOR_CLI_AUTH_FILE="$TMP/cursor-cli-auth-link.json"
 run --json
