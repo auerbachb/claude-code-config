@@ -8,7 +8,7 @@
 
 **Related precedent:** [`token-efficiency-audit-2026-07.md`](token-efficiency-audit-2026-07.md) (FU-6 source, MCP schema cost figures, `permissions.deny` rationale), [Issue #710](https://github.com/auerbachb/claude-code-config/issues/710) (legacy spend telemetry, repaired by [#1877](https://github.com/auerbachb/claude-code-config/issues/1877)), [`harness-model-audit-2026-06.md`](harness-model-audit-2026-06.md) (static-evidence convention this doc follows)
 
-**Scope guard:** This document covers per-repo context-floor measurement, MCP prune inventory, and junk-dir read-denial. Spend telemetry does not measure `/context` startup floors or MCP schema share. The first manual capture ([#1158](https://github.com/auerbachb/claude-code-config/issues/1158)) and the deferred-MCP comparison ([#1160](https://github.com/auerbachb/claude-code-config/issues/1160)) are recorded below.
+**Scope guard:** This document covers per-repo context-floor measurement, MCP prune inventory, Desktop account-connector inventory, and junk-dir read-denial. Spend telemetry does not measure `/context` startup floors or MCP schema share. The first manual capture ([#1158](https://github.com/auerbachb/claude-code-config/issues/1158)), the deferred-MCP comparison ([#1160](https://github.com/auerbachb/claude-code-config/issues/1160)), and the account-connector pass ([#2607](https://github.com/auerbachb/claude-code-config/issues/2607)) are recorded below.
 
 ---
 
@@ -86,16 +86,19 @@ npm install -g ccusage
 | Date | Context floor (tokens) | MCP schema share (tokens) | Active block cost (USD) | Window cost (USD) | Window tokens | Notes |
 |------|----------------------|--------------------------|------------------------|-------------------|---------------|-------|
 | 2026-11-09 | ≈67,700 | ≈11,800 | Not sampled | Not sampled | Not sampled | Claude Code 2.1.321, Sonnet 4.6, fresh interactive `/context all` before any chat prompt; MCP loaded on demand. See breakdown below. |
+| 2026-12-01 | A: Not sampled — blocked. B: Not sampled — blocked | A: Not sampled — blocked. B: Not sampled — blocked | Not sampled | Not sampled | Not sampled | Desktop Code tab not opened. Both readings are blocked. See [Desktop account connectors](#desktop-account-connectors). |
 
 **How to fill in the context floor:** Run `/context` during a session in this repo, copy the token counts from the System prompt + System tools + MCP tools + Memory sections, sum them, and enter here.
 
 **First capture, 2026-11-09 UTC:** At repository commit `c73bf0f1`, Claude Code estimated 7.8k system prompt, 12.2k system tools, 11.8k MCP tools, and 35.9k memory-file tokens. Their sum is about 67.7k. The UI's full reading was 72k/200k (36%); it also included 1.6k MCP server instructions, 514 custom-agent tokens, 2.2k skills tokens, and 8 message tokens. Those categories are outside the four-part floor. The on-demand MCP listing showed 15 loaded tools: documentation (3, ≈0.47k), meetings (5, ≈6.16k), and artifacts (7, ≈5.14k), summing to about 11.8k after rounding. The table's cost and window-token columns are for `ccusage`; this capture did not measure them.
 
+**Connector capture, 2026-12-01 UTC:** Thread A and Thread B were not read. The floor and MCP cells are blocked. Detail is in [Desktop account connectors](#desktop-account-connectors). That section is a Desktop Code-tab measurement; the 2026-11-09 row is a terminal session and is not the same surface.
+
 ---
 
 ## MCP Server Inventory and Prune List
 
-> **Classification method:** each server is checked against references in `.claude/rules/*.md` and `.claude/skills/*/SKILL.md` for actual tool invocations (`mcp__<server>__*`). Servers with no harness references are prune candidates for this repo.
+> **Classification method:** each server is checked against references in `.claude/rules/*.md` and `.claude/skills/*/SKILL.md` for actual tool invocations (`mcp__<server>__*`). Servers with no harness references are prune candidates for this repo. The account-connector pass uses a wider search: `.claude/rules/`, every Markdown file under `.claude/skills/` (nested modules included), and `desk/skill/`.
 
 ### Installed MCP Servers
 
@@ -116,10 +119,12 @@ npm install -g ccusage
 
 | Server | Tool prefix | Referenced in harness | Classification |
 |--------|------------|----------------------|----------------|
-| Claude Browser | `mcp__Claude_Browser__*` | `safety.md` capability-discovery rung 4; `cr-github-review.md` fallback | **KEEP** — used in browser capability ladder |
-| CCD Session | `mcp__ccd_session__*` | `monitor-mode.md`, `subagent-orchestration.md` (spawn_task, dismiss_task) | **KEEP** — orchestration primitive |
-| Claude-in-Chrome | `mcp__claude-in-chrome__*` | `safety.md` (logged-in-session browser rung) | **KEEP** — alternate browser rung |
-| Scheduled Tasks | `mcp__scheduled-tasks__*` | `scheduling-reliability.md` (not used — explicitly declined per #827) | **KEEP LISTED, NOT USED** — harness intentionally uses Monitor instead |
+| Claude Browser | `mcp__Claude_Browser__*` | `safety.md` capability-discovery rung 4; `cr-github-review.md` fallback | **KEEP** — used in browser capability ladder. Account connector: keep |
+| CCD Session | `mcp__ccd_session__*` | `monitor-mode.md`, `subagent-orchestration.md` (spawn_task, dismiss_task) | **KEEP** — orchestration primitive. Session management, not an account connector |
+| Claude-in-Chrome | `mcp__claude-in-chrome__*` | `safety.md` (logged-in-session browser rung) | **KEEP** — alternate browser rung. Account connector: keep |
+| Scheduled Tasks | `mcp__scheduled-tasks__*` | `scheduling-reliability.md` (not used — explicitly declined per #827) | **KEEP LISTED, NOT USED** — harness intentionally uses Monitor instead. Account-connector decision for coding threads: switch off |
+
+The browser and scheduled-tasks decisions for Desktop-delivered connectors are in [Desktop account connectors](#desktop-account-connectors). `mcp__ccd_session__*` and `mcp__ccd_session_mgmt__*` stay session management.
 
 ### MCP Disable Paths
 
@@ -139,7 +144,7 @@ For MCP servers defined at the project level (not plugin-based), use the project
 - `disabledMcpjsonServers` — list of server names to disable for this project
 - `enabledMcpjsonServers` — allowlist (if set, only listed servers are enabled)
 
-No `.mcp.json` file exists in this repo currently. Current MCP servers are all plugin-based (global) and require Path A for per-server opt-out.
+No `.mcp.json` file exists in this repo currently. Plugin-based servers require Path A. Desktop-delivered account connectors are not plugin servers and not `.mcp.json` servers. Path A and Path B do not reach them. See [Desktop account connectors](#desktop-account-connectors).
 
 **Recommendation:** Disable `graphite-mcp@claude-code-graphite` globally if the Graphite MCP adds no active tooling to sessions in this repo. The Graphite CLI (`graphite@claude-code-graphite`) is independent and should remain enabled.
 
@@ -316,9 +321,95 @@ A project-level `allow` cannot override a user-level `deny`.
 
 ---
 
+## Desktop account connectors
+
+**Issue:** [#2607](https://github.com/auerbachb/claude-code-config/issues/2607). Recorded 2026-12-01 UTC against tree `4a0703e0`. This section is the account-connector pass. It does not change the four-category floor definition, and it does not replace the 2026-11-09 terminal row.
+
+No account, user, or `~/.claude/settings.json` setting was changed. `setup.sh` and `share-config` were not run. Names and counts only: no mailbox content, credentials, or profile identifier.
+
+### Surface and readings (2026-12-01 UTC)
+
+The measurement surface for this issue is a fresh Claude Desktop Code-tab thread in this repo. This record was written from a Cursor cloud agent. The Desktop app was not opened, so there is no Desktop version, Claude Code version, `CLAUDE_CODE_ENTRYPOINT`, model, or profile reading.
+
+Thread A is `blocked`. `/context all` was not run before a prompt, and Desktop "Check usage" was not available. A terminal session and this Cursor session were not substituted for the Code tab.
+
+Thread B is `blocked`. Its cells are "Not sampled — blocked: no repo- or thread-scoped control". No connector was switched off.
+
+`ccusage` is the cost-column source only. `.claude/scripts/ccusage-baseline.sh --json` on this machine at 2026-12-01T17:02:10Z (ccusage 20.1.2, telemetry disabled) exited 1 with no billing blocks. Those columns stay **Not sampled**. The script's empty-window totals are zeros because the window is empty, and an empty window is not a measured thread cost. `ccusage` attributes a billing window across sessions. It does not attribute one thread's startup context, and this machine is not a Desktop Code-tab session.
+
+The A/B cells below are missing readings. They are not startup snapshots of one profile, and they are not per-turn spend.
+
+| Category | Thread A, all connectors on | Thread B, unused connectors off |
+|----------|-----------------------------|----------------------------------|
+| System prompt | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| System tools | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| MCP tools | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| MCP server instructions | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| Memory files | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| Agents | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| Skills | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| Messages | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| Full UI total | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+| Four-category floor | Not sampled — blocked | Not sampled — blocked: no repo- or thread-scoped control |
+
+**Per-connector cost:** `inconclusive`. `/context` did not show per-server tool-name totals or per-server instruction totals, because no Code-tab thread was read. The missing breakdown is that per-server split.
+
+**Saving.** Thread A minus Thread B for MCP tools plus MCP server instructions: **Not sampled**. Full UI total delta: **Not sampled**. The 2,000-token threshold cannot be evaluated. A saving under 2,000 tokens was not observed, and a saving of at least 2,000 tokens was not observed. Nothing was switched off.
+
+### Account-connector inventory
+
+Desktop-delivered account connectors are a separate set from plugin servers, user-configured servers, and `.mcp.json` servers. The `mcp__*` allowances in `global-settings.json` are not evidence that a connector is connected.
+
+The search is wider than the earlier entrypoint-only pass over `.claude/rules/*.md` and `.claude/skills/*/SKILL.md`. This pass searched `.claude/rules/`, every Markdown file under `.claude/skills/` including nested modules, and `desk/skill/`, at `4a0703e0`. The test is functional, matching the earlier inventory: keep a connector when a rule or skill prescribes the capability it serves, including a conditional use. A named reference that the harness declines counts as not called. A missing identifier in this repo does not prove the operator leaves the connector unused in other work.
+
+Runtime prefixes for mail, drive, meeting notes, documents, screen control, and artifacts were **not observed**. No Code-tab `/context` listing was available. Browser and scheduled-tasks prefixes below are the identifiers already used in this repo.
+
+| Connector | Prefix in this repo | Decision for coding threads here | Evidence |
+|-----------|---------------------|----------------------------------|----------|
+| Mail | Not observed | **Switch off** | No call in the search scope |
+| Drive | Not observed | **Switch off** | No call in the search scope |
+| Meeting notes | Not observed | **Switch off** | No call in the search scope |
+| Documents | No `mcp__*` identifier. Skills say "docs tool" | **Keep** | `.claude/skills/issue-maker/modules/create/doc-gate.md` offers a shared doc only when the session has a docs tool or skill. `.claude/skills/issue-maker/modules/create/coherence.md` reads that doc with the docs tool that wrote it. The live mapping from that phrase to a Desktop connector prefix is not sampled |
+| Browser | `mcp__Claude_Browser__*`, `mcp__claude-in-chrome__*` | **Keep** | `.claude/rules/safety.md` and `.claude/skills/quotas/SKILL.md` prescribe both prefixes. `.claude/skills/pr-monitor-and-manage/SKILL.md` prescribes the same ladder. `.claude/reference/browser-capability-rung.md` is the ladder those calls follow |
+| Screen control | Not observed | **Switch off** | No call in the search scope. The same search found no "screen control", "computer use", or `computer-use` call |
+| Scheduled tasks | `mcp__scheduled-tasks__*` | **Switch off** | `.claude/rules/scheduling-reliability.md` names the prefix and declines it in favor of Monitor. `.claude/reference/cross-session-durability.md` records why |
+| Artifacts | No `mcp__*` identifier | **Keep** | `.claude/skills/pm/modules/flow/progress.md` and `.claude/skills/pm/modules/flow/launch.md` point at the persistent project board in `.claude/reference/pm-output-templates.md`. That section publishes through a private Artifact publisher after the operator chooses publication. The live mapping to a Desktop connector prefix is not sampled |
+
+`mcp__ccd_session__*` and `mcp__ccd_session_mgmt__*` are session management (chips, usage, session list). Rules and skills call them. They are not account connectors and they are not on the switch-off list.
+
+### Switch-off path
+
+The switch-off path is **`blocked`**. The missing control is a switch that applies to this repo or to one thread and leaves the account's other work connected. Nothing was switched off. The smallest next check is to open a local Code-tab session of this repo after a Desktop update, use the `+` menu beside the prompt, and record whether a connector can be left out of that thread alone.
+
+Project settings do not control connectors the Desktop app delivers to local and SSH Code sessions. Official sources:
+
+- [How connectors reach Claude Code](https://code.claude.com/docs/en/mcp#how-connectors-reach-claude-code) and [Disable claude.ai connectors](https://code.claude.com/docs/en/mcp#disable-claudeai-connectors): the Desktop app registers these connectors as in-process `type: "sdk"` servers. `disableClaudeAiConnectors`, `ENABLE_CLAUDEAI_MCP_SERVERS`, and `allowAllClaudeAiMcps` apply only to connectors Claude Code fetches itself. No MCP setting and no `managed-mcp.json` reaches the Desktop-delivered set. `/mcp` toggles a fetched connector for the current project by writing `disabledMcpServers` in `~/.claude.json`. That toggle is the fetched-connector path.
+- [`disabledMcpjsonServers`](https://code.claude.com/docs/en/settings-reference): rejects servers named in a project's `.mcp.json`. This repo has no `.mcp.json`. The key does not name Desktop-delivered connectors.
+- [`deniedMcpServers`](https://code.claude.com/docs/en/settings-reference): in-process `type: "sdk"` servers are exempt, which is how Desktop delivers these connectors.
+- [Connect external tools](https://code.claude.com/docs/en/desktop#connect-external-tools): the Code tab `+` menu adds connectors in a local or SSH session. Manage and disconnect go through Customize (or Plugins) in the sidebar, and that configuration syncs through the claude.ai account. The page does not describe a per-thread switch-off.
+- The documented way for a user to keep a Desktop-delivered connector out of their own sessions is to disconnect it at [claude.ai/customize/connectors](https://claude.ai/customize/connectors). That disconnect covers the user's sessions. It is account-wide. It is not an approved path for this repo, and it was not used.
+- Organization connector tool controls can mark a tool `blocked`. The same setting applies in Desktop and in claude.ai chat, so it cannot withhold a tool from coding threads here while leaving chat alone. That control was not used.
+
+The open question on the issue is answered from those pages: a project settings file cannot switch these connectors off for this repo. Whether the Code tab `+` menu can omit one connector from a single thread was not checked live. That check is the blocked item above.
+
+### Sub-agents
+
+**Connector instruction text:** `blocked`. No all-on Code-tab thread was opened, so a `general-purpose` sub-agent was not spawned there, and neither was `phase-c-merger` or `researcher`. This page does not claim that sub-agents inherit the connector instruction blocks, and it does not claim that the blocks are absent. The next check is the one the issue names: in a fresh all-on Code-tab thread, spawn `general-purpose` with a brief that does not mention connectors or the browser, and record three separate counts — instruction text present and where it sits, connector tool names available, and tools actually called. Do not ask for a connector call. A self-report without provenance stays `inconclusive`.
+
+**Tool access is a different record.** `.claude/reference/browser-capability-rung.md` §Subagent reachability already lists it. `phase-a-fixer`, `phase-b-reviewer`, and `pm-worker` declare no `tools:` line, so they inherit the full tool set of the session that spawns them. `phase-c-merger`, `researcher`, and `silent-failure-hunter` declare `tools:` and do not list a connector prefix, so those tools are outside their set. Custom agents also inherit the project `CLAUDE.md` and `.claude/rules/*.md` snapshot (`.claude/reference/phase-decomposition.md`). That snapshot is the rule corpus. It is not a measurement of the Desktop connector instruction blocks.
+
+### Smoke tests
+
+Not applicable. No connector was switched off, because Thread B was blocked and the 2,000-token rule was not applied. The browser-ladder task and the artifact publish were not run.
+
+The next check runs only after a scoped switch-off whose measured saving is at least 2,000 tokens: a read-only, web-only task that reaches the browser rung in `.claude/rules/safety.md` through `mcp__Claude_Browser__*`, with no sign-in and no settings change, and the `/pm` board rendered with `--html` as `.claude/reference/pm-output-templates.md` describes. Publish only after an explicit confirmation, to a private stable URL. If no private publisher is available, that artifact check stays `blocked` and the local-file fallback is the check that remains.
+
+---
+
 ## Follow-Up Items
 
 - [x] **FU-6a:** First interactive capture recorded in the [Baseline Table](#baseline-table) (#1158)
-- [ ] **FU-6b:** Re-measure after disabling `graphite-mcp@claude-code-graphite` to quantify the schema savings
-- [ ] **FU-6c:** Issue #1877 repairs message-usage telemetry but does not measure context-floor rows; keep manual `/context` capture until a supported source replaces it
+- [ ] **FU-6b:** Re-measure after disabling `graphite-mcp@claude-code-graphite` to quantify the schema savings. Issue #2607 did not measure that server
+- [ ] **FU-6c:** Issue #1877 repairs message-usage telemetry but does not measure context-floor rows; keep manual `/context` capture until a supported source replaces it. The connector pass was not that replacement
 - [x] **FU-6d:** [Paired startup measurement](#paired-tool-search-measurement-2026-11-09-utc) verified default MCP deferral and measured its impact (#1160)
+- [ ] **FU-6e:** Desktop account connectors ([#2607](https://github.com/auerbachb/claude-code-config/issues/2607)). The inventory, the `blocked` switch-off path, and the project-settings answer are in [Desktop account connectors](#desktop-account-connectors). Still open: a fresh Code-tab pair at one commit and one model with no prompt typed, the 2,000-token decision, whether sub-agents inherit the connector instruction text, and the post-switch smoke tests. FU-6b stays open. FU-6c still applies
