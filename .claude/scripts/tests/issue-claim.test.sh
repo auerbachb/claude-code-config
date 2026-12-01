@@ -1976,6 +1976,8 @@ jq --arg at "$(iso_ago 5)" '.[0].created_at = $at' "$STATE/comments.json" > "$ST
 run 873 --check --holder threadB --json
 check_eq "closed stale check: still stale" "stale" "$(jq -r .verdict <<<"$OUT")"
 check_eq "closed stale check: exit 0 (holder receipt, not a start)" 0 "$RC"
+check_contains "closed stale check: not a start" "not a start" "$ERR"
+check_eq "closed stale check: does not allow proceeding" "no" "$(grep -q 'proceeding is allowed' <<<"$ERR" && echo yes || echo no)"
 POSTS="$(posts_made)"; IDS="$(marker_ids)"
 echo 0 > "$STATE/edit_calls"
 run 873 --claim --holder threadB --json

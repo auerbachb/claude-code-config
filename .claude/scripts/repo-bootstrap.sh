@@ -1588,8 +1588,10 @@ REPO_BOOTSTRAP_FILE_EOF
 #
 # STALE IS A WARNING, NEVER A PERMANENT BLOCK
 #   A thread that dies mid-task must not poison the issue forever. A claim older
-#   than CLAIM_STALE_HOURS (default 4) reports `stale` and exits 0 — startable.
-#   The caller surfaces the warning and proceeds; --claim takes it over.
+#   than CLAIM_STALE_HOURS (default 4) reports `stale` and exits 0. On an open
+#   issue that is a warning: the caller proceeds, and --claim takes it over.
+#   On a closed issue the same verdict is a holder receipt, not a start, and
+#   --claim writes nothing.
 #
 # RENEWAL — HOW LIVE WORK OUTLASTS THE STALE WINDOW (issue #1914)
 #   Age is measured from the newest claim comment's GitHub `created_at`, so a
@@ -2512,7 +2514,11 @@ if [[ "$ACTION" == "check" ]]; then
   case "$VERDICT" in
     unclaimed) emit unclaimed 0 "issue #$ISSUE_NUMBER is unclaimed — startable" ;;
     mine)      emit mine 0 "issue #$ISSUE_NUMBER is already claimed by this thread (holder $HOLDER) — startable" ;;
-    stale)     emit stale 0 "$(describe_claim), which is older than the ${STALE_HOURS}h stale window — proceeding is allowed; surface this as a warning, not a block" ;;
+    stale)
+      if [[ "$ISSUE_STATE" == "closed" ]]; then
+        emit stale 0 "$(describe_claim), which is older than the ${STALE_HOURS}h stale window — the issue is closed, so this is a holder receipt, not a start; --claim writes nothing"
+      fi
+      emit stale 0 "$(describe_claim), which is older than the ${STALE_HOURS}h stale window — proceeding is allowed; surface this as a warning, not a block" ;;
     claimed)   emit claimed 1 "$(describe_claim). Skipping. Only an explicit per-issue instruction from the user (\"start it anyway\") authorizes starting it, per $GUARD_REF." ;;
   esac
 fi
