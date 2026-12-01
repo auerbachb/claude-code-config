@@ -85,10 +85,10 @@ lkp_row() { # <provider> <label> <window> <pool|""> <status> <used_pct|null> <de
     '{provider: $p, label: $l, window: $w, pool: (if $pool == "" then null else $pool end),
       status: $s, used_pct: $u, detail: $d}'
 }
-lkp_series() { # <provider> <label> <window> <pool|""> <used_pct>
-  jq -cn --arg p "$1" --arg l "$2" --arg w "$3" --arg pool "$4" --argjson u "$5" \
+lkp_series() { # <provider> <label> <window> <pool|""> <used_pct> [<fetched_at_epoch>]
+  jq -cn --arg p "$1" --arg l "$2" --arg w "$3" --arg pool "$4" --argjson u "$5" --argjson at "${6:-1000}" \
     '{provider: $p, label: $l, window: $w, pool: (if $pool == "" then null else $pool end),
-      used_pct: $u, fetched_at_epoch: 1000, source: "live: fixture", resets_at_epoch: null, expired: false}'
+      used_pct: $u, fetched_at_epoch: $at, source: "live: fixture", resets_at_epoch: null, expired: false}'
 }
 lkp_doc() { # <row-json…> — writes the document
   jq -n --args '{rows: ($ARGS.positional | map(fromjson))}' -- "$@" > "$LKP_DIR/doc.json"
@@ -165,17 +165,88 @@ check_eq "$(lkp_rows)" "cur|billing-cycle|cursor-models|unreadable|c1|null|60
 cur|billing-cycle|other-models|unreadable|c1|null|70" \
   "cursor: a single failure placeholder expands into one row per saved pool"
 
-# An account with a usable ok row is not looked up and is left exactly as read,
-# even if the helper (wrongly) answered for it.
-lkp_doc "$(lkp_row codex ok-acct 7-day "" ok 30 live)" "$(lkp_row codex ok-acct 5-hour "" unreachable null f1)" \
-  "$(lkp_row claude a 7-day "" unreachable null d1)"
-{ lkp_series codex ok-acct 5-hour "" 99; lkp_series claude a 7-day "" 50; } > "$LKP_DIR/series.jsonl"
+# #2515. A failed window beside a usable live row shows its own saved series.
+# A sibling with no saved series stays figureless. A saved series for another
+# window is not placed on either. An account with no usable row still expands
+# an orphan series under its placeholder.
+lkp_doc "$(lkp_row codex partial 7-day "" ok 71 live)" \
+  "$(lkp_row codex partial 5-hour "" unreachable null short-failed)" \
+  "$(lkp_row codex partial window "" ok null "no short window")" \
+  "$(lkp_row claude wide 7-day "" unreachable null down)"
+live_before="$(jq -c '.rows[0]' "$LKP_DIR/doc.json")"
+{ lkp_series codex partial 5-hour "" 33
+  lkp_series codex partial 7-day "" 80
+  lkp_series codex partial 3-hour "" 7
+  lkp_series claude wide 7-day "" 64
+  lkp_series claude wide 5-hour "" 12
+} > "$LKP_DIR/series.jsonl"
 lkp_run 0
-check_eq "$(lkp_keys)" "a" "an account with a usable live row is not looked up"
-check_eq "$(lkp_rows)" "ok-acct|7-day|-|ok|live|30|null
-ok-acct|5-hour|-|unreachable|f1|null|null
-a|7-day|-|unreachable|d1|null|50" \
-  "and its rows are unchanged; only the failed account is enriched"
+check_eq "$(lkp_keys)" "partial,wide" "a partial account is looked up, and so is an account with no live row"
+check_eq "$(jq -c '.rows[0]' "$LKP_DIR/doc.json")" "$live_before" \
+  "the usable live row is left exactly as read"
+check_eq "$(lkp_rows)" "partial|7-day|-|ok|live|71|null
+partial|5-hour|-|unreachable|short-failed|null|33
+partial|window|-|ok|no short window|null|null
+wide|7-day|-|unreachable|down|null|64
+wide|5-hour|-|unreachable|down|null|12" \
+  "the failed window shows its own saved figure; a window with no series stays figureless; an account with no live row still expands"
+check_eq "$(jq '.rows | length' "$LKP_DIR/doc.json")" "5" "partial success adds no row for an orphan series"
+
+# The Codex shape: a figureless ok short window beside a live weekly row.
+lkp_doc "$(lkp_row codex partial 7-day "" ok 71 live)" \
+  "$(lkp_row codex partial 5-hour "" ok null "this plan reports no short window")"
+live_before="$(jq -c '.rows[0]' "$LKP_DIR/doc.json")"
+lkp_series codex partial 5-hour "" 33 > "$LKP_DIR/series.jsonl"
+lkp_run 0
+check_eq "$(jq -c '.rows[0]' "$LKP_DIR/doc.json")" "$live_before" \
+  "a figureless ok sibling does not change the live weekly row"
+check_eq "$(lkp_rows)" "partial|7-day|-|ok|live|71|null
+partial|5-hour|-|unreadable|live read returned no usable figure|null|33" \
+  "a figureless ok window becomes unreadable and shows its own saved figure"
+
+# Two saved readings of the same window: the newer capture is the one shown.
+lkp_doc "$(lkp_row codex partial 7-day "" ok 71 live)" "$(lkp_row codex partial 5-hour "" unreachable null short-failed)"
+{ lkp_series codex partial 5-hour "" 33 1000; lkp_series codex partial 5-hour "" 44 1500; } > "$LKP_DIR/series.jsonl"
+lkp_run 0
+check_eq "$(lkp_rows)" "partial|7-day|-|ok|live|71|null
+partial|5-hour|-|unreachable|short-failed|null|44" \
+  "when two series match one failed window, the newest capture wins"
+
+# Saved account columns stay off this path, so they cannot reach the live row.
+lkp_doc "$(lkp_row codex partial 7-day "" ok 71 live)" "$(lkp_row codex partial 5-hour "" unreachable null short-failed)"
+lkp_series codex partial 5-hour "" 33 | jq -c '. + {account: {paid_enabled: false, paid_spent_usd: 9}}' > "$LKP_DIR/series.jsonl"
+lkp_run 0
+check_eq "$(jq -r '.rows[1].last_known_used_pct' "$LKP_DIR/doc.json")" "33" \
+  "the failed window still receives its own series"
+check_eq "$(jq -r '.rows[0].paid_enabled // "null"' "$LKP_DIR/doc.json")" "null" \
+  "a saved account column is not placed on the usable live row"
+check_eq "$(jq -r '.rows[1].paid_enabled // "null"' "$LKP_DIR/doc.json")" "null" \
+  "and not on the failed sibling either"
+
+# Cursor: the failed pool gets its own series. The live pool and a pool-less
+# placeholder do not, and a pool the live read did not return adds no row.
+lkp_doc "$(lkp_row cursor cur billing-cycle cursor-models ok 40 live)" \
+  "$(lkp_row cursor cur billing-cycle other-models unreadable null c2)" \
+  "$(lkp_row cursor cur billing-cycle "" unreadable null c3)"
+{ lkp_series cursor cur cursor-models cursor-models 60
+  lkp_series cursor cur other-models other-models 70
+  lkp_series cursor cur auto auto 15
+} > "$LKP_DIR/series.jsonl"
+lkp_run 0
+check_eq "$(lkp_rows)" "cur|billing-cycle|cursor-models|ok|live|40|null
+cur|billing-cycle|other-models|unreadable|c2|null|70
+cur|billing-cycle|-|unreadable|c3|null|null" \
+  "cursor: only the failed pool is enriched, and no extra pool row appears"
+
+# A non-ok row that already has a number is not a failed window. The account
+# is not looked up, and the number stays.
+lkp_doc "$(lkp_row codex partial 7-day "" ok 71 live)" "$(lkp_row codex partial 5-hour "" unreachable 40 kept)"
+lkp_series codex partial 5-hour "" 99 > "$LKP_DIR/series.jsonl"
+lkp_run 0
+check_eq "$(lkp_keys)" "" "a numeric failed row beside a live row is not looked up"
+check_eq "$(lkp_rows)" "partial|7-day|-|ok|live|71|null
+partial|5-hour|-|unreachable|kept|40|null" \
+  "and that row keeps the figure the reader reported"
 
 # A figureless ok row becomes unreadable; a derived row never keeps a reader used_pct.
 lkp_doc "$(lkp_row claude a 7-day "" ok null "")" "$(lkp_row codex b 7-day "" unreachable 40 e1)"
@@ -197,3 +268,73 @@ lkp_run 1
 cmp -s "$LKP_DIR/doc.json" "$LKP_DIR/doc-before.json"
 check_eq "$?" "0" "a failed helper call leaves the document byte-identical"
 check_contains "$(cat "$LKP_DIR/warn.log")" "DEGRADED" "and says so"
+
+# --- 22m. #2515: a real Codex failed window beside a live weekly row ---------
+#
+# The reader stays live-only. A healthy --five-hour read saves both windows;
+# the next read keeps the weekly figure and returns a figureless 5-hour row.
+# That row shows its own saved series. An account that never saved a 5-hour
+# series stays figureless. History is restored between the two comparison
+# runs so the live weekly row is compared from the same recorded past.
+
+reset_state
+rm -rf "$LKD"
+export AI_QUOTAS_LAST_KNOWN_DIR="$LKD"
+XA="$(seed_codex_profile codex-partial@example.com "$(codex_snapshot_both)" codex-partial@example.com)"
+XB="$(seed_codex_profile codex-noseries@example.com "$(codex_snapshot_primary_weekly)" codex-noseries@example.com)"
+write_config \
+  "$(account_json codex codex-partial@example.com "$XA")" \
+  "$(account_json codex codex-noseries@example.com "$XB")"
+run --json --five-hour
+check_eq "$(field_of codex-partial@example.com "5-hour" used_pct)" "9" \
+  "seed: the partial account returns a real 5-hour figure"
+check_eq "$(field_of codex-noseries@example.com "5-hour" used_pct)" "null" \
+  "seed: the other account has no short-window figure to save"
+jq -n --argjson week "$WEEK_RESET" --argjson five "$FIVE_RESET" \
+  '{rateLimits: {limitId: "codex", planType: "plus",
+                 primary: {usedPercent: 71, windowDurationMins: 10080, resetsAt: $week},
+                 secondary: {usedPercent: "invalid", windowDurationMins: 300, resetsAt: $five}}}' \
+  > "$XA/rate-limits.json"
+cp -a "$HISTORY" "$TMP/lk-hist-seed.jsonl"
+cp -a "$LKD" "$TMP/lk-dir-seed"
+run --json --five-hour --no-last-known
+base7="$(printf '%s' "$OUT" | jq -cS --arg l codex-partial@example.com 'map(select(.label == $l and .window == "7-day")) | .[0]')"
+check_eq "$(field_of codex-partial@example.com "5-hour" last_known_used_pct)" "null" \
+  "control: --no-last-known leaves the failed short window figureless"
+cp -a "$TMP/lk-hist-seed.jsonl" "$HISTORY"
+rm -rf "$LKD"
+cp -a "$TMP/lk-dir-seed" "$LKD"
+five_before="$(jq -c 'select(.label == "codex-partial@example.com" and .window == "5-hour")' "$HISTORY" | grep -c . || true)"
+run --json --five-hour
+now7="$(printf '%s' "$OUT" | jq -cS --arg l codex-partial@example.com 'map(select(.label == $l and .window == "7-day")) | .[0]')"
+check_eq "$now7" "$base7" "the live weekly row matches the run with saved figures turned off"
+check_eq "$(printf '%s' "$OUT" | jq -r --arg l codex-partial@example.com '[.[] | select(.label == $l) | .window] | join(",")')" \
+  "7-day,5-hour" "the failed window does not add or drop a row"
+check_eq "$(field_of codex-partial@example.com "7-day" used_pct)" "71" "the live weekly figure stays 71"
+check_eq "$(field_of codex-partial@example.com "7-day" last_known_used_pct)" "null" "and no saved figure is placed on it"
+check_eq "$(field_of codex-partial@example.com "5-hour" used_pct)" "null" "the failed window keeps used_pct null"
+check_eq "$(field_of codex-partial@example.com "5-hour" last_known_used_pct)" "9" "and shows its own saved 5-hour figure"
+check_eq "$(field_of codex-partial@example.com "5-hour" status)" "unreadable" "a figureless ok window reads unreadable"
+check_eq "$(field_of codex-partial@example.com "5-hour" detail)" "live read returned no usable figure" \
+  "with the shared no-figure detail"
+check_eq "$(field_of codex-partial@example.com "5-hour" last_known_expired)" "false" "the saved window has not reset"
+check_eq "$(field_of codex-partial@example.com "5-hour" fetched)" "saved" "FETCHED marks the saved capture, not a live read"
+check_not_contains "$(field_of codex-partial@example.com "5-hour" fetched_display)" "now" \
+  "and the saved date is not now"
+check_eq "$(field_of codex-noseries@example.com "5-hour" status)" "ok" \
+  "a window with no saved series keeps the status the reader emitted"
+check_eq "$(field_of codex-noseries@example.com "5-hour" used_pct)" "null" "and stays figureless"
+check_eq "$(field_of codex-noseries@example.com "5-hour" last_known_used_pct)" "null" "with no saved figure attached"
+check_contains "$(field_of codex-noseries@example.com "5-hour" detail)" "no short window" \
+  "and keeps the reader's own detail"
+check_eq "$(field_of codex-noseries@example.com "7-day" last_known_used_pct)" "null" \
+  "its live weekly row takes no saved figure either"
+five_after="$(jq -c 'select(.label == "codex-partial@example.com" and .window == "5-hour")' "$HISTORY" | grep -c . || true)"
+check_eq "$five_after" "$five_before" "the failed window appends no history row for the saved figure"
+check_eq "$(jq -r '[.rows[] | select(.window == "5-hour") | .used_pct] | join(",")' "$LKD/codex--codex-partial@example.com.json")" "9" \
+  "storage still keeps the failed window's own series"
+run --five-hour
+check_contains "$OUT" "9% (last known" "the table labels the saved figure last known"
+check_eq "$(printf '%s\n' "$(table_only "$OUT")" | awk '{ if (length($0) > m) m = length($0) } END { print (m <= 140) ? "fits" : "wide" }')" "fits" \
+  "and the table stays within 140 columns"
+unset AI_QUOTAS_LAST_KNOWN_DIR
