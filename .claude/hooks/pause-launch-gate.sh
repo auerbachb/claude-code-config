@@ -92,14 +92,14 @@ if [[ ! -x "$PAUSE_SH" ]]; then
   exit 0
 fi
 
-# Bounded status retry (issue #2433). The status read stays serialized under
-# the state lock — an unlocked read can observe a half-applied activation or
-# clear — but a lock that is merely BUSY is retried briefly instead of refusing
-# on the first exit 6. Only exit 6 is retried; `active` blocks at once. The
-# hook — preflight included, measured from GATE_START_MS at the top — fits
+# Bounded status retry (issue #2433, issue #2587). `--status` does not take
+# the state lock: pause transitions publish a generation, and a busy lock no
+# longer refuses the launch. Exit 6 is still retried when a status
+# implementation reports one; `active` blocks at once. The hook — preflight
+# included, measured from GATE_START_MS at the top — fits
 # CLAUDE_PAUSE_GATE_BUDGET_MS (default 3500 ms) under the 5 s host hook
 # timeout in global-settings.json. Each attempt waits at most
-# CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT seconds (default 1) for the lock, and a new
+# CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT seconds (default 1) for a lock, and a new
 # attempt starts only when a full attempt still fits in the budget. The first
 # attempt always runs, so a slow preflight still ends in a verdict.
 BUDGET_MS="${CLAUDE_PAUSE_GATE_BUDGET_MS:-3500}"

@@ -141,10 +141,15 @@ An active marker makes the launch gate fail closed if session state becomes
 unreadable after activation. Other hook/dependency failures stay fail-open so a
 malformed payload cannot brick all tool use.
 
-The status read stays serialized under the state lock (an unlocked read can see
-a half-applied activation or clear), but a busy lock is retried (Issue #2433).
-Only exit 6 is retried, with 100–290 ms jitter, each attempt waiting at most
-`CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT` seconds (default 1) for the lock, all inside
+`--status` does not take the state lock (Issue #2587). Each pause transition
+sets a per-scope generation odd before its first write and even after its last;
+status reads that generation around the state and marker snapshot, retries while
+it is odd or changing, and fails closed (`active`) if it never settles. A
+generation left odd by a crash is recovered once it is older than
+`CLAUDE_EXECUTION_PAUSE_SEQ_STALE_S` (default 30s) and the state lock is free,
+so a crashed transition cannot block launches forever. Exit 6 is still retried
+(Issue #2433), with 100–290 ms jitter, each attempt waiting at most
+`CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT` seconds (default 1), all inside
 `CLAUDE_PAUSE_GATE_BUDGET_MS` (default 3500) — below the 5 s host timeout. The
 gate then reports one of three blocking outcomes, each exit 2:
 
@@ -162,7 +167,7 @@ non-zero with a critical diagnostic. `/end` and `/pause` treat either
 marker as an incomplete audit until runtime inspection proves no untracked task
 remains.
 
-**Tests:** `.claude/hooks/tests/pause-lifecycle-hooks.test.sh`
+**Tests:** `.claude/hooks/tests/pause-lifecycle-hooks.test.sh`, `.claude/scripts/tests/execution-pause-status.test.sh`
 
 ## skill-usage-tracker.sh + skill-command-tracker.sh
 
