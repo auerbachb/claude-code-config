@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# summary: the end-of-day sweep: whether it is due today, and everything still open as one list
+# summary: the end-of-day sweep: whether it is due today, and open Decisions and Reviews as one list
 #
 # Sourced by desk/bin/human-queue.sh, which has already loaded lib/common.sh
 # and lib/db.sh and set HQ_BIN_DIR.
@@ -31,10 +31,11 @@ ACTIONS
         session may ask (exit 4 otherwise), under register-control's lock, so
         two desks never both sweep. desk-tick.sh calls it after every tick
         and prints `desk-tick GEN eod` when it is due.
-  list  everything still open, in the sweep's order: open Decisions (parked
+  list  open Decisions and Reviews, in the sweep's order: Decisions (parked
         first, then impact, then age), then unreviewed Reviews (oldest
-        first); at most 99 (set-open numbers at most 99), `more` counts the
-        rest. Read-only.
+        first). Human tasks are not in the sweep (they appear on `my list` once they have a priority or note).
+        At most 99 (set-open numbers at most 99), `more` counts the rest.
+        Read-only.
 
 OUTPUT
   due: `due 2026-10-08` the one time it is due, `done 2026-10-08` once it was
@@ -114,7 +115,7 @@ hq__sweep_list_sql() {
   printf '%s\n' "           CASE WHEN i.kind = 'decision' THEN i.parked END DESC NULLS LAST,"
   printf '%s\n' "           CASE WHEN i.kind = 'decision' THEN $(hq_sql_impact_rank) END,"
   printf '%s\n' "           i.created_at, i.id) AS n"
-  printf '%s\n' "    FROM items i WHERE i.status = 'open'"
+  printf '%s\n' "    FROM items i WHERE i.status = 'open' AND i.kind <> 'task'"
   printf '%s\n' ")"
   if [ "$1" -eq 1 ]; then
     cat <<SQL

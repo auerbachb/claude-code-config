@@ -1,13 +1,17 @@
 # shellcheck shell=bash
-# summary: the operator's open human tasks across repos, read from owner-task.sh (never stored here)
+# summary: the operator's open human tasks across repos, read from owner-task.sh
 #
 # Sourced by desk/bin/human-queue.sh, which has already loaded lib/common.sh
-# and lib/db.sh and set HQ_BIN_DIR. Never connects to the store.
+# and lib/db.sh and set HQ_BIN_DIR. The GitHub list is the source of truth
+# for done-with-proof. When the store is reachable, open tasks are also
+# stored as desk items so snooze, tag, and mine work on them (issue #2565).
 
 # shellcheck source=../lib/items.sh
 . "$HQ_BIN_DIR/lib/items.sh"
 # shellcheck source=../lib/owner-tasks.sh
 . "$HQ_BIN_DIR/lib/owner-tasks.sh"
+# shellcheck source=../lib/task-items.sh
+. "$HQ_BIN_DIR/lib/task-items.sh"
 
 cmd_usage() {
   cat <<'EOF'
@@ -21,9 +25,19 @@ WHAT IT READS
   The tasks only a person can do (fill in a .env, sign in, accept an
   agreement), kept on GitHub one list per repo by owner-task.sh (issue
   #2538). This runs `owner-task.sh list --all-repos --json` and prints the
-  open ones; it stores nothing and never connects to the store, so the
-  database URL is not needed. Marking a task done happens on the list
-  itself (`owner-task.sh done ID --proof TEXT`).
+  open ones. Marking a task done stays on that list (`owner-task.sh done
+  ID --proof TEXT`): GitHub is the source of truth for done-with-proof.
+  The desk does not record the proof.
+
+  When HUMAN_QUEUE_DATABASE_URL is set and the store is reachable, each
+  open task is also stored as a desk item (kind task, id ht-xxxxxxxx,
+  issue #2565), so `snooze`, `tag`, and `mine` work on that id the way
+  they do on a Decision or a Review. A task that is no longer open is
+  closed in the desk, without copying its proof. Tags, a note, the
+  personal priority, and a snooze are kept across that refresh. If the
+  store cannot be reached, the list is still printed and one stderr line
+  says the desk copy was not updated. With no database URL, nothing is
+  stored and the list is only the GitHub read.
 
   owner-task.sh is the first executable of
     ~/.claude/skills-worktree/.claude/scripts/owner-task.sh
@@ -96,6 +110,8 @@ cmd_run() {
     fi
     hq_die_error "tasks: the task list could not be read ($reason)"
   fi
+  # Best-effort: a store that is down does not hide the GitHub list.
+  hq_tasks_mirror_best_effort "$tasks"
   if [ "$json" -eq 1 ]; then
     printf '%s' "$tasks" | jq -c '{readable: true, reason: null, count: length,
                                    repos: (map(.repo) | unique | length), tasks: .}'
