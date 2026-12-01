@@ -46,7 +46,9 @@ Name each blocked pipeline's issue and its blocker, so the user can see at a gla
 
 The placement is the point: D2 reads `refill_halted` to decide whether to launch, so evaluating the threshold in D4 would let the very tick that crossed it refill first and halt afterwards, pushing one more pipeline into a board already known to be failing. A halt that takes effect one tick late is a halt that fired after the damage.
 
-**D2 — Refill.** Run **Step 3.4 unchanged** — the pause read with its exit-code table, `$SCOPE` narrowing, operator order, claimed successors and standing picks, then backlog top-up (with the operator-priority re-read), per-pick re-validation, overlap chains, `FREE` from `active-work-cap.sh`, and the reported-not-proposed launch lines. Day-mode conditions sit **on top of** it, none replacing any part:
+**D2 — Refill.** Run **Step 3.4 unchanged** — the pause read with its exit-code table, `$SCOPE` narrowing, operator order, claimed successors and standing picks, then backlog top-up (with the operator-priority re-read), per-pick re-validation, overlap chains, `FREE` from `active-work-cap.sh`, and the reported-not-proposed launch lines. Day-mode conditions sit **on top of** it, none replacing any part.
+
+**Lane ownership (issue #2588).** When `PM_DAY_LANE` is set, resolve `DAY_STATE_PATH` to `.repos["$REPO_KEY"].day_lanes["$PM_DAY_LANE"]` before any day read (the same token rule as 2D.1). Read the shared `.day` and run `pm-day-lane.sh park-stands`; `stands` or an unreadable result launches nothing this tick — the account park is still the shared object. Build holders with `pm-day-lane.sh owners`, then `assign` each candidate PR. Launch or dispatch only when the answer is this lane (`repo` only for an unscoped day). `none` stays with whoever owns it. `conflict` is named in one line and left untouched. Held draft PRs stay out of `FREE` only through `active-work-cap.sh`; this loop does not treat that exclusion as permission to take a PR another lane owns.
 
 **The usage-horizon gate runs first, before any pick is dispatched** (#1428, #2147). Use the counter (`<total_tokens>N tokens left</total_tokens>`) only if this turn's harness actually prints it. Never use a transcript-derived count or local estimate. Use §7.3 of `subagent-thread-limit-park.md` for the continuous first-hand absence attestation and launch policy.
 
@@ -151,8 +153,11 @@ Compare against the stored digest and hold the result in `DAY_STREAK`, which the
 
 <!-- test-anchor: pm-day-tick-digest-streak -->
 ```bash
-PREV_DIGEST=$("$SESSION_STATE_SH" --get ".repos[\"$REPO_KEY\"].day.digest")
-PREV_STREAK=$("$SESSION_STATE_SH" --get ".repos[\"$REPO_KEY\"].day.digest_streak")
+if [ -z "${DAY_STATE_PATH:-}" ]; then
+  DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+fi
+PREV_DIGEST=$("$SESSION_STATE_SH" --get "$DAY_STATE_PATH.digest")
+PREV_STREAK=$("$SESSION_STATE_SH" --get "$DAY_STATE_PATH.digest_streak")
 [ "$PREV_STREAK" = null ] && PREV_STREAK=0
 if [ "$DAY_DIGEST" = "$PREV_DIGEST" ]; then DAY_STREAK=$(( PREV_STREAK + 1 )); else DAY_STREAK=0; fi
 ```
@@ -169,7 +174,10 @@ Compute the tier into an explicit variable, because the re-arm below must sleep 
 
 <!-- test-anchor: pm-day-tick-effective-cadence -->
 ```bash
-DAY_BASE_MIN=$("$SESSION_STATE_SH" --get ".repos[\"$REPO_KEY\"].day.cadence_base_minutes")
+if [ -z "${DAY_STATE_PATH:-}" ]; then
+  DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+fi
+DAY_BASE_MIN=$("$SESSION_STATE_SH" --get "$DAY_STATE_PATH.cadence_base_minutes")
 DAY_EFF_MIN=$DAY_BASE_MIN
 if [ "$DAY_STREAK" -ge 3 ]; then
   DAY_EFF_MIN=$(( DAY_BASE_MIN * 3 ))
@@ -223,8 +231,10 @@ case "$IDLE_REASON" in
 esac
 QUIET_SH=$(resolve_script monitor-quiet-tick.sh || true)
 if [ -n "$QUIET_SH" ]; then
-  "$QUIET_SH" --record --kind pm-day --repo "$REPO_KEY" --quiet-ok "$DAY_QUIET_OK" --freeze-at 9 \
-    --tick-start-digest "${DAY_TICK_START_DIGEST:-}" >/dev/null ||
+  quiet_record=(--record --kind pm-day --repo "$REPO_KEY" --quiet-ok "$DAY_QUIET_OK" --freeze-at 9 \
+    --tick-start-digest "${DAY_TICK_START_DIGEST:-}")
+  if [ -n "${PM_DAY_LANE:-}" ]; then quiet_record+=(--lane "$PM_DAY_LANE"); fi
+  "$QUIET_SH" "${quiet_record[@]}" >/dev/null ||
     echo "pm day: quiet-tick contract not stored — the next Monitor tick wakes the model as before" >&2
 fi
 ```

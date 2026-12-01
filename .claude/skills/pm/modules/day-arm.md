@@ -9,7 +9,11 @@ By the time this runs, 2D.1 has settled ownership and **Steps 1 and 2 have alrea
 
 <!-- test-anchor: pm-day-arm-prior-goal -->
 ```bash
-DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+# 2D.1 sets this to the lane path when --lane is set. Do not put a lane
+# reservation back on the repo-wide day object.
+if [ -z "${DAY_STATE_PATH:-}" ]; then
+  DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+fi
 PRIOR_GOAL_RC=0
 PRIOR_DAY_JSON=$("$SESSION_STATE_SH" --get-json "$DAY_STATE_PATH") || PRIOR_GOAL_RC=$?
 if [ "$PRIOR_GOAL_RC" -eq 6 ]; then
@@ -36,7 +40,7 @@ Also read `PRIOR_HITS` before the init write so the thrash-guard counter can be 
 
 ```bash
 PRIOR_HITS_RC=0
-PRIOR_HITS=$("$SESSION_STATE_SH" --get ".repos[\"$REPO_KEY\"].day.consecutive_limit_hits") || PRIOR_HITS_RC=$?
+PRIOR_HITS=$("$SESSION_STATE_SH" --get "$DAY_STATE_PATH.consecutive_limit_hits") || PRIOR_HITS_RC=$?
 [ "$PRIOR_HITS_RC" -eq 3 ] && PRIOR_HITS=0
 # Unreadable or non-integer: start clean — each new limit hit will still increment from 0
 [[ "$PRIOR_HITS" =~ ^[0-9]+$ ]] || PRIOR_HITS=0
@@ -74,6 +78,15 @@ if [ "$INIT_RC" -eq 0 ]; then
       limit_resume_task_id:null, limit_resume_generation:null,
       consecutive_limit_hits:$phits,
       goal:(if $new_goal == "" then $prior_goal else $new_goal end)}') || INIT_RC=$?
+  # The init object replaces the reservation. Keep the lane scope on it or the
+  # next ownership check reads an empty scope and treats the lane as owning
+  # every PR. Unscoped arms leave the object unchanged.
+  if [ "$INIT_RC" -eq 0 ] && [ -n "${PM_DAY_LANE:-}" ]; then
+    DAY_JSON=$(jq -c --arg lane "$PM_DAY_LANE" \
+      --argjson paths "${PM_DAY_LANE_PATHS_JSON:-[]}" \
+      --argjson labels "${PM_DAY_LANE_LABELS_JSON:-[]}" \
+      '. + {lane:$lane, scope_paths:$paths, scope_labels:$labels}' <<<"$DAY_JSON") || INIT_RC=$?
+  fi
 
   if [ "$INIT_RC" -eq 0 ]; then
     "$SESSION_STATE_SH" --cas "$DAY_STATE_PATH=$DAY_JSON" --expect "$PRIOR_DAY_JSON" \
@@ -122,7 +135,8 @@ while true; do
       if [[ -n "$c" && -x "$c" ]]; then DAY_STATE_SH="$c"; break; fi
     done
     if [[ -n "$DAY_STATE_SH" && -n "${REPO_KEY:-}" ]]; then
-      last=$("$DAY_STATE_SH" --get ".repos[\"$REPO_KEY\"].day.last_tick_at" 2>/dev/null) || last=""
+      tick_path="${DAY_STATE_PATH:-.repos[\"$REPO_KEY\"].day}"
+      last=$("$DAY_STATE_SH" --get "$tick_path.last_tick_at" 2>/dev/null) || last=""
       if [[ "$last" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
         last_epoch=$(TZ=UTC date -j -f '%Y-%m-%dT%H:%M:%SZ' "$last" '+%s' 2>/dev/null \
           || date -u -d "$last" '+%s' 2>/dev/null || true)
@@ -138,10 +152,16 @@ while true; do
   sleep "$delay" || break
   if [[ -n "$QUIET_SH" ]]; then
     quiet_rc=0
-    "$QUIET_SH" --kind pm-day --repo "$REPO_KEY" --generation "$DAY_GENERATION" >/dev/null 2>&1 || quiet_rc=$?
+    quiet_args=(--kind pm-day --repo "$REPO_KEY" --generation "$DAY_GENERATION")
+    if [ -n "${PM_DAY_LANE:-}" ]; then quiet_args+=(--lane "$PM_DAY_LANE"); fi
+    "$QUIET_SH" "${quiet_args[@]}" >/dev/null 2>&1 || quiet_rc=$?
     if (( quiet_rc == 10 )); then continue; fi
   fi
-  printf '%s\n' "/pm day --tick --day-generation $DAY_GENERATION --cadence ${DAY_CADENCE_MIN}m"
+  tick_line="/pm day --tick --day-generation $DAY_GENERATION --cadence ${DAY_CADENCE_MIN}m"
+  if [ -n "${PM_DAY_LANE:-}" ]; then tick_line="$tick_line --lane $PM_DAY_LANE"; fi
+  if [ -n "${PM_DAY_LANE_PATHS:-}" ]; then tick_line="$tick_line --lane-paths $PM_DAY_LANE_PATHS"; fi
+  if [ -n "${PM_DAY_LANE_LABELS:-}" ]; then tick_line="$tick_line --lane-labels $PM_DAY_LANE_LABELS"; fi
+  printf '%s\n' "$tick_line"
 done
 ```
 

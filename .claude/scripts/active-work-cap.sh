@@ -67,6 +67,13 @@
 #   ACTIVE is the sum of three author-scoped, durable sources:
 #     1. Open PRs you authored — `gh pr list --state open --author @me`.
 #        Author-scoped per #732/#733; a collaborator's PR is never counted.
+#        Held work does not fill the cap (issue #2588): a draft no live
+#        pipeline owns, and any PR whose title has the word HOLD or whose
+#        labels include HOLD. Those stay in the closing-issue subtraction
+#        and are reported as `held_prs`. A draft a live pipeline owns still
+#        counts. `open_prs` is the count that fills ACTIVE. A gh that cannot
+#        show isDraft/title/labels keeps every open PR in the count and says
+#        so — over-counting, which is the safe direction.
 #     2. Live offered issue-maker work — the UNION of:
 #          a. The chip offer registry (chip-offer-registry.sh --count), which
 #             covers all emitters (/pm, /wave, /issue-maker,
@@ -272,7 +279,7 @@
 #
 # OUTPUT
 #   stdout: mode-dependent (plain line, JSON object, or a single integer).
-#           --json fields: cap, active, free, open_prs, live_chips,
+#           --json fields: cap, active, free, open_prs, held_prs, live_chips,
 #           inline_pipelines, registry_baseline, cap_source,
 #           closing_refs_source ("api", or "body-keywords" on the degraded
 #           old-gh path — CLIENT REQUIREMENTS above), offered_issue_nums
@@ -664,6 +671,22 @@ CLOSING_KEYWORD_RE='(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?:[ \t]*:[
 # that SAME line: a modern gh rejecting some OTHER field lists
 # closingIssuesReferences among its available ones, and an unanchored search
 # would read that catalogue as the gap and silently degrade a healthy client.
+# True when gh rejected isDraft, title, or labels — the fields that separate
+# held drafts from running work. Same anchoring rule as the closing-refs
+# detector: the unknown-field line itself, not a later catalogue line.
+is_unknown_held_field() {
+  local lowered line
+  lowered="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  while IFS= read -r line; do
+    case "$line" in
+      "unknown json field"*"isdraft"*|\
+      "unknown json field"*"\"title\""*|\
+      "unknown json field"*"\"labels\""*) return 0 ;;
+    esac
+  done <<<"$lowered"
+  return 1
+}
+
 is_unknown_closing_refs_field() {
   local lowered line
   lowered="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
@@ -812,10 +835,21 @@ pr_list_with_closing_refs() {
 # past the cap and FREE is 0 whether the count reads 100 or 400.
 # The closing-issue references share the fetch, and a truncated one there only
 # subtracts fewer chips — the over-counting, safe direction.
+# 1 when the open-PR payload can name drafts and HOLD. 0 after the degrade
+# below, which then counts every open PR.
+HELD_FIELDS_OK=1
+
 fetch_open_prs() {
   local out rc=0
-  pr_list_with_closing_refs open "" 100 || rc=$?
+  pr_list_with_closing_refs open "isDraft,title,labels" 100 || rc=$?
   out="$_PR_LIST_OUT"
+  if [[ $rc -ne 0 ]] && is_unknown_held_field "$out"; then
+    warn "DEGRADED: gh pr list --json has no isDraft, title, or labels — draft and HOLD PRs stay in the active count"
+    HELD_FIELDS_OK=0
+    rc=0
+    pr_list_with_closing_refs open "" 100 || rc=$?
+    out="$_PR_LIST_OUT"
+  fi
   if [[ $rc -ne 0 ]]; then
     die_read "gh pr list (open, author=@me${REPO:+, repo=$REPO}) failed: $out"
   fi
@@ -883,13 +917,44 @@ fetch_merged_prs() {
   MERGED_PR_JSON="$sorted"
 }
 
-count_open_prs() {
-  local n rc=0
-  n="$(printf '%s' "$OPEN_PR_JSON" | jq 'length' 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || ! "$n" =~ ^[0-9]+$ ]]; then
-    die_read "could not count open PRs: $n"
+# Prints "<counting> <held>". Counting PRs fill ACTIVE. Held is the rest:
+# a draft no live pipeline owns, or a PR titled or labelled HOLD (issue #2588).
+# HOLD is a whole word in the title, or a label whose name is HOLD, ignoring
+# case. When the fetch could not see those fields, every open PR counts and
+# held is 0.
+classify_open_prs() {
+  if [[ "$HELD_FIELDS_OK" != 1 ]]; then
+    local n rc=0
+    n="$(printf '%s' "$OPEN_PR_JSON" | jq 'length' 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || ! "$n" =~ ^[0-9]+$ ]]; then
+      die_read "could not count open PRs: $n"
+    fi
+    printf '%s 0' "$n"
+    return 0
   fi
-  printf '%s' "$n"
+  local pair rc=0
+  pair="$(printf '%s' "$OPEN_PR_JSON" | jq -r --argjson owned "${_PIPELINE_OWNED_PRS_JSON:-[]}" '
+    def hold_token($s):
+      ($s | ascii_downcase | gsub("[^a-z0-9]+"; " ") | split(" ")) | index("hold") != null;
+    def label_name:
+      if type == "string" then .
+      elif type == "object" then (.name // "")
+      else "" end;
+    def is_held:
+      (.number) as $n
+      | (hold_token(.title // "")
+         or (([.labels // [] | .[] | label_name | ascii_downcase] | index("hold")) != null)
+         or ((.isDraft == true) and (any($owned[]; . == $n) | not)));
+    # Parentheses keep each count on the original array. A pipe inside
+    # the brackets would count the first selection twice.
+    (map(select(is_held)) | length) as $held
+    | (map(select(is_held | not)) | length) as $keep
+    | "\($keep) \($held)"
+  ' 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    die_read "could not classify open PRs: $pair"
+  fi
+  printf '%s' "$pair"
 }
 
 # Issue numbers already represented by an open OR recently-merged PR authored
@@ -1318,10 +1383,12 @@ load_legacy_offers() {
 # window exists between the count and the issue-number extraction.
 _PIPELINE_COUNT_OUT=0
 _PIPELINE_ISSUE_NUMS_OUT=""
+_PIPELINE_OWNED_PRS_JSON="[]"
 
 load_pipeline_source() {
   _PIPELINE_COUNT_OUT=0
   _PIPELINE_ISSUE_NUMS_OUT=""
+  _PIPELINE_OWNED_PRS_JSON="[]"
 
   local getter="$SCRIPT_DIR/session-state.sh"
   if [[ ! -x "$getter" ]]; then
@@ -1379,11 +1446,8 @@ load_pipeline_source() {
             else "" end;
           (.owner_repo | _norm) as $owner
           | if $owner != "" then $owner else (.repo | _norm) end;
-        [ (.active_agents // {})
-          | if type == "object" then . else {} end
-          | .[]?
-          | select(type == "object")
-          | select((.pr // "") == "")
+        def _live_agent:
+          select(type == "object")
           # No writer sets a lifecycle field on these entries today — the
           # schema is id/task/issue/pr/phase/launched/last_seen_at/owner_repo,
           # and the parent REMOVES an entry on completion rather than marking
@@ -1406,21 +1470,38 @@ load_pipeline_source() {
               (_agent_repo_tag) as $tag
               | if $target == "" then true
                 else ($tag == "" or $tag == $target)
-                end)
-        ] as $live
+                end);
+        [ (.active_agents // {})
+          | if type == "object" then . else {} end
+          | .[]?
+          | _live_agent
+        ] as $all
+        | [$all[] | select((.pr // "") == "")] as $live
+        | [$all[] | select((.pr // "") != "") | (.pr | tonumber? // empty)] as $owned
         | ($live | length | tostring),
-          ($live[] | select(.issue != null) | .issue | tostring)' 2>&1)" || rc2=$?
+          ($live[] | select(.issue != null) | .issue | tostring),
+          "__OWNED__",
+          ($owned | unique | @json)' 2>&1)" || rc2=$?
   if [[ $rc2 -ne 0 ]]; then
     die_read "could not parse active_agents from session-state: $result"
   fi
 
-  local n
+  local n rest owned
   n="$(printf '%s\n' "$result" | head -1)"
   if [[ ! "$n" =~ ^[0-9]+$ ]]; then
     die_read "could not extract pipeline count from session-state result: $n"
   fi
+  rest="$(printf '%s\n' "$result" | tail -n +2)"
+  if ! printf '%s\n' "$rest" | grep -qx '__OWNED__'; then
+    die_read "pipeline census omitted the owned-PR marker"
+  fi
   _PIPELINE_COUNT_OUT="$n"
-  _PIPELINE_ISSUE_NUMS_OUT="$(printf '%s\n' "$result" | tail -n +2)"
+  _PIPELINE_ISSUE_NUMS_OUT="$(printf '%s\n' "$rest" | sed '/^__OWNED__$/,$d')"
+  owned="$(printf '%s\n' "$rest" | sed -n '/^__OWNED__$/,$p' | tail -n +2 | head -1)"
+  if ! printf '%s' "$owned" | jq -e 'type == "array" and all(type == "number")' >/dev/null 2>&1; then
+    die_read "could not read PR numbers owned by live pipelines: $owned"
+  fi
+  _PIPELINE_OWNED_PRS_JSON="$owned"
   return 0
 }
 
@@ -1551,14 +1632,23 @@ FETCH_MERGED_RC=0
 fetch_merged_prs || FETCH_MERGED_RC=$?
 (( FETCH_MERGED_RC == 0 )) || exit "$FETCH_MERGED_RC"
 
-count_into OPEN_PRS   count_open_prs
-
-# Pipeline source: sets _PIPELINE_COUNT_OUT and _PIPELINE_ISSUE_NUMS_OUT.
+# Pipeline source first: a draft counts only when one of these live agents
+# owns its number. Sets _PIPELINE_COUNT_OUT, issue numbers, and owned PRs.
 PIPELINE_SRC_RC=0
 load_pipeline_source || PIPELINE_SRC_RC=$?
 (( PIPELINE_SRC_RC == 0 )) || exit "$PIPELINE_SRC_RC"
 PIPELINES="$_PIPELINE_COUNT_OUT"
 PIPELINE_ISSUE_NUMS="$_PIPELINE_ISSUE_NUMS_OUT"
+
+OPEN_CLASS=""
+OPEN_CLASS_RC=0
+OPEN_CLASS="$(classify_open_prs)" || OPEN_CLASS_RC=$?
+(( OPEN_CLASS_RC == 0 )) || exit "$OPEN_CLASS_RC"
+OPEN_PRS="${OPEN_CLASS%% *}"
+HELD_PRS="${OPEN_CLASS##* }"
+if [[ ! "$OPEN_PRS" =~ ^[0-9]+$ || ! "$HELD_PRS" =~ ^[0-9]+$ || "$OPEN_PRS $HELD_PRS" != "$OPEN_CLASS" ]]; then
+  die_read "internal: open-PR classification produced '$OPEN_CLASS'"
+fi
 
 # Count the registry and legacy log separately, then combine. One registry
 # entry can cover several issues, and one legacy offer can span log entries.
@@ -1654,6 +1744,7 @@ case "$MODE" in
       --argjson active "$ACTIVE" \
       --argjson free "$FREE" \
       --argjson open_prs "$OPEN_PRS" \
+      --argjson held_prs "$HELD_PRS" \
       --argjson chips "$CHIPS" \
       --argjson pipelines "$PIPELINES" \
       --argjson reg_chip_count "$REG_CHIP_COUNT" \
@@ -1663,7 +1754,7 @@ case "$MODE" in
       --argjson pipeline_ceiling "$PIPELINE_CEILING" \
       --arg pipeline_ceiling_source "$PIPELINE_CEILING_SOURCE" \
       '{cap: $cap, active: $active, free: $free,
-        open_prs: $open_prs, live_chips: $chips, inline_pipelines: $pipelines,
+        open_prs: $open_prs, held_prs: $held_prs, live_chips: $chips, inline_pipelines: $pipelines,
         registry_baseline: $reg_chip_count,
         cap_source: $cap_source,
         closing_refs_source: $closing_refs_source,

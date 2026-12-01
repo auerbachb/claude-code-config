@@ -156,10 +156,12 @@ Four author-scoped, durable sources, summed by `active-work-cap.sh`:
 
 | Source | Read | Why |
 |--------|------|-----|
-| Open PRs you authored | `gh pr list --state open --author @me` | Work already consuming reviewer budget. Author-scoped per #732/#733 — a collaborator's PR is context, never a gate. |
+| Open PRs you authored | `gh pr list --state open --author @me` | Work already consuming reviewer budget. Author-scoped per #732/#733 — a collaborator's PR is context, never a gate. Drafts no live pipeline owns, and PRs titled or labelled HOLD, are reported as `held_prs` and do not fill ACTIVE (issue #2588). `open_prs` is the count that does. |
 | Registry chip offers | `chip-offer-registry.sh --list` (snapshot filtered to `offered`/`running`, non-expired entries; supplies both the entry count and the issue list for dedup) | One registry entry = one chip = one capacity slot. Batch reservations store multiple issues per entry; the entry count is used for capacity, not the issue count. |
 | Live offered issue-maker chips (legacy) | `~/.claude/handoffs/issue-maker-*-log.json`, **distinct** `chip_task_id`s among entries with `status: "open"` and non-null `chip_task_id` | Backward-compatible source for emitters not yet using the registry. Deduplicated against registry by issue number so no chip is counted twice. |
 | Running inline pipelines not yet at PR | `session-state.sh --session-view --all-repos`, live `active_agents` entries with no `.pr` that name this repo or name no repo | Work in motion that has not yet become a PR, so it is invisible to the first source. |
+
+**Held drafts do not fill the cap (issue #2588).** A draft whose number is not `.pr` on a live pipeline for this repo, and any open PR whose title contains the word HOLD or whose labels include a label named HOLD, is left out of ACTIVE. `--json` reports that count as `held_prs`. `open_prs` is only the PRs that fill the cap. The plain `CAP=` line is unchanged. Held PRs stay in the closing-issue subtraction, so a chip for an issue a held draft already closes is still not counted twice. A draft a live pipeline owns still counts. HOLD wins even when a pipeline owns the PR. A gh that cannot show `isDraft`, `title`, or `labels` counts every open PR and sets `held_prs` to 0.
 
 **Offered-but-not-yet-accepted work counts.** A pending inline-run offer or an unclicked chip both invite an execution start — that was the observed 2026-08-18 failure mode, so an offer is treated as committed work regardless of delivery mode. Deferred issues are re-offered as active work drains; nothing is dropped.
 

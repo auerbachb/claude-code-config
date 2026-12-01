@@ -225,6 +225,18 @@ Staleness is resolved by a freshness window rather than by trusting `active`, bo
 
 **And the arm publishes before it verifies.** See `pm-monitoring-decision.md` "The day-mode carve-out" for why read-then-arm leaves a race and publish-then-verify closes it.
 
+## Lane-scoped days (issue #2588)
+
+An unscoped `/pm day` still reserves `.repos[<key>].day` and owns every PR. `--lane NAME` with `--lane-paths` and `--lane-labels` reserves `.repos[<key>].day_lanes[NAME]` instead, so several PM threads can run on one repo when their scopes are disjoint. The lane name is the reservation key. Paths and labels are the ownership scope.
+
+`pm-day-lane.sh` decides the arm. Two path-only scopes overlap only at a directory boundary (`src/api` overlaps `src/api/handlers`, not `src/api2`). Two label-only scopes overlap on an equal name. A path-only scope and a label-only scope, or any scope that names both, is not provably disjoint, so the second start does not arm. An empty scope owns every PR. A live or unpublished unscoped day owns every PR. A stale record does not hold.
+
+The usage-limit park stays on the shared `.day` object. A lane does not arm while that park stands. Park writers are not retargeted onto the lane.
+
+`/pr-monitor-and-manage` stands down while any lane holds, including a live published lane. Before a launch or a `/fixpr` / `/wrap`, the tick asks `owners` and then `assign`. It dispatches only when the answer is this lane, or `repo` for the unscoped day. `conflict` is named and not touched. `none` is outside the loop.
+
+A draft no live pipeline owns, and a PR titled or labelled HOLD, does not fill `active-work-cap.sh`. That is what let a stack of held proposal PRs report `free=0` and block refill.
+
 ## Deliberately not built
 
 - **Session-start surfacing of a paused day loop.** `session-scheduling-reconcile.sh` surfaces `.pmm.paused_at` unprompted at session start; day mode's `paused_at` is surfaced by `/pm` resume instead. The freshness window means a stale loop can never block a re-arm, so the only cost is that a paused day is invisible until someone runs `/pm` — and #1194 frames cross-session continuity as a pairing with #824/#773 rather than as this issue's deliverable.

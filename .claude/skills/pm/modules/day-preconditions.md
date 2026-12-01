@@ -95,6 +95,23 @@ snapshot, malformed activity or cadence, or unavailable clock stops arming.
 <!-- test-anchor: pm-day-start-freshness -->
 
 ```bash
+# The snapshot above is the shared park on .day. A lane's own duplicate check
+# is its record: swap the snapshot the route reads, after the park fields
+# have already been copied out. A bad lane token is unreadable.
+if [ -n "${PM_DAY_LANE:-}" ]; then
+  if [[ "$PM_DAY_LANE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]]; then
+    DAY_SNAPSHOT_RC=0
+    DAY_SNAPSHOT=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes[\"$PM_DAY_LANE\"]" 2>/dev/null) || DAY_SNAPSHOT_RC=$?
+    if [ "$DAY_SNAPSHOT_RC" -eq 6 ]; then
+      DAY_SNAPSHOT_RC=0
+      DAY_SNAPSHOT=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes[\"$PM_DAY_LANE\"]" 2>/dev/null) || DAY_SNAPSHOT_RC=$?
+    fi
+    if [ "$DAY_SNAPSHOT_RC" -eq 3 ]; then DAY_SNAPSHOT=null; DAY_SNAPSHOT_RC=0; fi
+  else
+    DAY_SNAPSHOT_RC=4
+    DAY_SNAPSHOT=null
+  fi
+fi
 pm_day_start_route() {
   local now
   case "$DAY_SNAPSHOT_RC" in
@@ -129,6 +146,7 @@ DAY_START_ROUTE=$(pm_day_start_route) || DAY_START_ROUTE=unreadable
 printf 'DAY_START_ROUTE=%s\n' "$DAY_START_ROUTE"
 ```
 
+When `PM_DAY_LANE` is set, that route reads the lane record, not `.day`. The park fields copied above stay the park route's input, and the claim expects the lane record this route just read. A second start of a lane that still holds is `live` or `reserved` here, so it does not claim over itself.
 For `live`, say a day loop is already running and name how to stop it
 (`say "stop"`). For `reserved`, say a day start still owns dispatch and
 start nothing. Its owner can release it. If the prior owner's session has
@@ -234,7 +252,9 @@ native ID. The reservation preserves the saved goal and other day fields.
 
 ```bash
 pm_day_claim_start() {
-  local prior now nonce
+  local prior now nonce now_epoch lane_sh lanes_rc lanes_json repo_day_rc repo_day_json
+  local self_lane paths_json labels_json conflict_json conflict_out conflict_rc
+  local lanes_path _lane_dir _c
   [[ "$REPO_KEY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 4
   case "$DAY_SNAPSHOT_RC" in
     0) prior="$DAY_SNAPSHOT" ;;
@@ -242,18 +262,98 @@ pm_day_claim_start() {
     *) return 4 ;;
   esac
   case "$PMM_EXPECTED" in false|null) ;; *) return 4 ;; esac
+  # Same path rule as the park snapshot. Recompute it here so a claim that
+  # did not run the snapshot still reserves the lane it was asked for.
+  DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+  if [ -n "${PM_DAY_LANE:-}" ]; then
+    [[ "$PM_DAY_LANE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || return 4
+    DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day_lanes[\"$PM_DAY_LANE\"]"
+  fi
   now=$(date -u +%FT%TZ) || return 4
+  now_epoch=$(date -u +%s) || return 4
+  [[ "$now_epoch" =~ ^[0-9]+$ ]] || return 4
   nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || return 4
   [[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || return 4
   DAY_ARM_GENERATION="day-$nonce"
-  DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+  lanes_path=".repos[\"$REPO_KEY\"].day_lanes"
+  lanes_rc=0
+  lanes_json=$("$SESSION_STATE_SH" --get-json "$lanes_path" 2>/dev/null) || lanes_rc=$?
+  if [ "$lanes_rc" -eq 6 ]; then
+    lanes_rc=0
+    lanes_json=$("$SESSION_STATE_SH" --get-json "$lanes_path" 2>/dev/null) || lanes_rc=$?
+  fi
+  case "$lanes_rc" in
+    0) ;;
+    3) lanes_json=null ;;
+    *) return 4 ;;
+  esac
+  if [ -n "${PM_DAY_LANE:-}" ]; then
+    repo_day_rc=0
+    repo_day_json=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day" 2>/dev/null) || repo_day_rc=$?
+    if [ "$repo_day_rc" -eq 6 ]; then
+      repo_day_rc=0
+      repo_day_json=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day" 2>/dev/null) || repo_day_rc=$?
+    fi
+    case "$repo_day_rc" in
+      0) ;;
+      3) repo_day_json=null ;;
+      *) return 4 ;;
+    esac
+    self_lane="$PM_DAY_LANE"
+    # Always one record: jq -R emits nothing on empty stdin, and an empty
+    # --lane-labels would then be invalid JSON for --argjson.
+    paths_json=$(jq -cn --arg s "${PM_DAY_LANE_PATHS:-}" '$s | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))') || return 4
+    labels_json=$(jq -cn --arg s "${PM_DAY_LANE_LABELS:-}" '$s | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))') || return 4
+  else
+    repo_day_json="$prior"
+    self_lane=""
+    paths_json='[]'
+    labels_json='[]'
+  fi
+  PM_DAY_LANE_PATHS_JSON="$paths_json"
+  PM_DAY_LANE_LABELS_JSON="$labels_json"
+  lane_sh=""
+  _lane_dir=""
+  if [ -n "${SESSION_STATE_SH:-}" ]; then
+    _lane_dir=$(dirname "$SESSION_STATE_SH")
+  fi
+  for _c in \
+      "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/pm-day-lane.sh}" \
+      "${HOME:+$HOME/.claude/scripts/pm-day-lane.sh}" \
+      "${_lane_dir:+$_lane_dir/pm-day-lane.sh}" \
+      ".claude/scripts/pm-day-lane.sh"; do
+    if [ -n "$_c" ] && [ -x "$_c" ]; then lane_sh="$_c"; break; fi
+  done
+  [ -n "$lane_sh" ] || return 4
+  conflict_json=$(jq -cn --argjson now "$now_epoch" --arg self "$self_lane" \
+    --argjson paths "$paths_json" --argjson labels "$labels_json" \
+    --argjson day "$repo_day_json" --argjson lanes "$lanes_json" \
+    '{now:$now, self:$self, paths:$paths, labels:$labels, day:$day, lanes:$lanes}') || return 4
+  conflict_rc=0
+  conflict_out=$(printf '%s\n' "$conflict_json" | "$lane_sh" conflict) || conflict_rc=$?
+  case "$conflict_rc" in
+    0) [ "$conflict_out" = ok ] || return 4 ;;
+    8) printf '%s\n' "$conflict_out"; return 8 ;;
+    *) printf '%s\n' "$conflict_out"; return 4 ;;
+  esac
   DAY_RESERVATION=$(jq -cn --argjson prior "$prior" --arg gen "$DAY_ARM_GENERATION" \
-    --arg now "$now" --argjson cadence "$DAY_CADENCE_MIN" '
+    --arg now "$now" --argjson cadence "$DAY_CADENCE_MIN" \
+    --arg lane "$self_lane" --argjson paths "$paths_json" --argjson labels "$labels_json" '
       ($prior // {}) | .active=true | .monitor_generation=$gen |
       .monitor_task_id=null | .last_tick_at=$now | .cadence_effective_minutes=$cadence |
-      .stop_requested=false') || return 4
-  "$SESSION_STATE_SH" --cas "$DAY_STATE_PATH=$DAY_RESERVATION" --expect "$prior" \
-    --expect-at '.pmm_active' "$PMM_EXPECTED"
+      .stop_requested=false |
+      if $lane == "" then .
+      else .lane=$lane | .scope_paths=$paths | .scope_labels=$labels end') || return 4
+  if [ -n "$self_lane" ]; then
+    "$SESSION_STATE_SH" --cas "$DAY_STATE_PATH=$DAY_RESERVATION" --expect "$prior" \
+      --expect-at '.pmm_active' "$PMM_EXPECTED" \
+      --expect-at "$lanes_path" "$lanes_json" \
+      --expect-at ".repos[\"$REPO_KEY\"].day" "$repo_day_json"
+  else
+    "$SESSION_STATE_SH" --cas "$DAY_STATE_PATH=$DAY_RESERVATION" --expect "$prior" \
+      --expect-at '.pmm_active' "$PMM_EXPECTED" \
+      --expect-at "$lanes_path" "$lanes_json"
+  fi
 }
 
 pm_day_renew_start() {
@@ -273,10 +373,37 @@ pm_day_release_start() {
 }
 ```
 
-Run `pm_day_claim_start` once. A comparison loss means the state changed.
+Run `pm_day_claim_start` once. A comparison loss (exit 7) means the state changed.
 Report that the start was skipped, and run no work or cleanup for that
-attempt. On any other failure, report the failed claim and stop.
-Do not rerun the claim against state you have not re-evaluated.
+attempt. Exit 8 is an ownership conflict: the function prints
+`conflict overlap <name>`, `conflict unprovable <name>`, or
+`conflict parked repo`. Say that line and start nothing. Nothing was
+claimed, so do not release. Exit 4 is an unreadable scope, record, or
+missing `pm-day-lane.sh`. On any other failure, report the failed claim
+and stop. Do not rerun the claim against state you have not re-evaluated.
+
+**Lane scope (issue #2588).** `--lane NAME` reserves
+`.repos[<key>].day_lanes[NAME]` and leaves `.day` for the unscoped loop.
+`--lane-paths` and `--lane-labels` are comma-separated. An empty scope owns
+every PR. Path prefixes overlap only at a directory boundary. Two lanes may
+both arm only when `pm-day-lane.sh conflict` prints `ok`: both path-only and
+disjoint, or both label-only and disjoint. A path-only lane and a label-only
+lane are not provably disjoint, so the second start is exit 8. A live or
+unpublished unscoped day owns every PR, and a lane refuses while the shared
+`.day` park still stands (`conflict parked repo`). The usage-limit park stays
+on that shared object; lane records do not grow a second park.
+
+**One owner per PR.** Before a launch or a `/fixpr` / `/wrap` dispatch, run
+`pm-day-lane.sh owners` on the current day and lanes, then
+`pm-day-lane.sh assign` with that PR's files and labels. Dispatch only when
+the answer is this lane, or `repo` for an unscoped day. `none` is outside
+this loop. `conflict` means two holders match: do not touch that PR, and say
+so in one line. A path-only lane launches an issue with no PR only when the
+issue is already inside an epic or label set the operator named for that
+lane; the next tick assigns the PR and drops it when the files belong to
+someone else. A label-scoped lane launches only issues that carry one of its
+labels. The Monitor line repeats `--lane`, `--lane-paths`, and `--lane-labels`
+so the tick keeps the same scope.
 
 After a successful claim, run `pm_day_renew_start` to recheck the fleet
 and your reservation. Run it again immediately before the arming turn
