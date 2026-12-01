@@ -153,14 +153,6 @@ lock_pid() {
   printf '%s\n' "$pid"
 }
 
-# 0 when a live process owns the lock. A missing or dead pid is not an owner.
-lock_has_live_owner() {
-  local lock="$1" pid
-  pid=$(lock_pid "$lock")
-  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
-  kill -0 "$pid" 2>/dev/null
-}
-
 # 0 when the directory should be removed. A dead PID is removed immediately.
 # No readable PID is stale once the directory is five seconds old, so a crash
 # between mkdir and the pid write cannot wedge the session. One second is not
@@ -202,8 +194,30 @@ lock_is_stale() {
 
 # Read-modify-write under a mkdir lock. Prints the file path on stdout.
 # Returns 1 when the directory or the lock cannot be taken.
+# Remove a lock only if it is still stale while this process holds the
+# reclaim directory. Two waiters used to both pass lock_is_stale and then
+# rm -rf, so the later rm deleted the lock the earlier waiter had just taken.
+reclaim_stale() {
+  local lock="$1" gate="${1}.reclaim" aside mtime now
+  if ! mkdir "$gate" 2>/dev/null; then
+    mtime=$(lock_mtime "$gate" || true)
+    now=$(date +%s 2>/dev/null || true)
+    if [[ "$mtime" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]] && (( now - mtime >= 5 )); then
+      rm -rf "$gate" 2>/dev/null || true
+    fi
+    return 1
+  fi
+  if lock_is_stale "$lock"; then
+    aside="${lock}.stale.$$-$RANDOM"
+    if mv "$lock" "$aside" 2>/dev/null; then
+      rm -rf "$aside" 2>/dev/null || true
+    fi
+  fi
+  rmdir "$gate" 2>/dev/null || true
+}
+
 acquire() {
-  local root="$1" sid="$2" lock i start forced
+  local root="$1" sid="$2" lock i start
   mkdir -p "$root" 2>/dev/null || return 1
   chmod 700 "$root" 2>/dev/null || true
   lock="$root/.lock-$sid"
@@ -213,27 +227,18 @@ acquire() {
   # to steal the lock if it happens while the lock is already held.
   start=$(proc_start_epoch "$$" || true)
   i=0
-  forced=0
   while ! mkdir "$lock" 2>/dev/null; do
     if lock_is_stale "$lock"; then
-      rm -rf "$lock" 2>/dev/null || true
+      reclaim_stale "$lock" || true
       if [[ ! -d "$lock" ]]; then
         continue
       fi
     fi
     i=$((i + 1))
     # 0.05s * 120 is past the five-second pidless threshold, so one call
-    # still recovers a lock whose owner died before writing a pid.
+    # still recovers a lock whose owner died before writing a pid. A fresh
+    # pidless lock is not removed here: the age check above is the only reclaim.
     if [[ "$i" -gt 120 ]]; then
-      # Last chance for a lock that still has no live owner, so a missing
-      # pid cannot block this session after the wait budget.
-      if [[ "$forced" -eq 0 ]] && ! lock_has_live_owner "$lock"; then
-        forced=1
-        rm -rf "$lock" 2>/dev/null || true
-        if [[ ! -d "$lock" ]]; then
-          continue
-        fi
-      fi
       return 1
     fi
     sleep 0.05

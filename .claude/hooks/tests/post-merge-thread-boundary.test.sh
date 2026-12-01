@@ -248,6 +248,18 @@ merge_case path-gh "/opt/homebrew/bin/gh pr merge 77" 2700 77
 merge_case if-gh "if gh pr merge 77; then true; fi" 2700 77
 merge_case timeout-gh "timeout 60 gh pr merge 77" 2700 77
 merge_case echo-gh "echo gh pr merge 77" "" ""
+merge_case quoted-semi "printf '%s\n' ';' gh pr merge 77" "" ""
+merge_case body-pipe "gh pr merge --body '|' 77" 2700 77
+merge_case help-skips "gh pr merge 77 --help" "" ""
+: >"$GH_CALLS"
+merge_case gh-repo "GH_REPO=other/repo gh pr merge 77" 2700 77
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "GH_REPO was not forwarded: $(cat "$GH_CALLS")"
+: >"$GH_CALLS"
+merge_case grouped-repo "gh pr merge -sRother/repo 77" 2700 77
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "grouped -R was not forwarded: $(cat "$GH_CALLS")"
+: >"$GH_CALLS"
+merge_case trailing-repo "gh pr merge 77 --repo other/repo" 2700 77
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "trailing --repo was not forwarded: $(cat "$GH_CALLS")"
 merge_case quoted-or 'gh pr merge -b "done||skip" 61' 6100 61
 merge_case branch-plus "gh pr merge _plus+lane" 6300 63
 grep -F "selector=_plus+lane" "$GH_CALLS" >/dev/null \
@@ -262,6 +274,7 @@ export GH_IMPLICIT_JSON='{"state":"MERGED","number":55,"headRefName":"issue-5555
 merge_case implicit-merged "gh pr merge --squash" 5555 55
 grep -F "selector= repo=" "$GH_CALLS" >/dev/null || fail "implicit lookup invented a selector: $(cat "$GH_CALLS")"
 merge_case implicit-delete "gh pr merge --squash --delete-branch" "" ""
+merge_case implicit-delete-false "gh pr merge --squash --delete-branch=false" 5555 55
 unset GH_IMPLICIT_JSON
 
 # No Python: a URL that is only a flag operand must not be recorded as the PR.
@@ -275,9 +288,16 @@ while IFS= read -r bin; do
   ln -s "$bin" "$nopy/$base" 2>/dev/null || true
 done < <(find /usr/bin /bin -maxdepth 1 \( -type f -o -type l \) 2>/dev/null)
 saved_path="$PATH"
+jq_bin=$(command -v jq || true)
+if [[ -n "$jq_bin" ]]; then
+  ln -sfn "$jq_bin" "$nopy/jq"
+fi
 PATH="$BIN:$nopy"
 merge_case nopy-body-url 'gh pr merge --body https://github.com/other/repo/pull/61 77' "" ""
 merge_case nopy-url "gh pr merge https://github.com/other/repo/pull/61" 6100 61
+merge_case nopy-or "gh pr merge 77||true" 2700 77
+merge_case nopy-branch-suffix "gh pr merge 77-fix" "" ""
+merge_case nopy-trailing-repo "gh pr merge 77 --repo other/repo" "" ""
 PATH="$saved_path"
 
 printf '%s\n' "ok   — post-merge thread boundary"

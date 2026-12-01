@@ -73,50 +73,76 @@ record_merged_issue() {
   # this hook runs, so that implicit path records nothing.
   if command -v python3 >/dev/null 2>&1; then
     parsed=$(python3 - "$command" 2>/dev/null <<'PY'
-import re, shlex, sys
+import re, sys
 
 command = sys.argv[1] if len(sys.argv) > 1 else ""
 
-def separate_operators(text):
-    """Space-separate unquoted shell operators so `77||true` is two words."""
+def tokenize(text):
+    """Words plus whether each word was quoted.
+
+    A quoted ';' is an argument. An unquoted ';' is a command boundary.
+    shlex.split drops that distinction, so this does not use it.
+    """
     out = []
     i = 0
     n = len(text)
-    quote = ""
+    buf = []
+
+    def flush():
+        if buf:
+            out.append(("".join(buf), False))
+            del buf[:]
+
     while i < n:
         ch = text[i]
-        if quote:
-            out.append(ch)
-            if ch == "\\" and quote != "'" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = ""
-            i += 1
-            continue
         if ch in ("'", '"'):
+            flush()
             quote = ch
-            out.append(ch)
+            i += 1
+            quoted = []
+            while i < n:
+                c = text[i]
+                if c == quote:
+                    i += 1
+                    break
+                if c == "\\" and quote != "'" and i + 1 < n:
+                    quoted.append(text[i + 1])
+                    i += 2
+                    continue
+                quoted.append(c)
+                i += 1
+            out.append(("".join(quoted), True))
+            continue
+        if ch.isspace():
+            flush()
             i += 1
             continue
         if text.startswith("||", i) or text.startswith("&&", i):
-            out.append(" " + text[i:i + 2] + " ")
+            flush()
+            out.append((text[i:i + 2], False))
             i += 2
             continue
         if ch in ";&|<>":
-            out.append(" " + ch + " ")
+            flush()
+            out.append((ch, False))
             i += 1
             continue
-        out.append(ch)
+        if ch == "\\" and i + 1 < n:
+            buf.append(text[i + 1])
+            i += 2
+            continue
+        buf.append(ch)
         i += 1
-    return "".join(out)
+    flush()
+    return out
 
 try:
-    tokens = shlex.split(separate_operators(command), posix=True)
-except ValueError:
+    lexed = tokenize(command)
+except Exception:
     sys.stdout.write("status=skip\n")
     raise SystemExit(0)
+tokens = [item[0] for item in lexed]
+quoted = [item[1] for item in lexed]
 
 separators = {"&&", "||", ";", "|", "&"}
 # Words that begin a command, so `if gh pr merge` is still a merge.
@@ -127,8 +153,16 @@ introducers = separators | {
 redirect_re = re.compile(r"^[0-9]*[<>]")
 duration_re = re.compile(r"^[0-9]+(?:\.[0-9]+)?[smhd]?$")
 
-def is_stop(tok):
+def is_stop(i):
+    if quoted[i]:
+        return False
+    tok = tokens[i]
     return tok in separators or redirect_re.match(tok) is not None
+
+def unsafe_at(i):
+    if quoted[i]:
+        return False
+    return unsafe(tokens[i])
 
 def is_assignment(tok):
     return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) is not None
@@ -137,7 +171,11 @@ def is_gh(tok):
     return tok == "gh" or tok.endswith("/gh")
 
 def command_boundary(i):
-    return i == 0 or tokens[i - 1] in introducers or is_assignment(tokens[i - 1])
+    if i == 0:
+        return True
+    if quoted[i - 1]:
+        return False
+    return tokens[i - 1] in introducers or is_assignment(tokens[i - 1])
 
 def wrapper_command(i):
     """True for `timeout 60 gh` and `timeout --foreground 60 gh`."""
@@ -149,14 +187,17 @@ def wrapper_command(i):
     return j >= 0 and tokens[j] == "timeout" and command_boundary(j)
 
 start = None
+gh_at = None
 for i, tok in enumerate(tokens):
     if (
         is_gh(tok)
+        and not quoted[i]
         and i + 2 < len(tokens)
         and tokens[i + 1] == "pr"
         and tokens[i + 2] == "merge"
         and (command_boundary(i) or wrapper_command(i))
     ):
+        gh_at = i
         start = i + 3
         break
 if start is None:
@@ -188,8 +229,31 @@ REPO_RE = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 def unsafe(tok):
     return ("$" in tok) or ("`" in tok) or ("\n" in tok)
 
+# GH_REPO=other/repo gh pr merge 77 selects that repository. A value this
+# parser cannot trust (empty, expanded, or not a repo) skips the record.
+# Other assignments, such as GH_PROMPT_DISABLED=1, stay prefixes only.
+repo_from_env = ""
+k = gh_at - 1
+while k >= 0:
+    prev = tokens[k]
+    if is_assignment(prev) and not quoted[k]:
+        name, _, val = prev.partition("=")
+        if name == "GH_REPO":
+            if unsafe(val) or not REPO_RE.match(val or ""):
+                sys.stdout.write("status=skip\n")
+                raise SystemExit(0)
+            repo_from_env = val
+            break
+        k -= 1
+        continue
+    if prev == "timeout" or duration_re.match(prev) or (prev.startswith("-") and prev != "-"):
+        k -= 1
+        continue
+    break
+
 repo = ""
 delete_branch = False
+help_flag = False
 selector = ""
 kind = ""
 seen = False
@@ -213,59 +277,95 @@ def take_selector(tok):
         else:
             ambiguous = True
 
+def bool_value(attached):
+    if attached is None or attached == "" or attached.lower() in ("true", "1"):
+        return True
+    if attached.lower() in ("false", "0"):
+        return False
+    return None
+
+def apply_flag(name, attached, consume_next):
+    """Record one flag. consume_next is true when the value is the next word."""
+    global delete_branch, help_flag, repo, ambiguous, j
+    if name in ("--delete-branch", "-d"):
+        val = bool_value(attached)
+        if val is None:
+            ambiguous = True
+            return
+        delete_branch = val
+    if name in ("--help", "-h"):
+        val = True if attached is None else bool_value(attached)
+        if val is None:
+            ambiguous = True
+            return
+        help_flag = val
+    if name in TAKES:
+        if attached is None:
+            j += 1
+            if j >= len(tokens) or is_stop(j) or (tokens[j].startswith("-") and not quoted[j]):
+                ambiguous = True
+                return
+            attached = tokens[j]
+            if unsafe_at(j):
+                ambiguous = True
+                return
+            consume_next = True
+        if TAKES[name] == "repo":
+            if not REPO_RE.match(attached or ""):
+                ambiguous = True
+                return
+            repo = attached
+    elif name not in BOOLS and name not in ("--help", "-h", "--delete-branch", "-d"):
+        ambiguous = True
+    if consume_next:
+        return
+    return
+
 while j < len(tokens):
     tok = tokens[j]
-    if is_stop(tok) or unsafe(tok):
-        if unsafe(tok):
+    if is_stop(j) or unsafe_at(j):
+        if unsafe_at(j):
             ambiguous = True
         break
-    if tok == "--":
+    if tok == "--" and not quoted[j]:
         j += 1
-        while j < len(tokens) and not is_stop(tokens[j]):
-            if unsafe(tokens[j]):
+        while j < len(tokens) and not is_stop(j):
+            if unsafe_at(j):
                 ambiguous = True
                 break
             take_selector(tokens[j])
             j += 1
         break
-    if tok.startswith("-") and tok != "-":
+    if tok.startswith("-") and tok != "-" and not quoted[j]:
         if tok.startswith("--"):
             name, eq, val = tok.partition("=")
             attached = val if eq else None
+            apply_flag(name, attached, False)
+            if ambiguous:
+                break
         else:
-            name = tok[:2]
-            rest = tok[2:]
-            if rest.startswith("="):
-                rest = rest[1:]
-            attached = rest if rest else None
-        if name in ("--delete-branch", "-d"):
-            delete_branch = True
-        if name in TAKES:
-            if attached is None:
-                j += 1
-                if j >= len(tokens) or is_stop(tokens[j]) or tokens[j].startswith("-"):
-                    ambiguous = True
-                    break
-                attached = tokens[j]
-                if unsafe(attached):
-                    ambiguous = True
-                    break
-            if TAKES[name] == "repo":
-                if not REPO_RE.match(attached or ""):
-                    ambiguous = True
-                    break
-                repo = attached
-        elif name not in BOOLS:
-            ambiguous = True
-            break
+            cluster = tok[1:]
+            while cluster and not ambiguous:
+                name = "-" + cluster[0]
+                cluster = cluster[1:]
+                attached = None
+                if cluster.startswith("="):
+                    attached = cluster[1:]
+                    cluster = ""
+                elif name in TAKES and cluster:
+                    attached = cluster
+                    cluster = ""
+                apply_flag(name, attached, False)
         j += 1
         continue
     take_selector(tok)
     j += 1
 
-if ambiguous or (seen and not kind):
+if ambiguous or (seen and not kind) or help_flag:
     sys.stdout.write("status=skip\n")
     raise SystemExit(0)
+if not repo and repo_from_env:
+    repo = repo_from_env
 
 if not seen:
     kind = "implicit"
@@ -294,13 +394,20 @@ PY
         delete_branch=*) delete_branch="${line#delete_branch=}" ;;
       esac
     done <<<"$parsed"
-  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)([^0-9]|$) ]]; then
-    # No Python: only a selector sitting immediately after `merge`. A URL or
-    # number later in the command, including a flag operand, is not a guess.
-    parse_status="ok"
-    kind="number"
-    selector="${BASH_REMATCH[1]}"
-    expect="$selector"
+  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
+    # No Python: only a bare number, or one that ends the command (`77||true`).
+    # `77-fix` is a branch. `77 --repo other/repo` belongs to that repository,
+    # which this fallback cannot name, so it records nothing.
+    suffix="${BASH_REMATCH[2]}"
+    trimmed="${suffix#"${suffix%%[![:space:]]*}"}"
+    case "$trimmed" in
+      ""|"||"*|"&&"*|";"*|"|"*|"&"*)
+        parse_status="ok"
+        kind="number"
+        selector="${BASH_REMATCH[1]}"
+        expect="$selector"
+        ;;
+    esac
   elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+(https://[^[:space:]]+/pull/([1-9][0-9]*))($|[[:space:]]) ]]; then
     parse_status="ok"
     kind="url"
