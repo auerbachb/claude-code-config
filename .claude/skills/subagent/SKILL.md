@@ -368,7 +368,7 @@ esac
 
 4. **File the children in order, head first**, so each can reference the number of the one before it. Every child after the head carries `- Depends on #<previous increment>` in `## Related Issues` — the existing marker, reused deliberately: `/pm` Step 1B.3 collects it and `/wave` Step 5.1 excludes any candidate blocked by an open, unmerged issue, so the chain already reads as serialized everywhere. **Inventing a new marker would leave the chain looking parallelizable.** Add one pick-time line the capture-time shape has no use for — `- Parent: #{PARENT}` — and record each confirmed child on `.repos[<repo>].splits[<parent>]` with `{number, position}` plus the `chain_id` / `position` / `total` coordinates.
 
-   Before the first child create, open that record with `session-state.sh --cas` against an absent slot. The owner is the parent claim holder. A record already at the slot is this split — leave it and do not file a child whose number is already listed. A lost compare, a lock timeout or a type error stops the filing. Do not retry the remote creates.
+   Before the first child create, open that record with `session-state.sh --cas` against an absent slot. The owner is the parent claim holder: `INHERITED_PARENT_HOLDER` when a caller handed the claim over, otherwise the literal `unclaimed` (plain `/subagent #N`, `/pm` launch and refill, and the deadline split never claim the parent). A record already at the slot is this split — leave it and do not file a child whose number is already listed. A lost compare, a lock timeout or a type error stops the filing. Do not retry the remote creates.
 
    <!-- test-anchor: subagent-split-record-create -->
 
@@ -377,7 +377,7 @@ esac
    : "${SESSION_STATE_SH:?}"
    : "${SPLIT_ID:?}"
    : "${SPLIT_EXPECTED:?}"
-   : "${SPLIT_OWNER:?}"
+   SPLIT_OWNER=${SPLIT_OWNER:-${INHERITED_PARENT_HOLDER:-unclaimed}}
    : "${CHAIN_ID:?}"
    REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
    if [[ -z "$REPO_KEY" || "$REPO_KEY" == "_unknown" ]]; then
@@ -549,15 +549,19 @@ esac
    Recovery, from the record, before any new begin:
 
    - `done` — do not rerun the pass and do not reprint the report. Continue a head launch that is still pending.
-   - `reviewing`, and the parent claim is `mine` — rerun the reads, skip fixes already in `applied_fixes`, and before an unrecorded fix compare it with the fresh body. If that body is already the proposed title and body, record the receipt and do not write.
-   - `filed` — run the pass. The begin compare moves the record to `reviewing` only while the parent claim check returns `mine`. A lost begin compare means another runner owns the pass: stop silently, with no report.
-   - `filing` — the chain is incomplete. Do not run the pass and do not launch the head.
+   - `reviewing`, and the parent passes sub-step 2's ownership check — rerun the reads, skip fixes already in `applied_fixes`, and before an unrecorded fix compare it with the fresh body. If that body is already the proposed title and body, record the receipt and do not write.
+   - `filed` — run the pass. The begin compare moves the record to `reviewing` only while the parent passes sub-step 2's ownership check: `mine` when a caller handed over `INHERITED_PARENT_HOLDER`, otherwise `unclaimed`, `mine` or `stale`. The same check runs again before every fix write. A lost begin compare means another runner owns the pass: exit 6 with no report, and do not launch the head from this run.
+   - `filing` — the chain is incomplete. Exit 3; do not run the pass and do not launch the head.
+
+   The block prints `SPLIT_STATE=done` for a recorded `done` pass (continue a pending head launch), and exits 0 only when the head may launch. Exit 3 (`filing`), 4 (claim unverifiable), 5 (refused or unrecorded) and 6 (lost begin compare) all mean the head does not launch from this run.
+
+   Each fix must target a child listed on this split record whose fresh read is OPEN and whose body carries the line `- Parent: #<parent>` (`update:edit`'s split-child rule). Any other target — the parent, a closed child, an issue outside the record — is reported as `Rejected fix on #N — reported, not applied` and never written.
 
    The report is one clean line, or at most five lines naming applied fixes, decision items and affected issues. Print it directly after the split report above. The clean line is the requested report, so decision-only output does not suppress it. A closed child is left out of the checks and named in the report. A parent or child read that fails stops the checks and prints `Coherence pass could not read #<n> (<reason>) — set not checked`.
 
    The report is printed before `phase:"done"` is recorded, so an interruption in that window can print the report once more on the next run. A remote fix is written before its receipt, so recovery checks the remote body. This is not exactly-once output.
 
-   Then continue the existing launch, including the deadline-path `split` decision and the head's own deadline recheck. When a fix touched the head child, the block fetches that body again so the Phase A prompt uses the verified body.
+   Then continue the existing launch, including the deadline-path `split` decision and the head's own deadline recheck. When a fix touched the head child, the block fetches that body again and prints it as `SPLIT_HEAD=<{number,title,body} JSON>`; the Phase A prompt uses that verified body. A failed re-read exits 5 and the head does not launch.
 
    <!-- test-anchor: subagent-split-coherence-pass -->
 
@@ -589,28 +593,61 @@ esac
    fi
    PHASE=$(printf '%s' "$SPLIT_JSON" | jq -r '.phase')
    case "$PHASE" in
-     filing) exit 0 ;;
-     done) exit 0 ;;
+     filing)
+       printf 'ERROR: chain incomplete for #%s — coherence pass not run; head not launched\n' "$PARENT" >&2
+       exit 3
+       ;;
+     done)
+       printf 'SPLIT_STATE=done\n'
+       exit 0
+       ;;
      filed|reviewing) ;;
      *)
        printf 'ERROR: split record for #%s has unknown phase — head not launched\n' "$PARENT" >&2
        exit 5
        ;;
    esac
+   # Same ownership rule as sub-step 2: a handed-over claim must still be `mine`;
+   # without one, the parent is never claimed, so unclaimed|mine|stale pass.
    PARENT_CLAIM_ARGS=("$PARENT" --check)
-   if [[ -n "${INHERITED_PARENT_HOLDER:-}" ]]; then
-     if [[ "${INHERITED_PARENT_NUMBER:-}" != "$PARENT" ]]; then
+   PARENT_INHERITED=0
+   if [[ "${INHERITED_PARENT_NUMBER+x}" == x || "${INHERITED_PARENT_HOLDER+x}" == x ]]; then
+     if [[ "${INHERITED_PARENT_NUMBER:-}" != "$PARENT" || -z "${INHERITED_PARENT_HOLDER:-}" ]]; then
        printf 'ERROR: inherited claim does not identify tracking parent #%s; coherence pass stopped\n' "$PARENT" >&2
        exit 5
      fi
+     PARENT_INHERITED=1
      PARENT_CLAIM_ARGS+=(--holder "$INHERITED_PARENT_HOLDER")
    fi
-   if ! PARENT_CLAIM=$("$ISSUE_CLAIM" "${PARENT_CLAIM_ARGS[@]}"); then
+   # Returns 0 when the parent passes, 1 when it is refused, 2 when unverifiable.
+   split_parent_claim_ok() {
+     local claim_rc=0
+     PARENT_CLAIM=$("$ISSUE_CLAIM" "${PARENT_CLAIM_ARGS[@]}") || claim_rc=$?
+     if [[ "$claim_rc" -ne 0 ]]; then
+       [[ "$PARENT_CLAIM" == claimed ]] && return 1
+       return 2
+     fi
+     if (( PARENT_INHERITED )); then
+       [[ "$PARENT_CLAIM" == mine ]] || return 1
+       return 0
+     fi
+     case "$PARENT_CLAIM" in
+       unclaimed|mine) return 0 ;;
+       stale)
+         printf 'WARNING: claim on tracking parent #%s is stale\n' "$PARENT" >&2
+         return 0
+         ;;
+       *) return 1 ;;
+     esac
+   }
+   CLAIM_OK=0
+   split_parent_claim_ok || CLAIM_OK=$?
+   if [[ "$CLAIM_OK" -eq 2 ]]; then
      printf 'ERROR: cannot verify the claim on tracking parent #%s; coherence pass stopped\n' "$PARENT" >&2
      exit 4
    fi
-   if [[ "$PARENT_CLAIM" != mine ]]; then
-     printf 'ERROR: coherence pass requires the claim on tracking parent #%s; stopped\n' "$PARENT" >&2
+   if [[ "$CLAIM_OK" -ne 0 ]]; then
+     printf 'ERROR: tracking parent #%s is not owned by this run (%s); coherence pass stopped\n' "$PARENT" "${PARENT_CLAIM:-no verdict}" >&2
      exit 5
    fi
    if [[ "$PHASE" == filed ]]; then
@@ -618,7 +655,8 @@ esac
      CAS_RC=0
      "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$NEXT" --expect "$SPLIT_JSON" >/dev/null || CAS_RC=$?
      if [[ "$CAS_RC" -eq 7 ]]; then
-       exit 0
+       printf 'NOTE: another runner owns the coherence pass for #%s; head not launched from this run\n' "$PARENT" >&2
+       exit 6
      fi
      if [[ "$CAS_RC" -ne 0 ]]; then
        printf 'ERROR: coherence pass for #%s could not start (rc=%s) — head not launched\n' "$PARENT" "$CAS_RC" >&2
@@ -633,6 +671,7 @@ esac
      printf '%s' "${reason:0:160}"
    }
    ERR=$(mktemp) || exit 5
+   trap 'rm -f "$ERR"' EXIT
    UNCHECKED=""
    PARENT_RC=0
    PARENT_VIEW=$(gh issue view "$PARENT" --json body,state 2>"$ERR") || PARENT_RC=$?
@@ -693,24 +732,37 @@ esac
            continue
            ;;
        esac
+       # Only an open child of this split record carrying `- Parent: #<parent>` may be edited.
+       if ! [[ "$N" =~ ^[1-9][0-9]*$ ]] || [[ "$N" == "$PARENT" ]] \
+         || ! printf '%s' "$SPLIT_JSON" | jq -e --argjson n "$N" 'any(.children[]?; .number == $n)' >/dev/null; then
+         NOTE_LINES+=$'Rejected fix on #'"$N"$' — reported, not applied\n'
+         continue
+       fi
        if printf '%s' "$SPLIT_JSON" | jq -e --argjson n "$N" --arg fix "$FIX" 'any(.applied_fixes[]?; .number == $n and .fix == $fix)' >/dev/null; then
          continue
        fi
        FRESH_RC=0
-       FRESH=$(gh issue view "$N" --json title,body 2>"$ERR") || FRESH_RC=$?
+       FRESH=$(gh issue view "$N" --json title,body,state 2>"$ERR") || FRESH_RC=$?
        if [[ "$FRESH_RC" -ne 0 || -z "$FRESH" ]]; then
          UNCHECKED="Coherence pass could not read #${N} ($(split_read_reason "$ERR")) — set not checked"
          break
        fi
+       if ! printf '%s' "$FRESH" | jq -e --arg p "$PARENT" '(.state | ascii_upcase) == "OPEN"
+         and any((.body // "") | split("\n")[]; rtrimstr("\r") | test("^- Parent: #" + $p + "[[:space:]]*$"))' >/dev/null; then
+         NOTE_LINES+=$'Rejected fix on #'"$N"$' — reported, not applied\n'
+         continue
+       fi
        if printf '%s' "$FRESH" | jq -e --arg t "$NEW_TITLE" --arg b "$NEW_BODY" '.title == $t and .body == $b' >/dev/null; then
          :
        elif printf '%s' "$FRESH" | jq -e --argjson before "$SNAPSHOT" '.title == $before.title and .body == $before.body' >/dev/null; then
-         if ! PARENT_CLAIM=$("$ISSUE_CLAIM" "${PARENT_CLAIM_ARGS[@]}"); then
+         CLAIM_OK=0
+         split_parent_claim_ok || CLAIM_OK=$?
+         if [[ "$CLAIM_OK" -eq 2 ]]; then
            NOTE_LINES+=$'Claim check failed before fixing #'"$N"$' — reported, not applied\n'
            continue
          fi
-         if [[ "$PARENT_CLAIM" != mine ]]; then
-           NOTE_LINES+=$'Claim on #'"$PARENT"$' was not mine before fixing #'"$N"$' — reported, not applied\n'
+         if [[ "$CLAIM_OK" -ne 0 ]]; then
+           NOTE_LINES+=$'Claim on #'"$PARENT"$' was not ours before fixing #'"$N"$' — reported, not applied\n'
            continue
          fi
          BODY_FILE=$(mktemp) || exit 5
@@ -775,7 +827,12 @@ esac
    fi
    HEAD_N=$(printf '%s' "$DONE_NEXT" | jq -r '.children | sort_by(.position) | .[0].number // empty')
    if [[ -n "$HEAD_N" ]] && printf '%s' "$DONE_NEXT" | jq -e --argjson n "$HEAD_N" 'any(.applied_fixes[]?; .number == $n)' >/dev/null; then
-     gh issue view "$HEAD_N" --json title,body >/dev/null || printf 'ERROR: head #%s body was not re-read after a fix\n' "$HEAD_N" >&2
+     HEAD_VIEW=$(gh issue view "$HEAD_N" --json number,title,body 2>"$ERR") || HEAD_VIEW=""
+     if [[ -z "$HEAD_VIEW" ]] || ! HEAD_VIEW=$(printf '%s' "$HEAD_VIEW" | jq -c '{number, title, body}'); then
+       printf 'ERROR: head #%s body was not re-read after a fix — head not launched\n' "$HEAD_N" >&2
+       exit 5
+     fi
+     printf 'SPLIT_HEAD=%s\n' "$HEAD_VIEW"
    fi
    ```
 

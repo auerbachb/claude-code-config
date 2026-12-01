@@ -27,7 +27,14 @@ git -C "$TEST_DIR/repo" remote add origin https://github.com/fixture/split-coher
 
 cat >"$TEST_DIR/bin/issue-claim" <<'STUB'
 #!/usr/bin/env bash
-printf 'mine\n'
+# CLAIM_VERDICT drives the verdict; issue-claim.sh exits 1 for claimed and 4 for unknown.
+verdict=${CLAIM_VERDICT:-mine}
+printf '%s\n' "$verdict"
+case "$verdict" in
+  claimed) exit 1 ;;
+  unknown) exit 4 ;;
+esac
+exit 0
 STUB
 chmod +x "$TEST_DIR/bin/issue-claim"
 
@@ -239,7 +246,7 @@ assert_eq "clean split is done" "done" "$(split_get 412 | jq -r '.phase')"
 reset_logs
 run_script "$PASS"
 assert_rc "done recovery exits 0" 0
-assert_eq "done recovery prints nothing" "" "$RUN_OUT"
+assert_eq "done recovery prints only the state line" "SPLIT_STATE=done" "$RUN_OUT"
 assert_eq "done recovery calls no GitHub command" "0" "$(wc -l <"$TEST_DIR/gh.log" | tr -d '[:space:]')"
 assert_eq "done recovery leaves the stored line" "$CLEAN_LINE" "$(split_get 412 | jq -r '.report[0]')"
 run_script "$DELETE"
@@ -279,11 +286,11 @@ assert_eq "gap split edits nothing" "0" "$(edit_count)"
 
 # --- mechanical fix and stale snapshot ---------------------------------------
 put_issue 612 "Parent" "Parent body"
-put_issue 613 "Head" "Head body"
-MECH_BODY='Child body'
+put_issue 613 "Head" $'Head body\n- Parent: #612'
+MECH_BODY=$'Child body\n- Parent: #612'
 put_issue 614 "Child" "$MECH_BODY"
 file_chain 612 2 613 614
-MECH_NEXT=$'Child body\n- Depends on #613'
+MECH_NEXT=$'Child body\n- Parent: #612\n- Depends on #613'
 export PARENT=612 SPLIT_JUDGED=true SPLIT_FINDINGS=""
 SPLIT_FIXES=$(jq -nc --arg body "$MECH_BODY" --arg next "$MECH_NEXT" \
   '[{number:614, fix:"depends", title:"Child", body:$next, snapshot:{title:"Child", body:$body}}]')
@@ -299,23 +306,23 @@ assert_eq "mechanical fix body landed" "$MECH_NEXT" "$(jq -r '.body' "$TEST_DIR/
 
 put_issue 712 "Parent" "Parent body"
 put_issue 713 "Head" "Head body"
-put_issue 714 "Child" "Current body"
+put_issue 714 "Child" $'Current body\n- Parent: #712'
 file_chain 712 2 713 714
 export PARENT=712 SPLIT_FINDINGS=""
-SPLIT_FIXES=$(jq -nc '[{number:714, fix:"parent", title:"Child", body:"Proposed body", snapshot:{title:"Stale title", body:"Stale body"}}]')
+SPLIT_FIXES=$(jq -nc '[{number:714, fix:"boundary", title:"Child", body:"Proposed body", snapshot:{title:"Stale title", body:"Stale body"}}]')
 export SPLIT_FIXES
 reset_logs
 run_script "$PASS"
 assert_rc "stale snapshot exits 0" 0
 assert_eq "stale snapshot edits nothing" "0" "$(edit_count)"
-assert_eq "stale snapshot moves the fix into the report" "Freshness refused #714 (parent) — reported, not applied" "$(split_get 712 | jq -r '.report[0]')"
+assert_eq "stale snapshot moves the fix into the report" "Freshness refused #714 (boundary) — reported, not applied" "$(split_get 712 | jq -r '.report[0]')"
 assert_eq "stale snapshot records no receipt" "0" "$(split_get 712 | jq -r '.applied_fixes | length')"
-assert_eq "stale snapshot leaves the body" "Current body" "$(jq -r '.body' "$TEST_DIR/issues/714.json")"
+assert_eq "stale snapshot leaves the body" $'Current body\n- Parent: #712' "$(jq -r '.body' "$TEST_DIR/issues/714.json")"
 
 # --- reviewing recovery skips a recorded fix ---------------------------------
 put_issue 822 "Parent" "Parent body"
 put_issue 823 "Head" "Head body"
-put_issue 824 "Child" "Still old"
+put_issue 824 "Child" $'Still old\n- Parent: #822'
 file_chain 822 2 823 824
 unset SPLIT_JUDGED SPLIT_FIXES
 export PARENT=822
@@ -326,14 +333,14 @@ state_file="$TEST_DIR/home/.claude/session-state.json"
 tmp=$(mktemp)
 jq '.repos["fixture/split-coherence"].splits["822"].applied_fixes = [{number:824, fix:"depends"}]' "$state_file" >"$tmp" && mv "$tmp" "$state_file"
 export SPLIT_JUDGED=true SPLIT_FINDINGS=""
-SPLIT_FIXES=$(jq -nc '[{number:824, fix:"depends", title:"Child", body:"Still old\n- Depends on #823", snapshot:{title:"Child", body:"Still old"}}]')
+SPLIT_FIXES=$(jq -nc '[{number:824, fix:"depends", title:"Child", body:"Still old\n- Parent: #822\n- Depends on #823", snapshot:{title:"Child", body:"Still old\n- Parent: #822"}}]')
 export SPLIT_FIXES
 reset_logs
 run_script "$PASS"
 assert_rc "reviewing recovery exits 0" 0
 assert_eq "reviewing recovery skips the recorded fix" "0" "$(edit_count)"
 assert_eq "reviewing recovery does not duplicate the receipt" "1" "$(split_get 822 | jq -r '.applied_fixes | length')"
-assert_eq "reviewing recovery leaves the body" "Still old" "$(jq -r '.body' "$TEST_DIR/issues/824.json")"
+assert_eq "reviewing recovery leaves the body" $'Still old\n- Parent: #822' "$(jq -r '.body' "$TEST_DIR/issues/824.json")"
 
 # --- read failures, filing, begin CAS loss -----------------------------------
 put_issue 832 "Parent" "Parent body"
@@ -366,7 +373,7 @@ run_script "$APPEND"
 reset_logs
 export PARENT=852
 run_script "$PASS"
-assert_rc "filing record runs no pass" 0
+assert_rc "filing record exits 3 so the head does not launch" 3
 assert_eq "filing record prints nothing" "" "$RUN_OUT"
 assert_eq "filing record calls no GitHub command" "0" "$(wc -l <"$TEST_DIR/gh.log" | tr -d '[:space:]')"
 assert_eq "filing record stays filing" "filing" "$(split_get 852 | jq -r '.phase')"
@@ -379,11 +386,131 @@ export PARENT=862 SESSION_STATE_OVERRIDE="$TEST_DIR/bin/session-state-loss" SPLI
 unset SPLIT_JUDGED SPLIT_FIXES SPLIT_FINDINGS
 reset_logs
 run_script "$PASS"
-assert_rc "begin CAS loss exits 0" 0
+assert_rc "begin CAS loss exits 6 so this run does not launch the head" 6
 assert_eq "begin CAS loss is silent" "" "$RUN_OUT"
 assert_eq "begin CAS loss calls no GitHub command" "0" "$(wc -l <"$TEST_DIR/gh.log" | tr -d '[:space:]')"
 assert_eq "begin CAS loss leaves the record filed" "filed" "$(split_get 862 | jq -r '.phase')"
 unset SESSION_STATE_OVERRIDE SPLIT_FORCE_CAS_LOSS
+
+# --- head fix re-read reaches the caller -------------------------------------
+put_issue 872 "Parent" "Parent body"
+HEAD_OLD=$'Head body\n- Parent: #872'
+HEAD_NEW=$'Head body\n- Parent: #872\n\n## Boundary\nFinal increment.'
+put_issue 873 "Head 1/2" "$HEAD_OLD"
+put_issue 874 "Next" $'Next body\n- Parent: #872'
+file_chain 872 2 873 874
+export PARENT=872 SPLIT_JUDGED=true SPLIT_FINDINGS=""
+SPLIT_FIXES=$(jq -nc --arg old "$HEAD_OLD" --arg new "$HEAD_NEW" \
+  '[{number:873, fix:"boundary", title:"Head 1/2", body:$new, snapshot:{title:"Head 1/2", body:$old}}]')
+export SPLIT_FIXES
+reset_logs
+run_script "$PASS"
+assert_rc "head fix exits 0" 0
+head_line=$(printf '%s\n' "$RUN_OUT" | sed -n 's/^SPLIT_HEAD=//p')
+assert_eq "head fix prints the verified head body" "$HEAD_NEW" "$(printf '%s' "$head_line" | jq -r '.body')"
+assert_eq "head fix names the head" "873" "$(printf '%s' "$head_line" | jq -r '.number')"
+
+# --- unclaimed parent (plain /subagent, /pm launch/refill, deadline split) ---
+put_issue 912 "Parent" "Parent body"
+put_issue 913 "Head" $'Head body\n- Parent: #912'
+UNC_OLD=$'Child body\n- Parent: #912'
+UNC_NEW=$'Child body\n- Parent: #912\n- Depends on #913'
+put_issue 914 "Child" "$UNC_OLD"
+export CLAIM_VERDICT=unclaimed
+unset SPLIT_OWNER INHERITED_PARENT_HOLDER INHERITED_PARENT_NUMBER
+export PARENT=912 SPLIT_ID=split-912 SPLIT_EXPECTED=2 CHAIN_ID=chain-912
+unset CHILD_NUMBER CHILD_POSITION SPLIT_JUDGED SPLIT_FIXES SPLIT_FINDINGS
+run_script "$CREATE"
+assert_rc "unclaimed parent: record create needs no SPLIT_OWNER" 0
+assert_eq "unclaimed parent: owner defaults to unclaimed" "unclaimed" "$(split_get 912 | jq -r '.owner')"
+export CHILD_NUMBER=913 CHILD_POSITION=1; run_script "$APPEND"
+export CHILD_NUMBER=914 CHILD_POSITION=2; run_script "$APPEND"
+run_script "$FILED"
+assert_eq "unclaimed parent: record reaches filed" "filed" "$(split_get 912 | jq -r '.phase')"
+reset_logs
+run_script "$PASS"
+assert_rc "unclaimed parent: fetch begins the pass" 0
+assert_eq "unclaimed parent: begin moves to reviewing" "reviewing" "$(split_get 912 | jq -r '.phase')"
+export SPLIT_JUDGED=true SPLIT_FINDINGS=""
+SPLIT_FIXES=$(jq -nc --arg old "$UNC_OLD" --arg new "$UNC_NEW" \
+  '[{number:914, fix:"depends", title:"Child", body:$new, snapshot:{title:"Child", body:$old}}]')
+export SPLIT_FIXES
+reset_logs
+run_script "$PASS"
+assert_rc "unclaimed parent: judged pass exits 0" 0
+assert_eq "unclaimed parent: fix applied" "1" "$(edit_count)"
+assert_eq "unclaimed parent: record is done" "done" "$(split_get 912 | jq -r '.phase')"
+
+export CLAIM_VERDICT=stale
+put_issue 922 "Parent" "Parent body"
+put_issue 923 "Head" $'Head body\n- Parent: #922'
+put_issue 924 "Child" $'Child body\n- Parent: #922'
+file_chain 922 2 923 924
+unset SPLIT_JUDGED SPLIT_FIXES SPLIT_FINDINGS
+export PARENT=922
+reset_logs
+run_script "$PASS"
+assert_rc "stale parent claim begins the pass" 0
+assert_eq "stale parent claim reaches reviewing" "reviewing" "$(split_get 922 | jq -r '.phase')"
+
+export CLAIM_VERDICT=claimed
+put_issue 932 "Parent" "Parent body"
+put_issue 933 "Head" $'Head body\n- Parent: #932'
+put_issue 934 "Child" $'Child body\n- Parent: #932'
+file_chain 932 2 933 934
+export PARENT=932
+reset_logs
+run_script "$PASS"
+assert_rc "parent claimed by another holder refuses the pass" 5
+assert_eq "claimed parent leaves the record filed" "filed" "$(split_get 932 | jq -r '.phase')"
+assert_eq "claimed parent calls no GitHub command" "0" "$(wc -l <"$TEST_DIR/gh.log" | tr -d '[:space:]')"
+
+export CLAIM_VERDICT=unclaimed INHERITED_PARENT_NUMBER=932 INHERITED_PARENT_HOLDER=holder-x
+reset_logs
+run_script "$PASS"
+assert_rc "inherited holder requires mine, refuses unclaimed" 5
+assert_eq "inherited refusal leaves the record filed" "filed" "$(split_get 932 | jq -r '.phase')"
+unset INHERITED_PARENT_NUMBER INHERITED_PARENT_HOLDER
+
+export CLAIM_VERDICT=unknown
+reset_logs
+run_script "$PASS"
+assert_rc "undetermined claim stops the pass with exit 4" 4
+export CLAIM_VERDICT=mine
+
+# --- fix targets outside an open, marked child are rejected ------------------
+put_issue 942 "Parent" $'Parent body\n\n## Increment chain\n\n- [ ] #943\n- [ ] #944\n- [ ] #945'
+put_issue 943 "Head" $'Head body\n- Parent: #942'
+put_issue 944 "Closed" $'Closed body\n- Parent: #942' CLOSED
+put_issue 945 "Unmarked" 'No parent line here'
+put_issue 946 "Stranger" $'Stranger body\n- Parent: #942'
+file_chain 942 3 943 944 945
+export PARENT=942 SPLIT_JUDGED=true SPLIT_FINDINGS=""
+SPLIT_FIXES=$(jq -nc '[
+  {number:942, fix:"marker", title:"Hijacked", body:"Hijacked body", snapshot:{title:"Parent", body:"Parent body"}},
+  {number:944, fix:"depends", title:"Closed", body:"Closed body\n- Parent: #942\n- Depends on #943", snapshot:{title:"Closed", body:"Closed body\n- Parent: #942"}},
+  {number:945, fix:"depends", title:"Unmarked", body:"No parent line here\n- Depends on #944", snapshot:{title:"Unmarked", body:"No parent line here"}},
+  {number:946, fix:"depends", title:"Stranger", body:"x", snapshot:{title:"Stranger", body:"Stranger body\n- Parent: #942"}}
+]')
+export SPLIT_FIXES
+reset_logs
+run_script "$PASS"
+assert_rc "rejected targets still finish the pass" 0
+assert_eq "rejected targets edit nothing" "0" "$(edit_count)"
+for n in 942 944 945 946; do
+  if printf '%s\n' "$RUN_OUT" | grep -qx "Rejected fix on #$n — reported, not applied"; then
+    ok "fix on #$n is rejected and reported"
+  else
+    bad "fix on #$n is rejected and reported (out=$(printf '%q' "$RUN_OUT"))"
+  fi
+done
+assert_eq "parent title untouched" "Parent" "$(jq -r '.title' "$TEST_DIR/issues/942.json")"
+if jq -r '.body' "$TEST_DIR/issues/942.json" | grep -q '^## Increment chain$'; then
+  ok "parent keeps its increment chain"
+else
+  bad "parent keeps its increment chain"
+fi
+assert_eq "rejected targets record no receipt" "0" "$(split_get 942 | jq -r '.applied_fixes | length')"
 
 if [[ -s "$TEST_DIR/gh.unexpected" ]]; then
   bad "unexpected gh command: $(cat "$TEST_DIR/gh.unexpected")"

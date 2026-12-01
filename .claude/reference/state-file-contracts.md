@@ -292,7 +292,8 @@ Fields: `split_id` (string), `parent` (number), `expected_total` (number),
 `phase` (`filing`, `filed`, `reviewing`, `done`), `children` (ordered array of
 `{number, position, chain_id, total}`), `applied_fixes` (array of
 `{number, fix}` with `fix` one of `depends`, `parent`, `boundary`, `marker`),
-`report` (array of strings), `owner` (the parent claim holder), `chain_id`
+`report` (array of strings), `owner` (the handed-over parent claim holder, or
+`unclaimed` when no claim was handed over), `chain_id`
 (string), `completed_at` (null until `done`, then an ISO-8601 UTC stamp).
 
 Phases: `filing` from the create until the checklist write marks `filed`. A
@@ -308,9 +309,13 @@ type error stops the filing or the pass; remote creates are not retried.
 Phase C deletes the slot with a compare to null after the parent issue is
 closed, and reports a lost compare once.
 
-The owner is the holder of the parent claim. The pass begins only while that
-claim check returns `mine`. Readers that do not validate the fields above
-must not treat the slot as membership.
+The pass begins, and each fix is written, only while the parent passes the
+same ownership check as filing: `mine` when a caller handed over the parent
+claim, otherwise `unclaimed`, `mine` or `stale`. A fix may edit only an open
+child listed on the record whose body carries `- Parent: #<parent>`. Exit
+codes: 0 lets the head launch, 3 is a `filing` record, 6 a lost begin compare;
+4 and 5 stop the pass. None but 0 launches the head. Readers that do not
+validate the fields above must not treat the slot as membership.
 
 
 Membership selection requires an explicit valid session ID. An empty, default,
