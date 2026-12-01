@@ -1,11 +1,37 @@
 # Create: read a finished set back for gaps and overlaps
 
-> Load only for: `create:postfile` Step 9b2 printed `COHERENCE=run` — the last member of a chain, or of a batch of three or more, is recorded
-> Prerequisites: session state loaded; every member recorded with the set's `set_id`; the Step 9c offer and the closing table not yet printed
+> Load only for: `create:postfile` Step 9b2 printed `COHERENCE=run` — the last member of a chain, or of a batch of three or more, is recorded — or `/subagent` Step 5.1 has just filed a complete child set
+> Prerequisites: session state loaded; every member recorded with the set's `set_id` (issue-maker) or on the split record (`/subagent`); the Step 9c offer and the closing table not yet printed when this is the issue-maker caller
 
 Each issue was reflected on alone as it was written. This pass reads the **finished set as a whole**, once, against what it was cut from — the original ask, or the source document when there is one — and reports what no single issue could show: a requirement nothing covers, a requirement two issues both claim, an order that does not match what depends on what, and boundary lines that disagree with their neighbours. It asks nothing and pauses nothing; it runs in both modes.
 
-## Begin — never twice
+## Callers
+
+The four checks, the four mechanical fix kinds, the report-only list and the one-to-five-line limit below are the one shared contract. Do not copy them into a caller. A caller supplies:
+
+- The repository (`REPO`).
+- The ordered member numbers.
+- The source text and the label the clean line uses for it (`the ask`, `<document>`, or `#<parent>`).
+- The rule that decides which members a fix may target.
+- Where that caller records the pending state, the fix receipts and the `done` receipt.
+
+### Issue-maker caller
+
+The begin, recovery and finish blocks in this file are this caller. They stay coupled to the session log, `active_set`, the Step 9c offer and the closing table. Leave those blocks, their test anchors and that coupling unchanged.
+
+### `/subagent` split caller
+
+`/subagent` Step 5.1 reads this file and applies it after the parent checklist and before the head launch. It never invokes `/issue-maker`.
+
+- The source is a fresh `gh issue view <parent> --json body,state`, with the `## Increment chain` section removed. The clean line says `against #<parent>`.
+- The parent is not a member and not a slice. Its checklist is tracking metadata, not a requirement.
+- A child's `- Parent: #<parent>` line is a parent reference, not a `Depends on` dependency.
+- If the parent read fails, print one line: `Coherence pass could not read #<parent> (<reason>) — set not checked`. The ask fallback does not apply. A child read that fails uses that same one line with the child's number, and the checks stop.
+- Rapid-fire, the Step 9c offer and the closing table do not apply.
+- A recorded `done` pass is not reprinted. A `reviewing` pass reruns its reads and skips fixes already recorded.
+- Pending state, fix receipts and the `done` receipt go on `.repos[<repo>].splits[<parent>]` through `session-state.sh --cas`. This caller does not write the issue-maker log.
+
+## Begin — issue-maker caller, never twice
 
 <!-- test-anchor: issue-maker-coherence-begin -->
 ```bash
@@ -71,13 +97,13 @@ Everything else is **reported, never applied**: a gap, an overlap, a reorder, a 
 
 ## Report — one to five lines, before the offer
 
-- **Clean:** one line — `Coherence pass: read #a–#d back against <the ask | <document>> — no gaps, overlaps, or order problems.`
+- **Clean:** one line — `Coherence pass: read #a–#d back against <the ask | <document> | #<parent>> — no gaps, overlaps, or order problems.` The `#<parent>` form is the `/subagent` label (`against #<parent>`). The ask and document forms stay as they are.
 - **Findings (default mode):** at most five lines. Each applied fix is a decision point naming the issue and what changed (`Fixed #c: Depends on #b, not #a`). Each finding that needs a call names the issues and the next step (`Gap: the ask's CSV export lands in no issue — /update #d or file it`; `Overlap: #b and #c both deliver the login form — /update one of them`). Merge findings of one kind onto one line when there are more than fit.
 - **Rapid-fire:** one line of counts — `Coherence pass: 1 gap, 0 overlaps, 0 order, 1 boundary; 1 fixed (#c).` — or the clean line.
 
 Print the lines, then finish. The Step 9c offer and the closing table follow; nothing of this pass goes between the table and the closing link.
 
-## Finish — record that the pass ran
+## Finish — issue-maker caller, record that the pass ran
 
 Set `REPORT_LINES` to the printed lines, one per line, then write the receipt and close the set in one mutation. A failed write stops before the offer, with the set still open, so recovery runs the pass again rather than skipping it.
 
