@@ -41,14 +41,14 @@ check() {
   if [[ "$1" == true ]]; then
     PASS=$((PASS + 1)); echo "ok   — $2"
   else
-    FAIL=$((FAIL + 1)); echo "FAIL — $2" >&2
+    FAIL=$((FAIL + 1)); echo "FAIL: $2" >&2
   fi
 }
 check_eq() {
   if [[ "$2" == "$3" ]]; then
     PASS=$((PASS + 1)); echo "ok   — $1"
   else
-    FAIL=$((FAIL + 1)); printf 'FAIL — %s (expected %q, got %q)\n' "$1" "$2" "$3" >&2
+    FAIL=$((FAIL + 1)); printf 'FAIL: %s (expected %q, got %q)\n' "$1" "$2" "$3" >&2
   fi
 }
 
