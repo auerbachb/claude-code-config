@@ -212,11 +212,91 @@ _gate_is_ours() {
   return 0
 }
 
+# Rename src onto a path that does not exist. An existing directory, including
+# an empty one, stays put: replacing it would steal a pidless gate, and plain
+# mv would move src inside it and refresh its mtime.
+_rename_onto() {
+  local src="$1" dest="$2" base
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, sys
+src, dest = sys.argv[1], sys.argv[2]
+try:
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is not None:
+        renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        if renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 1) == 0:
+            raise SystemExit(0)
+        raise SystemExit(1)
+except SystemExit:
+    raise
+except Exception:
+    pass
+if os.path.lexists(dest):
+    raise SystemExit(1)
+try:
+    os.rename(src, dest)
+except OSError:
+    raise SystemExit(1)
+' "$src" "$dest" 2>/dev/null && return 0
+    return 1
+  fi
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    return 1
+  fi
+  if ! mv "$src" "$dest" 2>/dev/null; then
+    return 1
+  fi
+  base=$(basename "$src")
+  if [[ -d "$dest/$base" ]]; then
+    mv "$dest/$base" "$src" 2>/dev/null || rm -rf "$dest/$base" 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
+# Remove a directory only when the moved inode is still the snapshot we
+# checked. A rename is not tied to that check: another waiter can publish a
+# replacement at the same path before mv runs. If the moved directory is a
+# replacement, put it back and leave it in place when the path is taken.
+_retire_if_same() {
+  local dir="$1" snap="$2" aside now
+  aside="${dir}.aside.$$-$RANDOM"
+  if ! _rename_onto "$dir" "$aside"; then
+    return 1
+  fi
+  now=$(cat "$aside/pid" 2>/dev/null || true)
+  if [[ "$now" == "$snap" ]] && lock_is_stale "$aside"; then
+    rm -rf "$aside" 2>/dev/null || true
+    return 0
+  fi
+  _rename_onto "$aside" "$dir" || true
+  return 1
+}
+
+# Delete a gate or claim only when this process still owns that path.
+_release_ours() {
+  local dir="$1"
+  if _gate_is_ours "$dir"; then
+    rm -rf "$dir" 2>/dev/null || true
+  fi
+}
+
+_test_hold() {
+  local hold="$1" marker="$2"
+  if [[ "$hold" =~ ^[0-9]+$ ]] && [[ "$hold" -le 30 ]]; then
+    : >"$marker" 2>/dev/null || true
+    sleep "$hold"
+  fi
+}
+
 # Take the sibling claim directory. It is not inside the gate: creating it
 # must not refresh the gate mtime, or a pidless gate would stop looking stale.
-# A dead claim is moved aside by one waiter. The pid is written before return.
+# A dead claim is retired only when the moved directory is still that claim.
+# The pid is written before return.
 _take_closed() {
-  local closed="$1" aside
+  local closed="$1" snap
   if mkdir "$closed" 2>/dev/null; then
     printf '%s\n' "$$" >"$closed/pid" 2>/dev/null || true
     return 0
@@ -224,11 +304,11 @@ _take_closed() {
   if ! lock_is_stale "$closed"; then
     return 1
   fi
-  aside="${closed}.aside.$$-$RANDOM"
-  if ! mv "$closed" "$aside" 2>/dev/null; then
+  snap=$(cat "$closed/pid" 2>/dev/null || true)
+  _test_hold "${THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC:-}" "${closed}.renaming"
+  if ! _retire_if_same "$closed" "$snap"; then
     return 1
   fi
-  rm -rf "$aside" 2>/dev/null || true
   if ! mkdir "$closed" 2>/dev/null; then
     return 1
   fi
@@ -237,10 +317,10 @@ _take_closed() {
 }
 
 # One waiter may move a dead gate aside. The claim records this process.
-# The rename runs only when the gate's pid file is still the one just checked,
-# so an owner that appears during the pause keeps the gate.
+# The rename runs only when the moved gate is still the snapshot from the
+# last check, so an owner that appears during the pause keeps the gate.
 _drop_stale_gate() {
-  local gate="$1" claim="${1}.closed" aside hold snap now
+  local gate="$1" claim="${1}.closed" hold snap now
   [[ -d "$gate" ]] || return 1
   if ! lock_is_stale "$gate"; then
     return 1
@@ -249,7 +329,7 @@ _drop_stale_gate() {
     return 1
   fi
   if ! lock_is_stale "$gate"; then
-    rm -rf "$claim" 2>/dev/null || true
+    _release_ours "$claim"
     return 1
   fi
   snap=$(cat "$gate/pid" 2>/dev/null || true)
@@ -259,46 +339,48 @@ _drop_stale_gate() {
   fi
   now=$(cat "$gate/pid" 2>/dev/null || true)
   if [[ "$now" != "$snap" ]] || ! lock_is_stale "$gate"; then
-    rm -rf "$claim" 2>/dev/null || true
+    _release_ours "$claim"
     return 1
   fi
-  aside="${gate}.aside.$$-$RANDOM"
-  if mv "$gate" "$aside" 2>/dev/null; then
-    rm -rf "$aside" "$claim" 2>/dev/null || true
-  else
-    rm -rf "$claim" 2>/dev/null || true
-  fi
+  _test_hold "${THREAD_BOUNDARY_GATE_DROP_RENAME_HOLD_SEC:-}" "${gate}.renaming"
+  _retire_if_same "$gate" "$snap" || true
+  _release_ours "$claim"
   return 1
 }
 
 reclaim_stale() {
-  local lock="$1" gate="${1}.reclaim" aside start hold
-  if ! mkdir "$gate" 2>/dev/null; then
+  local lock="$1" gate="${1}.reclaim" stage start hold snap now
+  # Publish the gate with its pid already inside. A mkdir that is visible
+  # before the pid write is a pidless gate, and a waiter can remove it.
+  stage="${gate}.staging.$$-$RANDOM"
+  if ! mkdir "$stage" 2>/dev/null; then
+    return 1
+  fi
+  printf '%s\n' "$$" >"$stage/pid" 2>/dev/null || true
+  start=$(proc_start_epoch "$$" || true)
+  if [[ "$start" =~ ^[0-9]+$ ]]; then
+    printf '%s\n%s\n' "$$" "$start" >"$stage/pid" 2>/dev/null || true
+  fi
+  if ! _rename_onto "$stage" "$gate"; then
+    rm -rf "$stage" 2>/dev/null || true
     _drop_stale_gate "$gate" || true
     return 1
   fi
-  # The pid lands before the start-time lookup. That lookup spawns processes,
-  # and a pidless gate is reclaimable once it is five seconds old.
-  printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
-  start=$(proc_start_epoch "$$" || true)
-  if [[ "$start" =~ ^[0-9]+$ ]]; then
-    printf '%s\n%s\n' "$$" "$start" >"$gate/pid" 2>/dev/null || true
-  fi
   if lock_is_stale "$lock"; then
-    # The pause is before the rename. The rename runs only if this process
-    # still owns the gate and the lock is still the one just checked.
+    snap=$(cat "$lock/pid" 2>/dev/null || true)
+    # The pause is before the rename. The rename keeps the lock only when
+    # the moved directory is still that snapshot.
     hold="${THREAD_BOUNDARY_RECLAIM_HOLD_SEC:-}"
     if [[ "$hold" =~ ^[0-9]+$ ]] && [[ "$hold" -le 30 ]]; then
       sleep "$hold"
     fi
-    if _gate_is_ours "$gate" && lock_is_stale "$lock"; then
-      aside="${lock}.stale.$$-$RANDOM"
-      if mv "$lock" "$aside" 2>/dev/null; then
-        rm -rf "$aside" 2>/dev/null || true
-      fi
+    now=$(cat "$lock/pid" 2>/dev/null || true)
+    if _gate_is_ours "$gate" && [[ "$now" == "$snap" ]] && lock_is_stale "$lock"; then
+      _test_hold "${THREAD_BOUNDARY_LOCK_RENAME_HOLD_SEC:-}" "${lock}.renaming"
+      _retire_if_same "$lock" "$snap" || true
     fi
   fi
-  rm -rf "$gate" 2>/dev/null || true
+  _release_ours "$gate"
 }
 
 acquire() {

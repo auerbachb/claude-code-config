@@ -345,4 +345,56 @@ run note-merge --session "$sid" --issue 27 >/dev/null
 jq -e '.last_merged_issue == 27' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "dead closed claim was not recovered"
 
+# The dropper has already passed its last stale check and is paused before
+# the rename. A pid written in that window must be put back with the gate.
+sid="reclaim-rename-hold"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.reclaim"
+printf '%s\n' 999999 >"$lockdir/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1)); os.utime(sys.argv[2], (1, 1))' "$lockdir" "$lockdir.reclaim"
+THREAD_BOUNDARY_GATE_DROP_RENAME_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 28 >/dev/null &
+dropper=$!
+gate="$lockdir.reclaim"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$gate.renaming" ]] && break
+  sleep 0.05
+done
+[[ -f "$gate.renaming" ]] || fail "dropper did not pause after the final gate check"
+printf '%s\n' "$$" >"$gate/pid"
+sleep 2.5
+[[ -d "$gate" ]] || fail "dropper removed a gate that became live after the final check"
+[[ "$(sed -n '1p' "$gate/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "dropper left a gate whose pid was not restored"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "dropper took the lock after the gate owner appeared"
+kill "$dropper" 2>/dev/null || true
+wait "$dropper" 2>/dev/null || true
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "rename-hold drop recorded a merge"
+
+# Two waiters both see one dead claim, then pause before renaming it.
+# The later rename must not discard the claim the earlier waiter published.
+sid="reclaim-claim-race"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.reclaim" "$lockdir.reclaim.closed"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' 999999 >"$lockdir.reclaim/pid"
+printf '%s\n' 999999 >"$lockdir.reclaim.closed/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 29 >/dev/null &
+first=$!
+THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 30 >/dev/null &
+second=$!
+claim="$lockdir.reclaim.closed"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$claim.renaming" ]] && break
+  sleep 0.05
+done
+[[ -f "$claim.renaming" ]] || fail "dead-claim recovery did not pause before the rename"
+wait "$first" || fail "first dead-claim waiter failed"
+wait "$second" || fail "second dead-claim waiter failed"
+jq -e '.last_merged_issue == 29 or .last_merged_issue == 30' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "competing dead-claim recovery recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" != "999999" ]] \
+  || fail "competing dead-claim recovery left the stale lock"
+
 printf '%s\n' "ok   — thread-boundary.sh"
