@@ -4,10 +4,13 @@ Part of the quota reference — start at [`ai-quotas.md`](./ai-quotas.md). The d
 
 ### Claude reader
 
-Reads that profile's live OAuth access token — the Keychain item named by
-`credential_ref.service` on macOS (`security find-generic-password -w`, the one place in
-this toolset that asks for a value), or `<profile_dir>/.credentials.json` elsewhere —
-and calls `GET https://api.anthropic.com/api/oauth/usage` with:
+Reads that profile's live OAuth access token, then calls
+`GET https://api.anthropic.com/api/oauth/usage`. On every platform a nonempty
+`<profile_dir>/.credentials.json` is used first. On macOS only, when that file is
+absent or empty, the reader uses the Keychain item named by `credential_ref.service`
+(`security find-generic-password -w`, the one place in this toolset that asks for a
+value). A file that is present but holds no access token is not replaced by the
+Keychain. The request is sent with:
 
 | Header | Value | Why |
 |--------|-------|-----|

@@ -108,9 +108,10 @@
 #                   Schema and profile layout: .claude/reference/ai-quotas.md.
 #                   Each account's optional `nickname` is what the table's
 #                   ACCOUNT column shows; without one it shows the label.
-#   claude          The account's live OAuth access token — macOS Keychain
-#                   item named by the registry's `credential_ref.service`, or
-#                   `<profile_dir>/.credentials.json` elsewhere — then
+#   claude          The account's live OAuth access token — a nonempty
+#                   `<profile_dir>/.credentials.json` on every platform, or,
+#                   on macOS only when that file is absent or empty, the
+#                   Keychain item named by `credential_ref.service` — then
 #                   GET https://api.anthropic.com/api/oauth/usage with
 #                   `anthropic-beta: oauth-2025-04-20` and a
 #                   `User-Agent: claude-code/<version>` header. The
@@ -143,10 +144,12 @@
 #                   token and the cookie never reach argv, stdout, stderr, the
 #                   history file, or the telemetry line.
 #
-#                   No browser, and none possible: cursor.com's sign-in page
-#                   runs a human-verification check that fails inside every
-#                   automation browser, which is what retired the Playwright
-#                   reader this replaced (#1703). One IDE holds one Cursor
+#                   The IDE-token path launches no browser. Sign-in stays in
+#                   the IDE: cursor.com's sign-in page runs a human-verification
+#                   check that fails inside every automation browser, which is
+#                   what retired the Playwright reader (#1703). An attended
+#                   `--browser` read can use an already signed-in Chrome
+#                   session; it does not sign in. One IDE holds one Cursor
 #                   account, so one machine reads one Cursor account.
 #   antigravity     Google's quota service, asked with the sign-in `agy` holds in the
 #                   keychain (Issue #2465; sources backend,terminal,observation; terminal, Issue #2466, runs `agy` in a visible terminal on attended runs only), else the text of the `agy` `/usage` panel, saved with its capture

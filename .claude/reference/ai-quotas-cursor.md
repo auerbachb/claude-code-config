@@ -36,8 +36,12 @@ wrong: this account's `sub` is `google-oauth2|<id>`, and the dashboard answers 4
 that prefix stripped. Verified end to end against the owner's live account on
 **2026-09-11**: all three endpoints returned 200.
 
-**No browser is launched on any path**, so the daily launchd job (#1700) runs with
-`sqlite3` and `curl` alone.
+**This IDE-token path launches no browser**, so the daily launchd job (#1700) runs
+with `sqlite3` and `curl` alone. `lib/ai-quotas-cursor.sh` never opens a page. An
+encrypted token is `unreadable` and the detail names a browser reading
+(`quotas-browser.py --print-instructions cursor`, or `--browser` on an already
+signed-in Chrome profile). That read does not sign in. It is the observation route
+below, not this path.
 
 **One IDE holds one account**, so one machine reads one Cursor account. A second Cursor
 subscription cannot be registered here; that is a property of the IDE, not a limit of
