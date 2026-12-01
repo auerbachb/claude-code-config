@@ -47,13 +47,6 @@ record_merged_issue() {
   fi
   [[ -n "$session" ]] || return 0
   issue=""
-  if [[ -n "${cwd:-}" && "$cwd" != "null" && -d "$cwd" ]]; then
-    branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
-    if [[ "$branch" =~ issue-([0-9]+) ]]; then
-      issue="${BASH_REMATCH[1]}"
-    fi
-  fi
-  [[ -n "$issue" ]] || return 0
   pr=""
   if [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+) ]]; then
     pr="${BASH_REMATCH[1]}"
@@ -62,11 +55,30 @@ record_merged_issue() {
   fi
   if [[ -n "$pr" ]]; then
     # `gh pr merge N || true` exits 0 even when the merge failed. Record only
-    # a pull request GitHub reports as MERGED.
-    merged_state=$(gh pr view "$pr" --json state --jq .state 2>/dev/null || true)
+    # a pull request GitHub reports as MERGED. The issue comes from that pull
+    # request (closing reference, else its head branch), never from the cwd
+    # branch — a thread can merge a PR other than the one it has checked out.
+    local pr_json merged_state branch_ref
+    pr_json=$(gh pr view "$pr" --json state,headRefName,closingIssuesReferences 2>/dev/null || true)
+    merged_state=$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null || true)
     [[ "$merged_state" == "MERGED" ]] || return 0
+    issue=$(jq -r '[.closingIssuesReferences[]?.number] | first // empty' <<<"$pr_json" 2>/dev/null || true)
+    if [[ ! "$issue" =~ ^[0-9]+$ ]]; then
+      issue=""
+      branch_ref=$(jq -r '.headRefName // empty' <<<"$pr_json" 2>/dev/null || true)
+      [[ "$branch_ref" =~ issue-([0-9]+) ]] && issue="${BASH_REMATCH[1]}"
+    fi
+    [[ -n "$issue" ]] || return 0
     "$boundary" note-merge --session "$session" --issue "$issue" --pr "$pr" >/dev/null 2>&1 || true
   else
+    # No PR number: `gh pr merge` acted on the cwd branch's own pull request.
+    if [[ -n "${cwd:-}" && "$cwd" != "null" && -d "$cwd" ]]; then
+      branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+      if [[ "$branch" =~ issue-([0-9]+) ]]; then
+        issue="${BASH_REMATCH[1]}"
+      fi
+    fi
+    [[ -n "$issue" ]] || return 0
     "$boundary" note-merge --session "$session" --issue "$issue" >/dev/null 2>&1 || true
   fi
   return 0

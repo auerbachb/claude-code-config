@@ -98,6 +98,46 @@ grep -q 'thread-boundary.sh' "$start" || fail "start-issue does not call thread-
 grep -q 'note-orchestration' "$pm" || fail "pm does not mark orchestration"
 grep -q 'note-orchestration' "$sub" || fail "subagent does not mark orchestration"
 
+# --- wrap's close-hint block: needs_agent_checks false/true/missing ---
+# Run the real block from SKILL.md against stubs. jq's `//` treats false as
+# missing, so only a literal false may count as idle; missing stays in flight.
+block="$TMP/close-hint-block.sh"
+awk '/^\*\*Close hint \(issue #2605\)\.\*\*/{f=1} f&&/^```bash$/{b=1;next} b&&/^```$/{exit} b' "$wrap" >"$block"
+grep -q 'IN_FLIGHT=0' "$block" || fail "could not extract wrap close-hint block"
+stubs="$TMP/stubs"
+mkdir -p "$stubs"
+cat >"$stubs/thread-boundary.sh" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" == close-hint ]] || exit 0
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == --in-flight ]] && { printf 'in-flight=%s\n' "$2"; exit 0; }
+  shift
+done
+STUB
+cat >"$stubs/safe-close-inventory.sh" <<'STUB'
+#!/usr/bin/env bash
+cat "$INV_FIXTURE"
+STUB
+chmod +x "$stubs/thread-boundary.sh" "$stubs/safe-close-inventory.sh"
+close_hint_for() {
+  printf '%s' "$1" >"$TMP/inv.json"
+  INV_FIXTURE="$TMP/inv.json" STUBS="$stubs" CLAUDE_CODE_SESSION_ID=s-wrap \
+    ISSUE_N=7 PR_NUM=8 BLOCK="$block" bash -c '
+      resolve_script() { [[ -x "$STUBS/$1" ]] && printf "%s\n" "$STUBS/$1"; }
+      source "$BLOCK"
+      printf "%s\n" "$CLOSE_HINT"'
+}
+[[ "$(close_hint_for '{"verdict":"safe","needs_agent_checks":false}')" == "in-flight=0" ]] \
+  || fail "idle inventory (needs_agent_checks false) must give --in-flight 0"
+[[ "$(close_hint_for '{"verdict":"safe","needs_agent_checks":true}')" == "in-flight=1" ]] \
+  || fail "needs_agent_checks true must stay in flight"
+[[ "$(close_hint_for '{"verdict":"safe"}')" == "in-flight=1" ]] \
+  || fail "missing needs_agent_checks must stay in flight"
+[[ "$(close_hint_for '{"verdict":"unsafe","needs_agent_checks":false}')" == "in-flight=1" ]] \
+  || fail "non-safe verdict must stay in flight"
+[[ "$(close_hint_for 'not-json')" == "in-flight=1" ]] \
+  || fail "unparseable inventory must stay in flight"
+
 # A lock whose recorded owner is gone is recovered. A missing pid is not.
 sid="lock-dead"
 mkdir -p "$THREAD_BOUNDARY_DIR/.lock-$sid"

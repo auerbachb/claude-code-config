@@ -22,10 +22,18 @@ mkdir -p "$BIN"
 cat >"$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == "pr" && "$2" == "view" && "$3" == "77" ]]; then
-  printf '%s\n' 'MERGED'
+  printf '%s\n' '{"state":"MERGED","headRefName":"issue-2605-widget","closingIssuesReferences":[{"number":2605}]}'
   exit 0
 fi
-printf '%s\n' 'OPEN'
+if [[ "$1" == "pr" && "$2" == "view" && "$3" == "99" ]]; then
+  printf '%s\n' '{"state":"MERGED","headRefName":"issue-4321-other","closingIssuesReferences":[]}'
+  exit 0
+fi
+if [[ "$1" == "pr" && "$2" == "view" && "$3" == "98" ]]; then
+  printf '%s\n' '{"state":"MERGED","headRefName":"cursor/x","closingIssuesReferences":[{"number":5150}]}'
+  exit 0
+fi
+printf '%s\n' '{"state":"OPEN","headRefName":"issue-2605-widget","closingIssuesReferences":[]}'
 exit 0
 EOF
 chmod +x "$BIN/gh"
@@ -93,5 +101,22 @@ payload=$(jq -n --arg cwd "$repo" --arg cmd "gh pr merge 88 --squash || true" '{
 }')
 printf '%s' "$payload" | bash "$HOOK" >/dev/null
 [[ ! -f "$THREAD_BOUNDARY_DIR/unmerged-session.json" ]] || fail "unmerged pull request was recorded"
+
+# The issue comes from the merged pull request, not the cwd branch: this
+# checkout is on issue-2605-widget, but PR 99 is issue 4321's (head branch)
+# and PR 98 closes 5150 (closing reference wins over a branch with no number).
+for case in "99 4321" "98 5150"; do
+  read -r num want <<<"$case"
+  payload=$(jq -n --arg cwd "$repo" --arg cmd "gh pr merge $num --squash" '{
+    cwd: $cwd,
+    session_id: "other-pr-session",
+    tool_input: {command: $cmd},
+    tool_response: {exitCode: 0}
+  }')
+  printf '%s' "$payload" | bash "$HOOK" >/dev/null
+  jq -e --argjson i "$want" --argjson p "$num" '.last_merged_issue == $i and .last_merged_pr == $p' \
+    "$THREAD_BOUNDARY_DIR/other-pr-session.json" >/dev/null \
+    || fail "PR $num recorded the wrong issue: $(cat "$THREAD_BOUNDARY_DIR/other-pr-session.json")"
+done
 
 printf '%s\n' "ok   — post-merge thread boundary"

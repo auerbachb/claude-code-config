@@ -1183,7 +1183,7 @@ Memory writes happen in both modes. Record `WRAP_LESSONS_COUNT`. Verbose mode pr
 
 On a clean run, print exactly one line — `merged PR #N`, plus `$NRO_SUFFIX` when the no-review override merged it (`merged PR #N (no AI review — logged)`, issue #1899) — then the close-hint line from the block below when it is non-empty, and nothing else: no follow-up list, no lessons ack, no sweep summary. All of it is already recorded (GitHub, `WRAP_FILED_ISSUES`, `session-state.json` `wrap_sweep`, memory) and re-renders in full under `--verbose` or on request.
 
-**Close hint (issue #2605).** After a verified merge, record it and check whether this thread is idle. Resolve `thread-boundary.sh` with `resolve_script`. Skip the block when the script is missing or none of `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, and `CLAUDE_BGCEILING_SESSION_ID` is set — do not mention the skip, and do not assign `CLAUDE_SESSION_ID`. Reuse Step 3.1's `ISSUE_N` (the issue this PR closes); if this shell does not still have it, resolve it again with `pr-issue-ref.sh --first`. Count in-flight work with `safe-close-inventory.sh --json` when it resolves. `verdict` `safe` covers only the shell-readable categories. `--in-flight 0` requires that verdict and `needs_agent_checks` not true. When `needs_agent_checks` is true, inspect each `agent_checks` entry the way `/safe-close` does, then set `IN_FLIGHT=0` and run `close-hint` only if every one is clear. Any other verdict, a check you cannot finish, or a missing or failed inventory means `--in-flight 1` (unverified is not idle).
+**Close hint (issue #2605).** After a verified merge, record it and check whether this thread is idle. Resolve `thread-boundary.sh` with `resolve_script`. Skip the block when the script is missing or none of `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, and `CLAUDE_BGCEILING_SESSION_ID` is set — do not mention the skip, and do not assign `CLAUDE_SESSION_ID`. Reuse Step 3.1's `ISSUE_N` (the issue this PR closes); if this shell does not still have it, resolve it again with `pr-issue-ref.sh --first`. Count in-flight work with `safe-close-inventory.sh --json` when it resolves. `verdict` `safe` covers only the shell-readable categories. `--in-flight 0` requires that verdict and `needs_agent_checks` literally `false` (missing counts as in flight). When `needs_agent_checks` is true, inspect each `agent_checks` entry the way `/safe-close` does, then set `IN_FLIGHT=0` and run `close-hint` only if every one is clear. Any other verdict, a check you cannot finish, or a missing or failed inventory means `--in-flight 1` (unverified is not idle).
 
 ```bash
 THREAD_BOUNDARY=$(resolve_script thread-boundary.sh || true)
@@ -1193,8 +1193,7 @@ CLOSE_HINT=""
 if [[ -n "$THREAD_BOUNDARY" && -n "$THREAD_SESSION_ID" ]]; then
   SAFE_CLOSE=$(resolve_script safe-close-inventory.sh || true)
   if [[ -n "$SAFE_CLOSE" ]] && INV=$("$SAFE_CLOSE" --json 2>/dev/null) \
-    && [[ "$(jq -r '.verdict // empty' <<<"$INV")" == "safe" ]] \
-    && [[ "$(jq -r '.needs_agent_checks // true' <<<"$INV")" != "true" ]]; then
+    && jq -e '.verdict == "safe" and .needs_agent_checks == false' <<<"$INV" >/dev/null 2>&1; then
     IN_FLIGHT=0
   fi
   if [[ -n "${ISSUE_N:-}" ]]; then

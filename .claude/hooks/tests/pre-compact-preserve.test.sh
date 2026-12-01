@@ -83,8 +83,7 @@ out=$(printf '%s' '{"trigger":"manual","custom_instructions":"keep the rejected 
 assert_labels "$out"
 
 # Malformed and empty payloads still exit 0 with every slot.
-out=$(printf '%s' 'not-json' | bash "$HOOK")
-[[ $? -eq 0 ]] || fail "malformed stdin must exit 0"
+out=$(printf '%s' 'not-json' | bash "$HOOK") || fail "malformed stdin must exit 0"
 assert_labels "$out"
 out=$(printf '%s' '' | bash "$HOOK")
 assert_labels "$out"
@@ -100,25 +99,53 @@ git -C "$repo" init -q
 git -C "$repo" checkout -q -b issue-42-widget
 git -C "$repo" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
 want_head=$(git -C "$repo" rev-parse --short=12 HEAD)
+git -C "$repo" remote add origin git@github.com:Acme/Widget.git
+# Two repos in one state file: only the cwd origin's repo may be read
+# (handoff-files.md "Read scope"). Mixed-case origin still maps to the
+# lowercase key session-state.sh uses.
 cat >"$HOME/.claude/session-state.json" <<'EOF'
 {
-  "prs": {
-    "7": {
-      "issue": 42,
-      "reviewed_sha": "abc123def456",
-      "ac_status": "3 of 4 checked",
-      "gate_state": "missing CI",
-      "next_command": "/wrap",
-      "babysit": {"active": true, "monitor_task_id": "mon-1"}
+  "repos": {
+    "acme/widget": {
+      "prs": {
+        "7": {
+          "issue": 42,
+          "reviewed_sha": "abc123def456",
+          "ac_status": "3 of 4 checked",
+          "gate_state": "missing CI",
+          "next_command": "/wrap",
+          "babysit": {"active": true, "monitor_task_id": "mon-1"}
+        },
+        "8": {
+          "issue": 42,
+          "babysit": {"active": false, "monitor_task_id": "mon-dead"}
+        }
+      }
     },
-    "8": {
-      "issue": 42,
-      "babysit": {"active": false, "monitor_task_id": "mon-dead"}
+    "other/thing": {
+      "prs": {
+        "55": {
+          "issue": 900,
+          "reviewed_sha": "fff000fff000",
+          "ac_status": "other-ac",
+          "gate_state": "other-gate",
+          "next_command": "/other-next",
+          "babysit": {"active": true, "monitor_task_id": "mon-other"}
+        }
+      }
     }
   },
+  "prs": {
+    "66": {"issue": 901, "owner_repo": "other/thing"},
+    "67": {"issue": 902}
+  },
   "active_agents": {
-    "phase-a-1": {"issue": 42, "phase": "A", "status": "running"},
-    "phase-b-9": {"issue": 42, "phase": "B", "status": "complete"}
+    "phase-a-1": {"issue": 42, "pr": 7, "phase": "A", "status": "running"},
+    "phase-b-9": {"issue": 42, "phase": "B", "status": "complete", "owner_repo": "acme/widget"},
+    "phase-a-stamped": {"issue": 43, "phase": "A", "owner_repo": "Acme/Widget"},
+    "phase-a-other": {"issue": 900, "phase": "A", "owner_repo": "other/thing"},
+    "phase-a-otherpr": {"issue": 900, "pr": 55, "phase": "B"},
+    "phase-a-nopr": {"issue": 777, "phase": "A"}
   }
 }
 EOF
@@ -137,14 +164,43 @@ assert_labels "$out"
 [[ "$out" == *"phase-a-1 issue 42 phase A running"* ]] || fail "sub-agent not collected"
 [[ "$out" != *"phase-b-9"* ]] || fail "completed sub-agent must not be listed"
 [[ "$out" == *"Next command: /wrap"* ]] || fail "next command not collected"
+[[ "$out" == *"phase-a-stamped issue 43 phase A"* ]] || fail "repo-stamped sub-agent not collected: $out"
+for leak in 900 901 902 55 66 67 fff000fff000 other-ac other-gate /other-next phase-a-other phase-a-otherpr phase-a-nopr 777; do
+  [[ "$out" != *"$leak"* ]] || fail "other repo's or unattributable state leaked ($leak): $out"
+done
+
+# No resolvable origin: no state is read, every state slot is unknown.
+norepo="$TMP/norepo"
+mkdir -p "$norepo"
+git -C "$norepo" init -q
+git -C "$norepo" checkout -q -b issue-5-x
+git -C "$norepo" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
+nopayload=$(jq -n --arg cwd "$norepo" '{cwd:$cwd, trigger:"manual"}')
+out=$(printf '%s' "$nopayload" | bash "$HOOK")
+assert_labels "$out"
+[[ "$out" == *"PRs: unknown"* ]] || fail "unresolvable repo must print PRs unknown: $out"
+[[ "$out" == *"Active sub-agents: unknown"* ]] || fail "unresolvable repo must print agents unknown: $out"
+[[ "$out" == *"Issues: 5"* ]] || fail "branch issue still collected without origin: $out"
+[[ "$out" != *"42"* ]] || fail "state read without a resolvable repo: $out"
+
+# Readable state with no record: monitors and sub-agents are unknown, not none.
+printf '%s' '{"repos":{"acme/widget":{"prs":{}}}}' >"$HOME/.claude/session-state.json"
+out=$(printf '%s' "$payload" | bash "$HOOK")
+[[ "$out" == *"Active monitors: unknown"* ]] || fail "empty monitors must print unknown: $out"
+[[ "$out" == *"Active sub-agents: unknown"* ]] || fail "empty sub-agents must print unknown: $out"
+[[ "$out" != *": none"* ]] || fail "hook asserted none without knowing: $out"
 
 # A branch issue already listed after another issue is not appended again.
 # join_uniq emits "42, 99"; a space-sensitive match would produce "42, 99, 99".
 cat >"$HOME/.claude/session-state.json" <<'EOF'
 {
-  "prs": {
-    "7": {"issue": 42},
-    "8": {"issue": 99}
+  "repos": {
+    "acme/widget": {
+      "prs": {
+        "7": {"issue": 42},
+        "8": {"issue": 99}
+      }
+    }
   }
 }
 EOF

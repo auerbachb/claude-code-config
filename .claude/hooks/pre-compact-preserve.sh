@@ -41,9 +41,25 @@ case "$trigger" in
   *) trigger="unspecified" ;;
 esac
 
+# owner/name from a git remote URL, lowercased — the same key
+# session-state.sh scopes `.repos[...]` by (https, scp-like and ssh:// forms).
+repo_key_from_url() {
+  local url="${1%.git}"
+  url="${url%/}"
+  url="${url##*://}"
+  url="${url##*@}"
+  url="${url/:/\/}"
+  local name="${url##*/}" owner_path="${url%/*}"
+  local owner="${owner_path##*/}"
+  if [[ -n "$owner" && -n "$name" && "$owner_path" != "$url" ]]; then
+    printf '%s/%s\n' "$owner" "$name" | tr '[:upper:]' '[:lower:]'
+  fi
+}
+
 branch="unknown"
 head_sha="unknown"
 branch_issue=""
+repo_key=""
 if [[ -n "$cwd" && "$cwd" != "null" && -d "$cwd" ]]; then
   got_branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
   got_head=$(git -C "$cwd" rev-parse --short=12 HEAD 2>/dev/null || true)
@@ -52,6 +68,9 @@ if [[ -n "$cwd" && "$cwd" != "null" && -d "$cwd" ]]; then
   if [[ "$branch" =~ issue-([0-9]+) ]]; then
     branch_issue="${BASH_REMATCH[1]}"
   fi
+  origin_url=$(git -C "$cwd" remote get-url origin 2>/dev/null || true)
+  [[ -n "$origin_url" ]] && repo_key=$(repo_key_from_url "$origin_url")
+  [[ "$repo_key" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || repo_key=""
 fi
 
 issues=""
@@ -62,20 +81,38 @@ gate_state=""
 monitors=""
 agents=""
 next_cmd=""
-state_read=0
 
 state_file="${CLAUDE_SESSION_STATE_FILE:-}"
 if [[ -z "$state_file" && -n "${HOME:-}" ]]; then
   state_file="$HOME/.claude/session-state.json"
 fi
-if [[ -n "$state_file" && -f "$state_file" ]] && command -v jq >/dev/null 2>&1; then
+# Only this thread's repo: session-state holds every repo's PRs, and the
+# summarizer copies this block verbatim (handoff-files.md "Read scope"). No
+# resolvable repo means no state read — every state slot stays "unknown".
+if [[ -n "$repo_key" && -n "$state_file" && -f "$state_file" ]] && command -v jq >/dev/null 2>&1; then
   size=$(wc -c <"$state_file" | tr -d ' ')
   if [[ "$size" -le 5000000 ]]; then
-    snapshot=$(jq -c '
+    snapshot=$(jq -c --arg key "$repo_key" '
+      def lc: if type == "string" then ascii_downcase else . end;
+      def objmap: if type == "object" then to_entries[] else empty end;
+      # Scoped .repos[key].prs, plus legacy flat .prs entries stamped with
+      # this repo. An unstamped flat entry cannot be attributed: skipped.
       def pr_entries:
-        [ (.prs // empty | if type == "object" then to_entries[] else empty end),
-          (.repos // empty | if type == "object" then .[]? | .prs // empty | if type == "object" then to_entries[] else empty end else empty end) ]
+        [ (.repos // {} | if type == "object" then (.[$key].prs // {}) else {} end | objmap),
+          (.prs // {} | objmap | select((.value | type) == "object" and (.value.owner_repo | lc) == $key)) ]
         | map(select(.value | type == "object") | {pr: .key, v: .value});
+      # PR numbers tracked by any other repo, for agent attribution.
+      def other_prs:
+        [ .repos // {} | if type == "object" then to_entries[] else empty end
+          | select(.key != $key) | .value.prs // {} | if type == "object" then keys[] else empty end ];
+      # An agent belongs to this repo when stamped with it, or, unstamped, when its
+      # PR is tracked here and by no other repo. Anything else is dropped.
+      def own_agent($mine; $others):
+        (.owner_repo | lc) as $o
+        | if $o != null and $o != "" then $o == $key
+          else (.pr // null | if . == null then false else tostring end) as $p
+            | $p != false and ($mine | index($p)) != null and ($others | index($p)) == null
+          end;
       def running_agent:
         (.status // "running") as $s
         | $s != "complete" and $s != "failed" and $s != "abandoned" and $s != "done" and $s != "stopped";
@@ -92,9 +129,10 @@ if [[ -n "$state_file" && -f "$state_file" ]] && command -v jq >/dev/null 2>&1; 
           | select((.v.babysit.active // false) == true or (((.v.babysit.monitor_task_id // null) != null) and .v.babysit.active != false))
           | "PR " + .pr
         ] | join_uniq),
-        agents: ([
+        agents: ([pr_entries[].pr] as $mine | other_prs as $others | [
           (.active_agents // empty | if type == "object" then to_entries[] else empty end)
           | select(.value | type == "object")
+          | select(.value | own_agent($mine; $others))
           | select(.value | running_agent)
           | .key as $id
           | .value
@@ -104,7 +142,6 @@ if [[ -n "$state_file" && -f "$state_file" ]] && command -v jq >/dev/null 2>&1; 
       }
     ' "$state_file" 2>/dev/null || true)
     if [[ -n "$snapshot" ]]; then
-      state_read=1
       issues=$(jq -r '.issues' <<<"$snapshot")
       prs=$(jq -r '.prs' <<<"$snapshot")
       reviewed=$(jq -r '.reviewed' <<<"$snapshot")
@@ -133,28 +170,27 @@ if [[ -n "$branch_issue" ]]; then
 fi
 
 fill() {
-  local value="$1" known="$2"
+  local value="$1"
   if [[ -n "$value" && "$value" != "null" ]]; then
     printf '%s\n' "$value"
-  elif [[ "$known" -eq 1 ]]; then
-    printf '%s\n' "none"
   else
     printf '%s\n' "unknown"
   fi
 }
 
-# Slots the transcript may still hold stay "unknown" when we found nothing,
-# even if session-state was readable: "none" would tell the summarizer to
-# drop a fact it might have. Monitors and sub-agents are the exception —
-# an empty live set is a fact.
-issues=$(fill "$issues" 0)
-prs=$(fill "$prs" 0)
-reviewed=$(fill "$reviewed" 0)
-ac_status=$(fill "$ac_status" 0)
-gate_state=$(fill "$gate_state" 0)
-next_cmd=$(fill "$next_cmd" 0)
-monitors=$(fill "$monitors" "$state_read")
-agents=$(fill "$agents" "$state_read")
+# Every slot stays "unknown" when we found nothing, even if session-state
+# was readable: "none" would tell the summarizer to drop a fact the
+# transcript may hold. Monitors and sub-agents included — not every
+# monitor or sub-agent is recorded in session-state, so an empty set there
+# is not proof that none is running.
+issues=$(fill "$issues")
+prs=$(fill "$prs")
+reviewed=$(fill "$reviewed")
+ac_status=$(fill "$ac_status")
+gate_state=$(fill "$gate_state")
+next_cmd=$(fill "$next_cmd")
+monitors=$(fill "$monitors")
+agents=$(fill "$agents")
 
 # Cap each slot so a huge state file cannot blow the 10k instruction limit.
 clip() {
