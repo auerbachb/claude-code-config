@@ -212,7 +212,7 @@ def _processes_from_proc():
         argv = [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
         if not argv:
             continue
-        rows.append({"pid": pid, "ppid": int(fields[1]), "args": shlex.join(argv)})
+        rows.append({"pid": pid, "ppid": int(fields[1]), "args": args_from_argv(argv)})
         if len(rows) > MAX_PROCESSES:
             raise ValueError("process_list_truncated")
     return rows
@@ -246,6 +246,29 @@ def list_processes():
     return _processes_from_ps(), False
 
 
+def args_from_argv(argv):
+    """Join argv for later parsing. A one-element Postgres process title stays raw.
+
+    Postgres rewrites a child into one string such as
+    ``postgres: user db host(port) idle``. ``shlex.join`` would quote that
+    string, and ``startswith("postgres:")`` would then miss every client.
+    """
+    if len(argv) == 1:
+        return argv[0].strip()
+    return shlex.join(argv)
+
+
+def _server_flag(token):
+    """True for a postgres option, not a path fragment that starts with ``-``."""
+    if not isinstance(token, str) or len(token) < 2 or not token.startswith("-"):
+        return False
+    if "/" in token or token.startswith("-D"):
+        return False
+    if token.startswith("--"):
+        return len(token) > 2
+    return token[1].isalpha()
+
+
 def data_dir_from_args(args):
     if not isinstance(args, str) or args.startswith("postgres:"):
         return None
@@ -261,11 +284,14 @@ def data_dir_from_args(args):
     for index, token in enumerate(tokens):
         if token == "-D" and index + 1 < len(tokens):
             # A space-joined ps line splits an unquoted path. The following
-            # token is then not a flag, and that path must not authorize a stop.
-            if index + 2 < len(tokens) and not tokens[index + 2].startswith("-"):
+            # token must be a real server flag. A path piece, including one
+            # that starts with "-", must not authorize a stop.
+            if index + 2 < len(tokens) and not _server_flag(tokens[index + 2]):
                 return None
             return tokens[index + 1]
         if token.startswith("-D") and len(token) > 2:
+            if index + 1 < len(tokens) and not _server_flag(tokens[index + 1]):
+                return None
             return token[2:]
     return None
 

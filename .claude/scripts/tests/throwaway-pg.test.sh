@@ -480,6 +480,11 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 assert mod.data_dir_from_args("postgres -D /tmp/pgdata-abc -p 1") == "/tmp/pgdata-abc"
 assert mod.data_dir_from_args("postgres -D /home/me/Project A/pgdata -p 1") is None
+assert mod.data_dir_from_args("postgres -D /path/pgdata-old -backup/db") is None
+assert mod.data_dir_from_args("postgres -D/path/pgdata-old suffix") is None
+title = "postgres: test postgres 127.0.0.1(1) idle"
+assert mod.args_from_argv([title]) == title
+assert mod.client_count({"pid": 7}, [{"pid": 10, "ppid": 7, "args": mod.args_from_argv([title])}], False) == 1
 postmaster = {"pid": 7}
 workers = [
     {"pid": 8, "ppid": 7, "args": "postgres: checkpointer"},
