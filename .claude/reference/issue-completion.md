@@ -78,10 +78,15 @@ attempt marker, and prints no bypass command. Neither helper rewrites a closing
 keyword. An executed merge passes the title and body the guard accepted as the
 squash commit's subject and body, so a later edit of either one cannot enter
 that commit, and the repository's `COMMIT_MESSAGES` template is not used.
-Stderr that names a reference is a keyword to rewrite in that field. Stderr
-that says the guard is missing, a query failed, or the title or body changed
-after the check is not: surface it, restore the guard or revalidate the current
-text, and rerun. A revalidated head that is not a full 40-hex SHA is
+Stderr that names a reference is a keyword in that field. For partial,
+ambiguous, or foreign scope, rewrite it to `Refs` there, including a keyword
+that appears only in the title. For verified full scope, keep the closing
+keyword and make it a native link: when the body only says `Refs #N`, put the
+same `Closes #N` in the body and rerun after `closingIssuesReferences` lists
+that issue. Rewriting the commit to `Refs` in that case drops the close
+without a native link. Stderr that says the guard is missing, a query failed,
+or the title or body changed after the check is not: surface it, restore the
+guard or revalidate the current text, and rerun. A revalidated head that is not a full 40-hex SHA is
 `admin-merge.sh` exit 4.
 
 For each OPEN same-repo candidate, independently read the issue's current body,
