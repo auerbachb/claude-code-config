@@ -152,6 +152,10 @@ _nopy_command_start() {
     [[ -n "$nopy_tok" ]] || break
     c="$nopy_after"
     if _nopy_is_sep "$nopy_tok"; then
+      # GH_REPO=other/repo true ; gh pr merge 77 — the assignment belongs to
+      # true, not to the merge.
+      nopy_repo=""
+      nopy_repo_skip=0
       continue
     fi
     case "$nopy_tok" in

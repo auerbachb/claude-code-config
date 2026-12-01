@@ -197,14 +197,58 @@ lock_is_stale() {
 # Remove a lock only if it is still stale while this process holds the
 # reclaim directory. Two waiters used to both pass lock_is_stale and then
 # rm -rf, so the later rm deleted the lock the earlier waiter had just taken.
+# 0 when this process still owns the gate it created.
+_gate_is_ours() {
+  local gate="$1" pid start live
+  [[ -d "$gate" ]] || return 1
+  pid=$(lock_pid "$gate")
+  [[ "$pid" == "$$" ]] || return 1
+  start=$(sed -n '2p' "$gate/pid" 2>/dev/null || true)
+  start=${start//$'\r'/}
+  if [[ "$start" =~ ^[0-9]+$ ]]; then
+    live=$(proc_start_epoch "$$" || true)
+    [[ "$live" == "$start" ]] || return 1
+  fi
+  return 0
+}
+
+# One waiter may move a dead gate aside. mkdir of gate/closed is the claim:
+# a second waiter that also observed the dead pid cannot remove a replacement
+# created after the first waiter took the claim.
+_drop_stale_gate() {
+  local gate="$1" aside hold
+  [[ -d "$gate" ]] || return 1
+  if ! lock_is_stale "$gate"; then
+    return 1
+  fi
+  if ! mkdir "$gate/closed" 2>/dev/null; then
+    return 1
+  fi
+  if ! lock_is_stale "$gate"; then
+    rmdir "$gate/closed" 2>/dev/null || true
+    return 1
+  fi
+  hold="${THREAD_BOUNDARY_GATE_DROP_HOLD_SEC:-}"
+  if [[ "$hold" =~ ^[0-9]+$ ]] && [[ "$hold" -le 30 ]]; then
+    sleep "$hold"
+  fi
+  if ! lock_is_stale "$gate"; then
+    rmdir "$gate/closed" 2>/dev/null || true
+    return 1
+  fi
+  aside="${gate}.aside.$$-$RANDOM"
+  if mv "$gate" "$aside" 2>/dev/null; then
+    rm -rf "$aside" 2>/dev/null || true
+  else
+    rmdir "$gate/closed" 2>/dev/null || true
+  fi
+  return 1
+}
+
 reclaim_stale() {
   local lock="$1" gate="${1}.reclaim" aside start hold
   if ! mkdir "$gate" 2>/dev/null; then
-    # Age alone is not enough. A paused reclaimer still owns this directory,
-    # and removing it lets the next waiter rename whatever lock is there now.
-    if lock_is_stale "$gate"; then
-      rm -rf "$gate" 2>/dev/null || true
-    fi
+    _drop_stale_gate "$gate" || true
     return 1
   fi
   start=$(proc_start_epoch "$$" || true)
@@ -214,13 +258,13 @@ reclaim_stale() {
     printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
   fi
   if lock_is_stale "$lock"; then
-    # Tests pause here. The gate names this process, so another waiter cannot
-    # remove it and rename a lock this process already checked.
+    # The pause is after the decision to take the lock. The rename runs only
+    # if this process still owns the gate and the lock is still stale.
     hold="${THREAD_BOUNDARY_RECLAIM_HOLD_SEC:-}"
     if [[ "$hold" =~ ^[0-9]+$ ]] && [[ "$hold" -le 30 ]]; then
       sleep "$hold"
     fi
-    if lock_is_stale "$lock"; then
+    if _gate_is_ours "$gate" && lock_is_stale "$lock"; then
       aside="${lock}.stale.$$-$RANDOM"
       if mv "$lock" "$aside" 2>/dev/null; then
         rm -rf "$aside" 2>/dev/null || true

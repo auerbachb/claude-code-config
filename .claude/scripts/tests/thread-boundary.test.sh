@@ -244,8 +244,8 @@ jq -e '.advisory_emitted == true and .last_merged_issue == 10 and .close_hint_em
   "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "concurrent advisory left bad state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json")"
 
-# A reclaimer paused after the stale check keeps the gate. Another waiter
-# must not rename the lock that was checked.
+# A reclaimer paused after the final stale check keeps the gate. Another
+# waiter must not rename the lock that was checked.
 sid="reclaim-paused"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 mkdir -p "$lockdir"
@@ -281,5 +281,33 @@ python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
 run note-merge --session "$sid" --issue 23 >/dev/null
 jq -e '.last_merged_issue == 23' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "dead reclaim gate was not recovered"
+
+# Two waiters see the same dead gate. The one that claims it may pause before
+# removing it. The other must not delete that claim or the lock.
+sid="reclaim-gate-race"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.reclaim"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' 999999 >"$lockdir.reclaim/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_GATE_DROP_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 24 >/dev/null &
+dropper=$!
+gate="$lockdir.reclaim"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -d "$gate/closed" ]] && break
+  sleep 0.05
+done
+[[ -d "$gate/closed" ]] || fail "dead-gate claim was not taken"
+"$SCRIPT" note-merge --session "$sid" --issue 25 >/dev/null &
+other=$!
+sleep 0.4
+[[ -d "$gate/closed" ]] || fail "second waiter removed a claimed gate"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "second waiter took the lock during a claimed drop"
+kill "$other" 2>/dev/null || true
+wait "$other" 2>/dev/null || true
+wait "$dropper" || fail "dead-gate dropper failed"
+jq -e '.last_merged_issue == 24' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "claimed dead gate recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
 printf '%s\n' "ok   — thread-boundary.sh"
