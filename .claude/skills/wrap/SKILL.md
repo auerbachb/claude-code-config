@@ -580,13 +580,23 @@ Do NOT use `--delete-branch`. The current worktree is still checked out on the f
 
 **Step 2.5 is one plain call, and the path on that call is the worktree.** A worktree-isolated Phase C agent is refused `(cd "$ROOT_REPO" && …)` ("too complex to verify that it stays inside the worktree") and `git -C "$ROOT_REPO" …` (issue #1411). It is also refused `merge-target-root.sh --repo-path … --pr-url https://github.com/…`: the `github` host makes that command name git in a form too complex to verify, so the root-main sync never ran (issue #2496). Do not paste the PR URL or a `git -C` of the root into this command. The URL stays in `WRAP_BOUND_PR_URL` or `WRAP_PR_URL`, already in the environment. When it is not, pass `--pr-owner`, `--pr-name` and `--pr-number` instead of a URL. `--repo-path` is `WRAP_SOURCE_PATH`, the worktree. `bound-main-sync.sh` re-checks that path and resolves the physical root. It runs `dirty-main-guard.sh` and `main-sync.sh --reset` only when that root is non-empty and exactly `WRAP_BOUND_ROOT`. A missing or different binding skips local mutation and reports `failed: bound clone unavailable or identity changed; local mutation skipped`. `.claude/scripts/worktree-isolation-guard.sh` accepts this call when that path is the worktree and rejects it when the path resolves outside; `git -C` aimed outside the worktree stays rejected. Full catalog: `.claude/reference/worktree-isolation-command-shapes.md` (issue #1470).
 
+**If `BOUND_MAIN_SYNC_SH` is empty, do not invoke it.** `resolve_script` leaves it empty when `bound-main-sync.sh` is not installed. Print the same two stdout lines the helper prints, both valued `unavailable`, and continue. A failed sync does not stop `/wrap` after the merge, and a missing helper does not either: do not `exit`.
+
+<!-- test-anchor: wrap-bound-main-sync-unavailable -->
+
+```bash
+printf '%s\n' 'QUARANTINE_STATUS=unavailable' 'MAIN_SYNC_STATUS=unavailable'
+```
+
+Run that printf only in the empty case. When `BOUND_MAIN_SYNC_SH` is set, run this one plain call instead, and do not also run the printf:
+
 <!-- test-anchor: wrap-bound-main-sync -->
 
 ```bash
 "$BOUND_MAIN_SYNC_SH" --repo-path "$WRAP_SOURCE_PATH"
 ```
 
-The script prints `QUARANTINE_STATUS=` and `MAIN_SYNC_STATUS=` on stdout. See `bound-main-sync.sh --help`, `main-sync.sh --help`, and `dirty-main-guard.sh --help` for the full contracts.
+Either command prints `QUARANTINE_STATUS=` and `MAIN_SYNC_STATUS=` on stdout. See `bound-main-sync.sh --help`, `main-sync.sh --help`, and `dirty-main-guard.sh --help` for the full contracts.
 
 **If `MAIN_SYNC_STATUS` starts with `aborted:`**: surface the full status line in the final report so the user can run `git log origin/main..main` against the root repo and decide. The PR merge has already succeeded — main-sync failure does not un-merge anything.
 

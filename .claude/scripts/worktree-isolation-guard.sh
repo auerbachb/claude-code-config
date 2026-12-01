@@ -3,9 +3,12 @@
 # In-repo check for the command shape /wrap Step 2.5 runs. The harness
 # classifier is external and is not this script. This script fails closed:
 # a command it cannot tokenize, or any path operand that resolves outside
-# the worktree, is refused. The executable itself (argv0) may live outside
-# the worktree; that is the plain script call issue #1411 allows. git -C,
-# --repo and --repo-path are path operands and are not.
+# the worktree, is refused. A symlink is followed to its target, so a link
+# whose own name stays inside does not count when the target does not. The
+# executable itself (argv0) may live outside the worktree; that is the plain
+# script call issue #1411 allows. git -C, --repo and --repo-path are path
+# operands and are not. A child body such as bash -c is not inspected; that
+# is the harness limit, and bash <file> remains the allowed multi-command shape.
 #
 # USAGE
 #   worktree-isolation-guard.sh --worktree ABSOLUTE_DIR --command COMMAND
@@ -171,11 +174,22 @@ tokenize() {
 }
 
 path_inside() {
-  local path="$1" physical="" parent base
+  local path="$1" physical="" parent base target hops=0
   [[ -n "$path" && "$path" != *$'\n'* ]] || return 1
   if [[ "$path" != /* ]]; then
     path="$WORKTREE_PHYS/$path"
   fi
+  while [[ -L "$path" ]]; do
+    hops=$((hops + 1))
+    [[ "$hops" -le 40 ]] || return 1
+    target=$(readlink "$path") || return 1
+    [[ -n "$target" && "$target" != *$'\n'* ]] || return 1
+    if [[ "$target" == /* ]]; then
+      path="$target"
+    else
+      path="$(dirname "$path")/$target"
+    fi
+  done
   if [[ -d "$path" ]]; then
     physical=$(cd "$path" && pwd -P) || return 1
   elif [[ -e "$path" ]]; then

@@ -85,6 +85,7 @@ MERGE_DOC="$ROOT/.claude/skills/merge/SKILL.md"
 WRAP_BIND=$(extract_skill_bash "$WRAP_DOC" wrap-merge-root-binding) || exit 1
 MERGE_BIND=$(extract_skill_bash "$MERGE_DOC" merge-merge-root-binding) || exit 1
 WRAP_SYNC=$(extract_skill_bash "$WRAP_DOC" wrap-bound-main-sync) || exit 1
+WRAP_UNAVAILABLE=$(extract_skill_bash "$WRAP_DOC" wrap-bound-main-sync-unavailable) || exit 1
 MERGE_SYNC=$(extract_skill_bash "$MERGE_DOC" merge-bound-main-sync) || exit 1
 
 # The real Step 2.5 bash, classified against a linked worktree. The physical
@@ -101,6 +102,16 @@ classify_step() {
 check 'Step 2.5 skill bash accepted for the worktree path' 0 "$(classify_step "$LINKED")"
 check 'Step 2.5 skill bash rejected for a path outside the worktree' 1 "$(classify_step "$A")"
 check 'Step 2.5 skill bash rejected for a symlink that leaves the worktree' 1 "$(classify_step "$LINKED/escape")"
+printf 'y\n' > "$A/outside-target"
+printf 'x\n' > "$LINKED/inside-file"
+ln -s "$A/outside-target" "$LINKED/file-escape"
+ln -s inside-file "$LINKED/inside-link"
+GUARD_RC=0
+"$ISO_GUARD" --worktree "$LINKED" --command "tool --repo-path \"$LINKED/file-escape\"" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
+check 'file symlink that leaves the worktree stays rejected' 1 "$GUARD_RC"
+GUARD_RC=0
+"$ISO_GUARD" --worktree "$LINKED" --command "tool --repo-path \"$LINKED/inside-link\"" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
+check 'file symlink that stays inside the worktree stays accepted' 0 "$GUARD_RC"
 GUARD_RC=0
 "$ISO_GUARD" --worktree "$LINKED" --command "git -C \"$LINKED\" status" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
 check 'git -C the worktree stays accepted' 0 "$GUARD_RC"
@@ -110,7 +121,7 @@ check 'git -C outside the worktree stays rejected' 1 "$GUARD_RC"
 GUARD_RC=0
 "$ISO_GUARD" --worktree "$LINKED" --command "git -C \"$LINKED\" status; git -C \"$A\" reset --hard" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
 check 'a compound git command that leaves the worktree stays rejected' 1 "$GUARD_RC"
-rm -f "$LINKED/escape"
+rm -f "$LINKED/escape" "$LINKED/file-escape" "$LINKED/inside-link" "$LINKED/inside-file" "$A/outside-target"
 MERGE_CLEANUP=$(extract_skill_bash "$MERGE_DOC" merge-bound-branch-cleanup) || exit 1
 CALLS="$TMP/calls"
 export CALLS
@@ -181,6 +192,11 @@ for SITE in wrap merge; do
         check 'wrap: missing bound root keeps the identity status' yes yes ;;
       *) check 'wrap: missing bound root keeps the identity status' 'bound clone unavailable' "$OUT" ;;
     esac
+    : > "$CALLS"
+    OUT=$(env -u BOUND_MAIN_SYNC_SH bash -c "$WRAP_UNAVAILABLE" 2>&1)
+    check 'wrap: missing helper prints both status lines' \
+      "$(printf 'QUARANTINE_STATUS=unavailable\nMAIN_SYNC_STATUS=unavailable')" "$OUT"
+    check 'wrap: missing helper does not quarantine or reset' '' "$(cat "$CALLS")"
   fi
   for STATUS in 'skipped: fixture' 'aborted: fixture'; do
     if [[ "$SITE" == wrap ]]; then
