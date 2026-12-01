@@ -16,6 +16,19 @@
 #     }
 #   }
 
+if [[ "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: post-merge-pull.sh
+
+PostToolUse hook. After a successful gh pr merge, pull main in the root
+repo and record the merged issue for the thread-boundary close hint.
+
+Reads the Claude Bash tool payload on stdin. Pass --help to print this
+text and exit 0.
+EOF
+  exit 0
+fi
+
 input=$(cat)
 
 command=$(echo "$input" | jq -r '.tool_input.command')
@@ -63,8 +76,44 @@ record_merged_issue() {
 import re, shlex, sys
 
 command = sys.argv[1] if len(sys.argv) > 1 else ""
+
+def separate_operators(text):
+    """Space-separate unquoted shell operators so `77||true` is two words."""
+    out = []
+    i = 0
+    n = len(text)
+    quote = ""
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("||", i) or text.startswith("&&", i):
+            out.append(" " + text[i:i + 2] + " ")
+            i += 2
+            continue
+        if ch in ";&|<>":
+            out.append(" " + ch + " ")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
 try:
-    tokens = shlex.split(command, posix=True)
+    tokens = shlex.split(separate_operators(command), posix=True)
 except ValueError:
     sys.stdout.write("status=skip\n")
     raise SystemExit(0)
@@ -75,6 +124,9 @@ redirect_re = re.compile(r"^[0-9]*[<>]")
 def is_stop(tok):
     return tok in separators or redirect_re.match(tok) is not None
 
+def is_assignment(tok):
+    return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) is not None
+
 start = None
 for i, tok in enumerate(tokens):
     if (
@@ -82,7 +134,7 @@ for i, tok in enumerate(tokens):
         and i + 2 < len(tokens)
         and tokens[i + 1] == "pr"
         and tokens[i + 2] == "merge"
-        and (i == 0 or tokens[i - 1] in separators)
+        and (i == 0 or tokens[i - 1] in separators or is_assignment(tokens[i - 1]))
     ):
         start = i + 3
         break
@@ -109,7 +161,7 @@ BOOLS = {
 }
 NUMBER_RE = re.compile(r"^[1-9][0-9]*$")
 URL_RE = re.compile(r"^https://[^/\s]+/.+/pull/([1-9][0-9]*)(?:[/?#].*)?$")
-BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9._+/-]*$")
 REPO_RE = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 def unsafe(tok):
@@ -221,18 +273,18 @@ PY
         delete_branch=*) delete_branch="${line#delete_branch=}" ;;
       esac
     done <<<"$parsed"
-  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*) ]]; then
-    # No Python: only the historical "number immediately after merge" form.
-    # Anything else is skipped rather than guessed from the cwd branch.
+  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)([^0-9]|$) ]]; then
+    # No Python: only a selector sitting immediately after `merge`. A URL or
+    # number later in the command, including a flag operand, is not a guess.
     parse_status="ok"
     kind="number"
     selector="${BASH_REMATCH[1]}"
     expect="$selector"
-  elif [[ "$command" =~ https://[^[:space:]]+/pull/([1-9][0-9]+) ]]; then
+  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+(https://[^[:space:]]+/pull/([1-9][0-9]*))($|[[:space:]]) ]]; then
     parse_status="ok"
     kind="url"
-    expect="${BASH_REMATCH[1]}"
-    selector="${BASH_REMATCH[0]}"
+    selector="${BASH_REMATCH[1]}"
+    expect="${BASH_REMATCH[2]}"
   fi
   [[ "$parse_status" == "ok" ]] || return 0
   if [[ "$kind" == "implicit" && "$delete_branch" == "1" ]]; then

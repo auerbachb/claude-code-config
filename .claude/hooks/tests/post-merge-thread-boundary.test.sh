@@ -64,6 +64,10 @@ case "$selector" in
     printf '%s\n' '{"state":"MERGED","number":61,"headRefName":"issue-6100-url","closingIssuesReferences":[{"number":6100}]}'
     exit 0
     ;;
+  _plus+lane)
+    printf '%s\n' '{"state":"MERGED","number":63,"headRefName":"_plus+lane","closingIssuesReferences":[{"number":6300}]}'
+    exit 0
+    ;;
   https://github.com/other/repo/pull/61|https://github.com/other/repo/pull/61/files)
     printf '%s\n' '{"state":"MERGED","number":61,"headRefName":"issue-6100-url","closingIssuesReferences":[{"number":6100}]}'
     exit 0
@@ -238,6 +242,12 @@ grep -F "selector=issue-4321-other" "$GH_CALLS" >/dev/null \
   || fail "branch selector was not viewed: $(cat "$GH_CALLS")"
 
 merge_case flags-tail "gh pr merge --squash 61 || true" 6100 61
+merge_case attached-or "gh pr merge 77||true" 2700 77
+merge_case env-prefix "GH_PROMPT_DISABLED=1 gh pr merge 77" 2700 77
+merge_case quoted-or 'gh pr merge -b "done||skip" 61' 6100 61
+merge_case branch-plus "gh pr merge _plus+lane" 6300 63
+grep -F "selector=_plus+lane" "$GH_CALLS" >/dev/null \
+  || fail "plus branch was not viewed: $(cat "$GH_CALLS")"
 merge_case flags-ambiguous "gh pr merge 77 61" "" ""
 merge_case flags-bad "gh pr merge bad" "" ""
 merge_case flags-nonum "gh pr merge nonum" "" ""
@@ -249,5 +259,21 @@ merge_case implicit-merged "gh pr merge --squash" 5555 55
 grep -F "selector= repo=" "$GH_CALLS" >/dev/null || fail "implicit lookup invented a selector: $(cat "$GH_CALLS")"
 merge_case implicit-delete "gh pr merge --squash --delete-branch" "" ""
 unset GH_IMPLICIT_JSON
+
+# No Python: a URL that is only a flag operand must not be recorded as the PR.
+nopy="$TMP/nopy"
+mkdir -p "$nopy"
+while IFS= read -r bin; do
+  base="${bin##*/}"
+  case "$base" in
+    python|python[0-9]|python[0-9].*) continue ;;
+  esac
+  ln -s "$bin" "$nopy/$base" 2>/dev/null || true
+done < <(find /usr/bin /bin -maxdepth 1 \( -type f -o -type l \) 2>/dev/null)
+saved_path="$PATH"
+PATH="$BIN:$nopy"
+merge_case nopy-body-url 'gh pr merge --body https://github.com/other/repo/pull/61 77' "" ""
+merge_case nopy-url "gh pr merge https://github.com/other/repo/pull/61" 6100 61
+PATH="$saved_path"
 
 printf '%s\n' "ok   — post-merge thread boundary"
