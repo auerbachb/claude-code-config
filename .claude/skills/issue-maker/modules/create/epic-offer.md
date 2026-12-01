@@ -45,7 +45,7 @@ A finished epic (`completed_at` a timestamp string) does not hold the slot. A ma
 
 With no receipt yet (`EPIC_OFFER=`), first run Step 9c's decline block: it clears only this session's tokens, so stamps an earlier failed attempt left behind are not counted against this offer, while other sessions' tokens stay counted. Then run Step 9c's repo-wide cap read as written. At `FREE == 0` (or an unreadable count) print Step 9c's deferral line; only with `EPIC_BOUND=none` add the clause `When work drains, start a new thread with /pm epic #<n> for the tracking parent.` (a bound or unreadable epic gets the deferral line alone). Nothing is stamped, recorded or offered; no chip is suggested in its place.
 
-Otherwise run Step 9c's offer-stamp block unchanged (it stamps every `runnable` row, exactly as an ordinary offer does), then record the offer in the same session — this receipt is what recovery reads:
+Otherwise record and stamp in this order. When `.epic_declined` has no entry for this repository, run Step 9c's offer-stamp block first — it stamps every `runnable` row, exactly as an ordinary offer does — then record the offer with `scope_chain_id` null. When `.epic_declined` already has an entry for this repository (a later parent after a decline, including a legacy declined receipt the gate just archived), mint `OFFER_TOKEN`, record the offer first so `scope_chain_id` is that parent's chain, then run the same stamp block. The stamp reads the pending receipt: a `scope_chain_id` writes the recorded token only onto that chain's `runnable` rows, and a null scope writes it onto every `runnable` row. This receipt is what recovery reads:
 
 <!-- test-anchor: issue-maker-epic-offer-record -->
 ```bash
@@ -54,9 +54,12 @@ Otherwise run Step 9c's offer-stamp block unchanged (it stamps every `runnable` 
 set_log "$MINE_DEF"'if .epic_offer != null and (.epic_offer.repository == $repo or .epic_offer.state == "offered" or .epic_offer.state == "thread")
     then error("an epic offer is already recorded; follow its state, or reconcile it in its own repository")
   elif ([.issues[] | epic_parent | select(.number == ($p|tonumber))] | length) != 1 then error("not a qualifying tracking parent from this session")
-  else .epic_offer = {parent:($p|tonumber), repository:$repo, state:"offered", offer_token:$tok,
+  else ([.issues[] | epic_parent | select(.number == ($p|tonumber))][0]) as $parent
+    | (any((.epic_declined // [])[]; .repository == $repo)) as $reoffer
+    | .epic_offer = {parent:($p|tonumber), repository:$repo, state:"offered", offer_token:$tok,
     bound_epic:(if $bound == "" or $bound == "none" then null else $bound end),
-    offered_at:$ts} end' \
+    offered_at:$ts,
+    scope_chain_id:(if $reoffer then ($parent.chain.chain_id // null) else null end)} end' \
   --arg repo "$REPO" --arg p "$EPIC_PARENT" --arg tok "$OFFER_TOKEN" --arg bound "${EPIC_BOUND:-}" \
   --arg ts "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" || exit 1
 ```
@@ -68,22 +71,26 @@ A failed write stops before the question; the stamps it followed are ordinary of
 <!-- test-anchor: issue-maker-epic-offer-refresh -->
 ```bash
 [ "${EPIC_BOUND+set}" = set ] || { echo "HOLD: re-run section 1's bound-epic read before the refresh" >&2; exit 1; }
-set_log "$MINE_DEF"'if .epic_offer == null or .epic_offer.repository != $repo or .epic_offer.state != "offered" then error("no open epic offer to refresh")
+: "${EPIC_PARENT:?refresh the offer recorded for this parent}"
+set_log "$MINE_DEF"'if .epic_offer == null or .epic_offer.repository != $repo or .epic_offer.state != "offered" or .epic_offer.parent != ($p|tonumber) then error("no open epic offer to refresh")
   else .epic_offer.bound_epic = (if $bound == "" or $bound == "none" then null else $bound end)
-    | .epic_offer.offer_token as $tok | (.issues[] | runnable | select(.chip_task_id == null) | .chip_task_id) = $tok end' \
-  --arg repo "$REPO" --arg bound "$EPIC_BOUND" || exit 1
+    | .epic_offer.offer_token as $tok | .epic_offer.scope_chain_id as $cid
+    | (.issues[] | runnable | select(.chip_task_id == null) | select($cid == null or ((.chain.chain_id // "") == $cid)) | .chip_task_id) = $tok end' \
+  --arg repo "$REPO" --arg bound "$EPIC_BOUND" --arg p "$EPIC_PARENT" || exit 1
 ```
 
 ## 3. Ask
 
-Ask once through `AskUserQuestion` (vehicle `ask-menu.md`; typed prose only when headless), recommended option first. Name the parent, its planned and not-yet-cut counts, the inline tier from Step 9b with its model step-up warning, and the issues an inline run would cover, in filing order. When the gate printed `EPIC_LATER=`, name those parents in one line as next after this epic finishes (`/pm epic #<m>`); a repo runs one epic thread at a time, so there is never a second thread option.
+Ask once for this parent through `AskUserQuestion` (vehicle `ask-menu.md`; typed prose only when headless), recommended option first. Name the parent, its planned and not-yet-cut counts, the inline tier from Step 9b with its model step-up warning, and the issues an inline run would cover, in filing order. When the gate printed `EPIC_LATER=`, name those parents in one line as next after this epic finishes (`/pm epic #<m>`); a repo runs one epic thread at a time, so there is never a second thread option.
 
 - **No epic bound** (`EPIC_BOUND=none`): `"New thread: /pm epic #{N} (Recommended)"`, `"Run {K} issue(s) inline here"`, `"Leave them filed"`.
 - **An epic already bound, or unreadable**: say `Epic #{M} already has the /pm epic thread for this repo` (or `could not read this repo's bound epic`), then `"Run {K} issue(s) inline here (Recommended)"`, `"Leave them filed"` — start `/pm epic #{N}` later, once #{M} finishes. No thread option.
 
 Rapid-fire, one line, keeping Step 9b's step-up warning: `Epic #{N} plans {P} children ({U} not yet cut) — new /pm epic thread (recommended), inline here — {TIER} ({MODEL}/{EFFORT}), or leave filed?`; with an epic bound or unreadable, `Epic #{M} holds this repo's /pm epic thread — run {K} inline here — {TIER} ({MODEL}/{EFFORT}) (recommended), or leave filed?`
 
-**Issues outside the epic.** When the session also filed `runnable` rows that are not on the parent's chain, the inline option covers all of them, as today, and the thread option covers only the parent's children. Say so in the question, naming the others: after a thread answer they stay filed with no pending offer, and the next step for them is `/subagent #x …` here or a fresh `/issue-maker` offer.
+**Issues outside the epic.** When `scope_chain_id` is null and the session also filed `runnable` rows that are not on the parent's chain, the inline option covers all of them, as today, and the thread option covers only the parent's children. Say so in the question, naming the others: after a thread answer they stay filed with no pending offer, and the next step for them is `/subagent #x …` here or a fresh `/issue-maker` offer.
+
+**Re-offer after a decline.** When the recorded receipt's `scope_chain_id` is set, the inline option lists only that chain's runnable children and names this tracking parent as tracking-only. Do not name an earlier chain, or any standalone row, as inline coverage.
 
 ## 4. Record the answer
 
@@ -103,6 +110,13 @@ set_log "$MINE_DEF"'if .epic_offer == null or .epic_offer.repository != $repo or
   elif .epic_offer.state == "offered" and ([.issues[] | epic_parent | select(.number == ($p|tonumber))] | length) != 1
     then error("tracking parent no longer qualifies")
   else .epic_offer.state = $a | .epic_offer.answered_at = $ts
+    | if $a == "declined" then
+        ([.issues[] | select(same_repo and .number == ($p|tonumber)) | .chain.chain_id // empty] | first // null) as $cid
+        | .epic_declined = ((.epic_declined // []) as $d
+            | if any($d[]; .repository == $repo and (.parent == ($p|tonumber) or (((.chain_id // "") != "") and $cid != null and .chain_id == $cid)))
+              then $d
+              else $d + [{repository:$repo, parent:($p|tonumber), chain_id:$cid, declined_at:$ts}] end)
+      else . end
     | if $a == "inline" then . else (.issues[] | mine | .chip_task_id) = null end end' \
   --arg repo "$REPO" --arg p "$EPIC_PARENT" --arg a "$EPIC_ANSWER" --arg ts "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" || exit 1
 ```
@@ -110,16 +124,16 @@ set_log "$MINE_DEF"'if .epic_offer == null or .epic_offer.repository != $repo or
 Then, by answer:
 
 - **`inline`** — run Step 9c's **On yes** acceptance block with `USER_ACCEPTED=true`, the `/subagent` invocation, and the post-success receipt, unchanged. The recorded `inline` answer is the user's yes.
-- **`declined`** — the write above already cleared the offer tokens, as Step 9c's decline does. Leave everything filed; say once that `/pm epic #{N}` in a new thread is still the way to run it later.
+- **`declined`** — the write above already cleared the offer tokens, as Step 9c's decline does, and recorded this parent on `.epic_declined`. The decline applies to this parent only; a later, different epic parent gets its own question. Leave everything filed; `/pm epic #{N}` in a new thread is still the way to run this parent later.
 - **`thread`** — the write cleared this offer's inline stamps. Load `offer:handoff` with `HANDOFF_EPIC_PARENT={N}` and follow it from its cap check: reservation, frozen payload, `spawn_task` or printed block. Its payload is the epic variant (that module). The user's pick is the explicit request that module requires.
 
 ## 5. Recovery
 
-The gate prints `EPIC_OFFER_STATE=<state> PARENT=<n>` while a receipt exists. Never ask again or re-stamp; resume by state:
+The gate prints `EPIC_OFFER_STATE=<state> PARENT=<n>` while a receipt exists. Resume by state. Never ask again or re-stamp an answered receipt (`inline`, `thread`, or `declined`). An `offered` receipt is refreshed, then re-asked. Entries in `.epic_declined` are answered; never replay them.
 
 | State | Next step |
 |-------|-----------|
-| `offered` | Re-run section 1, then the refresh block (it stores the fresh `bound_epic` and stamps rows filed since; no new record), then ask section 3's question again from the recorded parent and the refreshed binding. A failed refresh stops before the question. A parent retracted meanwhile was already dropped by the gate, and the ordinary offer runs. |
+| `offered` | Re-run section 1, then the refresh block (it stores the fresh `bound_epic` and stamps rows filed since on this receipt's scope; no new record), then ask section 3's question again from the recorded parent and the refreshed binding. A failed refresh stops before the question. A parent retracted meanwhile was already dropped by the gate, and the ordinary offer runs. |
 | `inline` | `.inline_checkpoint` set → Step 9c reconciliation only. `offer_accepted` → done. Neither → run the acceptance block from the recorded answer. |
 | `thread` | `.handoff_checkpoint` set → `offer:handoff` reconciliation only, never a second reservation. None → load `offer:handoff` fresh with `HANDOFF_EPIC_PARENT`, or, when it stopped on a bound epic or the user now picks inline, record `EPIC_ANSWER=inline` and continue as `inline`. |
-| `declined` | Nothing to run. A chip later is the on-request path. |
+| `declined` | Nothing to run for this parent. Then rerun the Step 9c gate: a different undeclined qualifying parent filed later is offered, and this parent is not asked again. |
