@@ -294,14 +294,14 @@ THREAD_BOUNDARY_GATE_DROP_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --iss
 dropper=$!
 gate="$lockdir.reclaim"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
-  [[ -d "$gate/closed" ]] && break
+  [[ -d "$gate.closed" ]] && break
   sleep 0.05
 done
-[[ -d "$gate/closed" ]] || fail "dead-gate claim was not taken"
+[[ -d "$gate.closed" ]] || fail "dead-gate claim was not taken"
 "$SCRIPT" note-merge --session "$sid" --issue 25 >/dev/null &
 other=$!
 sleep 0.4
-[[ -d "$gate/closed" ]] || fail "second waiter removed a claimed gate"
+[[ -d "$gate.closed" ]] || fail "second waiter removed a claimed gate"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
   || fail "second waiter took the lock during a claimed drop"
 kill "$other" 2>/dev/null || true
@@ -309,5 +309,40 @@ wait "$other" 2>/dev/null || true
 wait "$dropper" || fail "dead-gate dropper failed"
 jq -e '.last_merged_issue == 24' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "claimed dead gate recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
+# A live pid written while the dropper is paused must keep the gate and the lock.
+sid="reclaim-owner-arrives"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.reclaim"
+printf '%s\n' 999999 >"$lockdir/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1)); os.utime(sys.argv[2], (1, 1))' "$lockdir" "$lockdir.reclaim"
+THREAD_BOUNDARY_GATE_DROP_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 26 >/dev/null &
+dropper=$!
+gate="$lockdir.reclaim"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -s "$gate.closed/pid" ]] && break
+  sleep 0.05
+done
+[[ -s "$gate.closed/pid" ]] || fail "dropper did not claim the pidless gate"
+printf '%s\n' "$$" >"$gate/pid"
+sleep 2.5
+[[ -d "$gate" ]] || fail "dropper removed a gate whose owner had appeared"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "dropper took the lock after its owner appeared"
+kill "$dropper" 2>/dev/null || true
+wait "$dropper" 2>/dev/null || true
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "owner-arrives drop recorded a merge"
+
+# A claimer that died inside gate/closed does not wedge the stale lock.
+sid="reclaim-dead-closed"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.reclaim" "$lockdir.reclaim.closed"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' 999999 >"$lockdir.reclaim/pid"
+printf '%s\n' 999999 >"$lockdir.reclaim.closed/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+run note-merge --session "$sid" --issue 27 >/dev/null
+jq -e '.last_merged_issue == 27' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "dead closed claim was not recovered"
 
 printf '%s\n' "ok   — thread-boundary.sh"

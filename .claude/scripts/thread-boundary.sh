@@ -212,35 +212,61 @@ _gate_is_ours() {
   return 0
 }
 
-# One waiter may move a dead gate aside. mkdir of gate/closed is the claim:
-# a second waiter that also observed the dead pid cannot remove a replacement
-# created after the first waiter took the claim.
+# Take the sibling claim directory. It is not inside the gate: creating it
+# must not refresh the gate mtime, or a pidless gate would stop looking stale.
+# A dead claim is moved aside by one waiter. The pid is written before return.
+_take_closed() {
+  local closed="$1" aside
+  if mkdir "$closed" 2>/dev/null; then
+    printf '%s\n' "$$" >"$closed/pid" 2>/dev/null || true
+    return 0
+  fi
+  if ! lock_is_stale "$closed"; then
+    return 1
+  fi
+  aside="${closed}.aside.$$-$RANDOM"
+  if ! mv "$closed" "$aside" 2>/dev/null; then
+    return 1
+  fi
+  rm -rf "$aside" 2>/dev/null || true
+  if ! mkdir "$closed" 2>/dev/null; then
+    return 1
+  fi
+  printf '%s\n' "$$" >"$closed/pid" 2>/dev/null || true
+  return 0
+}
+
+# One waiter may move a dead gate aside. The claim records this process.
+# The rename runs only when the gate's pid file is still the one just checked,
+# so an owner that appears during the pause keeps the gate.
 _drop_stale_gate() {
-  local gate="$1" aside hold
+  local gate="$1" claim="${1}.closed" aside hold snap now
   [[ -d "$gate" ]] || return 1
   if ! lock_is_stale "$gate"; then
     return 1
   fi
-  if ! mkdir "$gate/closed" 2>/dev/null; then
+  if ! _take_closed "$claim"; then
     return 1
   fi
   if ! lock_is_stale "$gate"; then
-    rmdir "$gate/closed" 2>/dev/null || true
+    rm -rf "$claim" 2>/dev/null || true
     return 1
   fi
+  snap=$(cat "$gate/pid" 2>/dev/null || true)
   hold="${THREAD_BOUNDARY_GATE_DROP_HOLD_SEC:-}"
   if [[ "$hold" =~ ^[0-9]+$ ]] && [[ "$hold" -le 30 ]]; then
     sleep "$hold"
   fi
-  if ! lock_is_stale "$gate"; then
-    rmdir "$gate/closed" 2>/dev/null || true
+  now=$(cat "$gate/pid" 2>/dev/null || true)
+  if [[ "$now" != "$snap" ]] || ! lock_is_stale "$gate"; then
+    rm -rf "$claim" 2>/dev/null || true
     return 1
   fi
   aside="${gate}.aside.$$-$RANDOM"
   if mv "$gate" "$aside" 2>/dev/null; then
-    rm -rf "$aside" 2>/dev/null || true
+    rm -rf "$aside" "$claim" 2>/dev/null || true
   else
-    rmdir "$gate/closed" 2>/dev/null || true
+    rm -rf "$claim" 2>/dev/null || true
   fi
   return 1
 }
@@ -251,15 +277,16 @@ reclaim_stale() {
     _drop_stale_gate "$gate" || true
     return 1
   fi
+  # The pid lands before the start-time lookup. That lookup spawns processes,
+  # and a pidless gate is reclaimable once it is five seconds old.
+  printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
   start=$(proc_start_epoch "$$" || true)
   if [[ "$start" =~ ^[0-9]+$ ]]; then
     printf '%s\n%s\n' "$$" "$start" >"$gate/pid" 2>/dev/null || true
-  else
-    printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
   fi
   if lock_is_stale "$lock"; then
-    # The pause is after the decision to take the lock. The rename runs only
-    # if this process still owns the gate and the lock is still stale.
+    # The pause is before the rename. The rename runs only if this process
+    # still owns the gate and the lock is still the one just checked.
     hold="${THREAD_BOUNDARY_RECLAIM_HOLD_SEC:-}"
     if [[ "$hold" =~ ^[0-9]+$ ]] && [[ "$hold" -le 30 ]]; then
       sleep "$hold"
