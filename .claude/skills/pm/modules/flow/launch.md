@@ -41,7 +41,7 @@ start no new pipeline from this batch. Keep the ranked plan and finish
 already-running work.
 <!-- pm-routing:end -->
 
-Before each launch, re-read this session's epic. Rank and launch can sit on different sides of a claim change. This check is extracted-block coverage of that window, not an end-to-end agent run.
+Before each launch, re-read this session's epic and set `EPIC_LAUNCH_ISSUES` to the space-separated issue numbers about to start. Rank and launch can sit on different sides of a claim change, including a child leaving the epic while it stays open. This check is extracted-block coverage of that window, not an end-to-end agent run.
 
 <!-- test-anchor: pm-epic-launch-recheck -->
 ```bash
@@ -49,7 +49,26 @@ if [[ -n "${EPIC_NUMBER:-}" ]]; then
   EPIC_LAUNCH_RC=0
   EPIC_LAUNCH_STATUS=$("$PM_EPIC_SH" binding 2>/dev/null) || EPIC_LAUNCH_RC=$?
   case "$EPIC_LAUNCH_STATUS" in
-    "active $EPIC_NUMBER") ;;
+    "active $EPIC_NUMBER")
+      if [[ -n "${EPIC_LAUNCH_ISSUES:-}" ]]; then
+        EPIC_CHILD_RC=0
+        EPIC_CHILD_JSON=$("$PM_EPIC_SH" children "${REPO_KEY:-}" "$EPIC_NUMBER" 2>/dev/null) || EPIC_CHILD_RC=$?
+        if [[ "$EPIC_CHILD_RC" -ne 0 || -z "$EPIC_CHILD_JSON" ]]; then
+          echo "paused (epic #$EPIC_NUMBER children unreadable before launch)"
+          EPIC_LAUNCH_HOLD=true
+        else
+          EPIC_LAUNCH_ISSUES=$(jq -nr --argjson doc "$EPIC_CHILD_JSON" --arg issues "$EPIC_LAUNCH_ISSUES" '
+            ($issues | split(" ") | map(select(test("^[1-9][0-9]*$")) | tonumber)) as $want
+            | [($doc.children // [])[] | .number] as $have
+            | [$want[] | select(. as $n | $have | index($n))] | join(" ")
+          ' 2>/dev/null) || EPIC_LAUNCH_ISSUES=""
+          if [[ -z "$EPIC_LAUNCH_ISSUES" ]]; then
+            echo "paused (epic #$EPIC_NUMBER no longer includes the ranked issues)"
+            EPIC_LAUNCH_HOLD=true
+          fi
+        fi
+      fi
+      ;;
     *)
       echo "paused (epic #$EPIC_NUMBER changed before launch — ${EPIC_LAUNCH_STATUS:-unreadable})"
       EPIC_LAUNCH_HOLD=true ;;

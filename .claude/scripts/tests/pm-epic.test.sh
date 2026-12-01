@@ -933,6 +933,24 @@ launch_hold=$(BIND_STATUS="$TMP/bind-status" BIND_RC="$TMP/bind-rc" EPIC_NUMBER=
   bash -c "$LAUNCH; printf '%s\n' \"\${EPIC_LAUNCH_HOLD:-no}\"")
 check_contains "launch: a changed binding pauses" "changed before launch" "$launch_hold"
 check_contains "launch: the pause holds the launch" "true" "$launch_hold"
+cat > "$TMP/bin/child-stub" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = binding ]; then printf '%s\n' "active 40"; exit 0; fi
+if [ "${1:-}" = children ]; then printf '%s\n' '{"children":[{"number":40}]}'; exit 0; fi
+exit 99
+STUB
+chmod +x "$TMP/bin/child-stub"
+launch_hold=$(EPIC_NUMBER=40 EPIC_LAUNCH_ISSUES="41" REPO_KEY=acme/w PM_EPIC_SH="$TMP/bin/child-stub" \
+  bash -c "$LAUNCH; printf '%s\n' \"\${EPIC_LAUNCH_HOLD:-no}\"")
+check_contains "launch: a removed child holds the launch" "no longer includes" "$launch_hold"
+launch_kept=$(EPIC_NUMBER=40 EPIC_LAUNCH_ISSUES="40 41" REPO_KEY=acme/w PM_EPIC_SH="$TMP/bin/child-stub" \
+  bash -c "$LAUNCH; printf '%s\n' \"\${EPIC_LAUNCH_HOLD:-no} \${EPIC_LAUNCH_ISSUES}\"")
+check_eq "launch: a surviving child stays and the removed one drops" "no 40" "$launch_kept"
+jq '.repos["acme/w"].epics = {"sess-a":{"number":12}} | .repos["acme/w"].epic = null' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" binding 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "binding: a slot with no set_at is unreadable" "11" "$EPIC_RC"
+check_eq "binding: the status is unreadable" "unreadable" "$EPIC_OUT"
 ABANDON=$(block pm-epic-wave-abandon)
 jq '.repos["acme/w"].epics = {"sess-a":{"number":60,"set_at":"t"}} | .repos["acme/w"].epic = null' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
 CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a PM_EPIC_SH="$SCRIPT" EPIC_NUMBER=60 bash -c "$ABANDON" >/dev/null

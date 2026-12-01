@@ -1180,6 +1180,9 @@ bind_read() {
       elif ((field("completed_at")|type) == "null") then "active"
       elif ((field("completed_at")|type) == "string") then "completed"
       else "bad" end;
+    def slot_kind:
+      (kind) as $k
+      | if $k == "active" and ((field("set_at")|type) != "string") then "bad" else $k end;
     def legacy_kind:
       if . == null then "absent"
       else (kind) as $k | if $k == "active" or $k == "completed" then $k else "bad" end end;
@@ -1188,7 +1191,7 @@ bind_read() {
     | (if ($repo|has("epics")) then $repo.epics else null end) as $epics
     | (if $epics == null then {slots:[], epics_bad:false}
        elif ($epics|type) != "object" then {slots:[], epics_bad:true}
-       else ([ $epics | to_entries[] | {sid:.key, kind:(.value|kind), number:(.value|field("number")), json:.value} ]) as $slots
+       else ([ $epics | to_entries[] | {sid:.key, kind:(.value|slot_kind), number:(.value|field("number")), json:.value} ]) as $slots
             | {slots:$slots, epics_bad: any($slots[]; .kind == "bad")} end) as $map
     | {
         legacy_kind: ($legacy|legacy_kind),
