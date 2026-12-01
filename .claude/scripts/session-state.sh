@@ -1961,7 +1961,11 @@ migrate(\$__pathmap; \$__unknown)"
     # active_agents attribution (issue #687). Spawn stamps owner_repo (issue
     #   #2589); a null or absent value means unknown ownership. The projection
     #   itself is unchanged:
-    #   1. Honor an explicit .owner_repo when present (exact match).
+    #   1. Honor an explicit .owner_repo when present. The scope key is already
+    #      lowercased, and GitHub repo names are not case-sensitive, so the
+    #      tag is compared the same way (issue #2589). A mixed-case tag such
+    #      as Org/A stays on the org/a board instead of being dropped while
+    #      the cap still counts it.
     #   2. Else keep an entry with no .pr (unattributable).
     #   3. Else correlate by PR number: keep UNLESS .pr is tracked by some OTHER
     #      repo ($otherpr = every PR key under a real repo != this one). The
@@ -1982,7 +1986,8 @@ migrate(\$__pathmap; \$__unknown)"
     | if type != \"object\" then {} else . end
     | with_entries(select(.value | type == \"object\"
         and (
-        if (.owner_repo != null) then (.owner_repo == \$__rk)
+        if ((.owner_repo | type) == \"string\") then ((.owner_repo | ascii_downcase) == \$__rk)
+        elif (.owner_repo != null) then false
         elif (.pr == null) then true
         else ((.pr | tostring) as \$p | (\$otherpr | index(\$p)) == null)
         end

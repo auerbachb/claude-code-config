@@ -331,6 +331,15 @@ check_eq "ambiguous same-PR agent dropped; owner_repo attributed exactly (org/a)
 check_eq "collision: org/a prs still scoped to its own PR 84 entry" '{"84":{"phase":"A"}}' "$(jq -c '.prs' <<<"$VIEW_COLLIDE_A")"
 VIEW_COLLIDE_B="$(run --repo org/b --session-view)"
 check_eq "reciprocal: org/b keeps only its owner_repo-tagged agent" '["tagged-b"]' "$(jq -c '[.active_agents[].id]' <<<"$VIEW_COLLIDE_B")"
+# The cap folds case. The scoped view has to as well, or Org/A is charged
+# against org/a and missing from that repo's board (issue #2589).
+cat > "$STATE_FILE" <<'JSON'
+{"active_agents":{"mixed":{"id":"mixed","owner_repo":"Org/A"}}}
+JSON
+VIEW_CASE="$(run --repo org/a --session-view)"
+check_eq "mixed-case owner_repo stays on the lowercase scope" '["mixed"]' "$(jq -c '[.active_agents[].id]' <<<"$VIEW_CASE")"
+VIEW_CASE_B="$(run --repo org/b --session-view)"
+check_eq "mixed-case owner_repo is not shown on a different repo" '[]' "$(jq -c '[.active_agents[].id]' <<<"$VIEW_CASE_B")"
 
 echo
 echo "== --session-view: legacy flat file is migrated in memory then scoped =="
