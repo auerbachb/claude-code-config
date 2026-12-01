@@ -341,7 +341,7 @@ For each issue still offered as a chip:
 - **`cwd`** — repo root.
 - **Model and effort lines** (`**Model:** {MODEL} — {REASON}` then `**Effort:** {LEVEL} — {REASON}`) — infer both from the issue's signals with the Heavy/Standard/Light mapping in `issue-maker/references/tier-inference.md`. Both lines appear **both** inside the chip prompt and in the visible summary, because a card cannot reliably preset either control (`chip-launching.md`).
 
-Print only the short summary per issue. A failed live card tool call falls back to a printed block **for that issue alone**; the rest of the wave keeps its chips. Every issue in the wave ends with exactly one of: a chip, or a printed block — never both, never neither.
+Print only the short summary per issue. A failed live card tool call falls back to a printed block **for that issue alone**; the rest of the wave keeps its chips. Every issue in the wave ends with exactly one of: a chip, a printed block, or deferred with neither — never both. Exit 7 from `chip-offer-registry.sh --reserve` defers that issue and prints no block.
 
 ---
 
