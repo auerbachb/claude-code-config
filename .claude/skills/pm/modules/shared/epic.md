@@ -17,6 +17,10 @@ PM_EPIC_SH=$(resolve_script pm-epic.sh || true)
 
 Runs once, as Step 0d: after Step 0c and before the Step 1 gate (on a `/pm day` arming invocation, after 2D.1, so a refused ownership check files nothing and edits no parent), when argument parsing set `EPIC_ARG=true`. `EPIC_NUMBER` already passed `pm-epic.sh parse-arg`.
 
+The binding is per session, at `.repos[<key>].epics[<session>]` (`pm-epic.sh` binding verbs). One session holds each epic. A second session that names the same epic is refused before `scope-init`, `wave-open`, or `record`, so two threads cannot both cut the first wave. `refill.scope` stays per repository: it is a human narrowing, and this session's open children are intersected with it.
+
+When argument parsing set `EPIC_TAKEOVER=true` (`/pm epic #N takeover`), run the Takeover block instead of Bind. Age never authorizes a takeover.
+
 <!-- test-anchor: pm-epic-bind -->
 ```bash
 EPIC_JSON=""; EPIC_RC=0
@@ -26,52 +30,123 @@ if [[ -z "${PM_EPIC_SH:-}" || -z "$REPO_KEY" ]]; then
 else
   EPIC_JSON=$("$PM_EPIC_SH" children "$REPO_KEY" "$EPIC_NUMBER") || EPIC_RC=$?
 fi
-case "$EPIC_RC" in
-  0) NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-     if "$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].epic={\"number\":$EPIC_NUMBER,\"set_at\":\"$NOW\"}"; then
-       jq -r '"Epic #\(.epic) — \(.title): \(.open | length) of \(.children | length) children open (\(.open | map("#\(.)") | join(", ")))"' <<< "$EPIC_JSON"
-     else
-       echo "ERROR: epic #$EPIC_NUMBER could not be saved to session state — nothing launched"; EPIC_RC=1
-     fi ;;
-  3) echo "ERROR: /pm epic #$EPIC_NUMBER — no such issue in ${REPO_KEY:-this repo}; nothing launched" ;;
-  4) echo "ERROR: /pm epic #$EPIC_NUMBER is closed; nothing launched" ;;
-  5) EPIC_NEEDS_WAVE=true ;;   # childless: §Waves cuts the first wave, then this block runs again
-  6) echo "ERROR: /pm epic #$EPIC_NUMBER lists children GitHub cannot find ($(jq -r '[.missing[] | "#\(.)"] | join(", ")' <<< "$EPIC_JSON")) — fix the parent's list; nothing launched" ;;
-  *) echo "ERROR: /pm epic #$EPIC_NUMBER — its children could not be read; nothing launched" ;;
-esac
+if [[ "$EPIC_RC" == 0 || "$EPIC_RC" == 5 ]]; then
+  EPIC_CLAIM_RC=0
+  EPIC_CLAIM_LINE=$("$PM_EPIC_SH" claim "$EPIC_NUMBER") || EPIC_CLAIM_RC=$?
+  case "$EPIC_CLAIM_RC" in
+    0) if [[ "$EPIC_RC" == 0 ]]; then
+         jq -r '"Epic #\(.epic) — \(.title): \(.open | length) of \(.children | length) children open (\(.open | map("#\(.)") | join(", ")))"' <<< "$EPIC_JSON"
+       else
+         EPIC_NEEDS_WAVE=true
+       fi ;;
+    8) echo "ERROR: epic #$EPIC_NUMBER is already bound by another session — nothing launched. Run /pm epic #$EPIC_NUMBER takeover and confirm the session it names."; EPIC_RC=8 ;;
+    9) echo "ERROR: no usable session id: cannot bind epic #$EPIC_NUMBER — nothing launched"; EPIC_RC=9 ;;
+    11) echo "ERROR: epic #$EPIC_NUMBER binding is unreadable — nothing launched"; EPIC_RC=11 ;;
+    *) echo "ERROR: epic #$EPIC_NUMBER could not be saved to session state — nothing launched"; EPIC_RC=1 ;;
+  esac
+else
+  case "$EPIC_RC" in
+    3) echo "ERROR: /pm epic #$EPIC_NUMBER — no such issue in ${REPO_KEY:-this repo}; nothing launched" ;;
+    4) echo "ERROR: /pm epic #$EPIC_NUMBER is closed; nothing launched" ;;
+    6) echo "ERROR: /pm epic #$EPIC_NUMBER lists children GitHub cannot find ($(jq -r '[.missing[] | "#\(.)"] | join(", ")' <<< "$EPIC_JSON")) — fix the parent's list; nothing launched" ;;
+    *) echo "ERROR: /pm epic #$EPIC_NUMBER — its children could not be read; nothing launched" ;;
+  esac
+fi
 ```
 
-Any exit but `0` or `5` is that one line and the end of the invocation: mark `0 failed (epic #N: <reason>)`, finish the receipt, rank nothing, claim nothing, launch nothing, and leave any stored epic untouched. `sub_issues: "unavailable"` in the JSON is not a failure: the checklist and task list stand, and the bind line may add `(sub-issues unreadable)`.
+Any exit but `0` or `5` is that one line and the end of the invocation: mark `0 failed (epic #N: <reason>)`, finish the receipt, rank nothing, claim nothing, launch nothing, and leave every other session's slot and the legacy repo value untouched. `sub_issues: "unavailable"` in the JSON is not a failure: the checklist and task list stand, and the bind line may add `(sub-issues unreadable)`.
 
-After exit `0`, and on exit `5` (`EPIC_NEEDS_WAVE=true`), run §Waves before ranking: its scope check, then its wave check. A childless epic gets its first wave there and this Bind block runs again, now finding children. A scope record that cannot be read or written ends the invocation for every epic (§Waves, scope check step 5). Once the record exists, a wave that files nothing (no clean seam, a refused or failed child write) ends a childless epic's invocation with §Waves' one line, nothing launched and no epic stored, while an epic that already has children binds and works them.
+`claim` runs before any parent edit, including on a childless epic (exit `5`). After exit `0`, and on exit `5` (`EPIC_NEEDS_WAVE=true`), run §Waves before ranking: its scope check, then its wave check. A childless epic gets its first wave there. Do not run this Bind block again for that wave: the claim is already held. A scope record that cannot be read or written ends the invocation for every epic (§Waves, scope check step 5). A childless wave that files nothing releases the claim and ends the invocation with §Waves' one line and nothing launched:
 
-**A plain cold start ends the epic.** A cold start (`PM_ENTRY_MODE=cold`) with no `epic` argument is the operator asking for the whole backlog: clear a stored epic with `--set ".repos[\"$REPO_KEY\"].epic=null"` and say `Epic #N scope cleared — working the whole backlog.` when one was set. Resume, `/pm day resume`, day ticks and refill never clear it.
+<!-- test-anchor: pm-epic-wave-abandon -->
+```bash
+EPIC_UNBIND_RC=0
+"$PM_EPIC_SH" unbind >/dev/null || EPIC_UNBIND_RC=$?
+if [[ "$EPIC_UNBIND_RC" -ne 0 ]]; then
+  echo "DEGRADED: epic #$EPIC_NUMBER filed nothing but the claim could not be released"
+fi
+```
+
+An epic that already has children keeps the claim and works them.
+
+**A plain cold start ends this session's epic.** A cold start (`PM_ENTRY_MODE=cold`) with no `epic` argument is the operator asking for the whole backlog in this session. It clears only this session's slot. Other sessions' slots and the legacy `.repos[<key>].epic` value stay. Resume, `/pm day resume`, day ticks and refill never clear it. With no usable session id, skip the clear: nothing could have been bound.
+
+<!-- test-anchor: pm-epic-cold-clear -->
+```bash
+EPIC_BEFORE_RC=0
+EPIC_BEFORE=$("$PM_EPIC_SH" binding 2>/dev/null) || EPIC_BEFORE_RC=$?
+if [[ "$EPIC_BEFORE_RC" -eq 9 ]]; then
+  :
+else
+  EPIC_CLEAR_RC=0
+  "$PM_EPIC_SH" unbind >/dev/null 2>&1 || EPIC_CLEAR_RC=$?
+  if [[ "$EPIC_CLEAR_RC" -eq 0 ]]; then
+    echo "Epic scope cleared for this session — working the whole backlog."
+    case "$EPIC_BEFORE" in
+      legacy-pending\ *) echo "Epic #${EPIC_BEFORE#legacy-pending } is still recorded from an older version. This session will not work it unless you run /pm epic #${EPIC_BEFORE#legacy-pending }." ;;
+      active\ *|completed\ *) ;;
+    esac
+  elif [[ "$EPIC_CLEAR_RC" -ne 9 ]]; then
+    echo "DEGRADED: this session's epic binding could not be cleared"
+  fi
+fi
+```
+
+#### Takeover (`/pm epic #N takeover`)
+
+Show the line from `bound-by`, then ask. Set `EPIC_TAKEOVER_CONFIRM=yes`, `EPIC_TAKEOVER_FROM` and `EPIC_TAKEOVER_SLOT` only from the operator's yes and from that exact line. Anything else binds nothing.
+
+<!-- test-anchor: pm-epic-takeover -->
+```bash
+EPIC_TAKEOVER_RC=0
+EPIC_TAKEOVER_LINE=$("$PM_EPIC_SH" bound-by "$EPIC_NUMBER") || EPIC_TAKEOVER_RC=$?
+printf 'takeover target: %s\n' "$EPIC_TAKEOVER_LINE"
+if [[ "$EPIC_TAKEOVER_RC" -ne 0 || "${EPIC_TAKEOVER_CONFIRM:-}" != yes ]]; then
+  echo "ERROR: /pm epic #$EPIC_NUMBER takeover needs a yes after that line — nothing changed"
+  EPIC_TAKEOVER_RC=1
+else
+  EPIC_TAKEOVER_RC=0
+  "$PM_EPIC_SH" takeover "$EPIC_NUMBER" "$EPIC_TAKEOVER_FROM" "$EPIC_TAKEOVER_SLOT" || EPIC_TAKEOVER_RC=$?
+  if [[ "$EPIC_TAKEOVER_RC" -ne 0 ]]; then
+    echo "ERROR: /pm epic #$EPIC_NUMBER takeover was refused — nothing changed"
+  fi
+fi
+```
 
 #### Restore (resume, day tick, refill)
 
-Every read of the candidate set re-reads the stored epic, the way 3.4 re-reads `refill.scope`: the scope is a fact about the thread, so it survives compaction and context turnover only because it lives in session state.
+Every read of the candidate set re-reads this session's slot via `pm-epic.sh binding`, the way 3.4 re-reads `refill.scope`. The same session id, including a new process after compaction, gets its own epic back. A changed id with no slot is `none` or `legacy-pending`; recovery is an explicit `/pm epic #N` or `/pm epic #N takeover`, never an age-based takeover. A plain cold start that just wrote the cleared tombstone reads as `cleared` (no epic), and the legacy value is only the information line from the cold-start block.
 
 <!-- test-anchor: pm-epic-restore -->
 ```bash
 EPIC_SCOPE_UNREADABLE=false   # every read starts clean; an earlier failure never lingers
 EPIC_COMPLETE=false
-EPIC_STORED_RC=0
-# --get-json, not --get: a stored string "null" must read as corrupt, not as no epic.
-EPIC_STORED=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].epic" 2>/dev/null) || EPIC_STORED_RC=$?
-case "$EPIC_STORED_RC" in
-  0) if [[ "$EPIC_STORED" == null ]]; then :
-     elif EPIC_FIELDS=$(jq -er 'select(type == "object" and (.number | type) == "number"
-            and .number >= 1 and .number == (.number | floor)
-            and ((.completed_at // null) | type | IN("null", "string")))
-          | "\(.number) \(.completed_at != null)"' <<< "$EPIC_STORED" 2>/dev/null); then
-       EPIC_NUMBER=${EPIC_FIELDS% *}; EPIC_COMPLETE=${EPIC_FIELDS#* }
-     else EPIC_SCOPE_UNREADABLE=true; fi ;;
-  3) : ;;                                # no state file: no epic
-  *) EPIC_SCOPE_UNREADABLE=true ;;       # unreadable is not "no epic"
+EPIC_NUMBER=""
+EPIC_OPEN=""
+EPIC_PAUSE_REASON=""
+EPIC_BIND_RC=0
+EPIC_BIND_STATUS=$("$PM_EPIC_SH" binding 2>/dev/null) || EPIC_BIND_RC=$?
+case "$EPIC_BIND_STATUS" in
+  active\ [1-9]*) EPIC_NUMBER=${EPIC_BIND_STATUS#active } ;;
+  completed\ [1-9]*) EPIC_NUMBER=${EPIC_BIND_STATUS#completed }; EPIC_COMPLETE=true ;;
+  none|cleared) ;;
+  released)
+    EPIC_SCOPE_UNREADABLE=true
+    EPIC_PAUSE_REASON="paused (this session's epic was taken over by another session)" ;;
+  legacy-pending\ [1-9]*)
+    EPIC_SCOPE_UNREADABLE=true
+    EPIC_PAUSE_REASON="paused (epic #${EPIC_BIND_STATUS#legacy-pending } is recorded from an older version — run /pm epic #${EPIC_BIND_STATUS#legacy-pending } to claim it, or a plain /pm to work the whole backlog)" ;;
+  "no-session-id bound")
+    EPIC_SCOPE_UNREADABLE=true
+    EPIC_PAUSE_REASON="paused (epic scope unreadable: no usable session id while an epic is bound)" ;;
+  no-session-id) ;;
+  *)
+    EPIC_SCOPE_UNREADABLE=true
+    EPIC_PAUSE_REASON="paused (epic scope unreadable)" ;;
 esac
 ```
 
-`EPIC_SCOPE_UNREADABLE=true` is a pause, exactly like an unreadable `refill.scope`: report `paused (epic scope unreadable)` and launch nothing — an epic you failed to read is a narrowing you would otherwise launch straight through. `EPIC_COMPLETE=true` is a finished epic: the candidate set is empty, nothing is re-read or launched, and the reason is `nothing eligible (epic #N complete)` — never the whole backlog. Otherwise, with `EPIC_NUMBER` set, run §Waves' wave check first (it may file the next wave), then run `pm-epic.sh children` again (never reuse an earlier list) and take `.open` as `EPIC_OPEN`. Exit 4 (the parent was closed outside this thread) runs the Completion block; any other non-zero exit is the same pause.
+`EPIC_SCOPE_UNREADABLE=true` is a pause. Report `EPIC_PAUSE_REASON` and launch nothing — an epic you failed to read, a slot another session released, or a legacy value this session has not claimed, is a narrowing you would otherwise launch straight through. `no-session-id` with nothing bound is no epic. `EPIC_COMPLETE=true` is a finished epic: the candidate set is empty, nothing is re-read or launched, and the reason is `nothing eligible (epic #N complete)` — never the whole backlog. Otherwise, with `EPIC_NUMBER` set, run §Waves' wave check first (it may file the next wave), then run `pm-epic.sh children` again (never reuse an earlier list) and take `.open` as `EPIC_OPEN`. Exit 4 (the parent was closed outside this thread) runs the Completion block; any other non-zero exit is the same pause.
 
 #### Candidate filter
 
@@ -129,7 +204,7 @@ esac
 3. A dedup strong match on an issue whose body carries `- Parent: #N` is this epic's own child whose `record` never ran: record it for the item instead of filing a second one. Any other failure stops filing, names the children already filed, and leaves the rest `remaining` for the next wave check (as `resume`). It is never retried from the top.
 4. Report the wave in **one short message, without waiting for approval**: `Epic #N wave K: filed #a <title>, #b <title>, … — #a starts now; j items remain` (plus `(linked document not read)` on the first wave when that applies). The operator re-cuts a wrong child by editing it, by closing it as not planned, or by editing the record. A child closed as not planned (or as a duplicate) covers nothing: Completion never counts its row, and reports `discrepancy` naming that row until it is set back to `remaining` (the next wave then cuts it) or re-covered.
 
-The new children are ordinary open children: the candidate filter, `Depends on` chains, claims, the ceiling, the cap, the budget and the deadline gate bind on them unchanged. Two threads working one epic at once can race between the re-read and the create; `record` refuses a second child for a covered item (exit `8`) and the dedup ladder catches the leftover, so the cost is one issue to close, never a lost item.
+The new children are ordinary open children: the candidate filter, `Depends on` chains, claims, the ceiling, the cap, the budget and the deadline gate bind on them unchanged. The session claim refuses a second PM writer before any parent edit. A direct `pm-epic.sh` call can still race between the re-read and the create; `record` refuses a second child for a covered item (exit `8`) and the dedup ladder catches the leftover, so the cost is one issue to close, never a lost item.
 
 #### Completion
 
@@ -141,12 +216,15 @@ EPIC_DONE_RC=0
 EPIC_DONE=$("$PM_EPIC_SH" close-if-done "$REPO_KEY" "$EPIC_NUMBER") || EPIC_DONE_RC=$?
 case "$EPIC_DONE" in
   closed*|already-closed*)
-    # Mark it complete, never null: a null epic reads as "no epic", and the
-    # next refill would rank the whole backlog.
-    NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    "$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].epic.completed_at=\"$NOW\"" ||
-      echo "DEGRADED: epic #$EPIC_NUMBER closed but could not be marked complete in session state"
-    echo "closed epic #$EPIC_NUMBER — every child is closed" ;;
+    # Mark this session's slot complete, never clear it: a cleared slot reads
+    # as "no epic", and the next refill would rank the whole backlog.
+    EPIC_MARK_RC=0
+    EPIC_MARK=$("$PM_EPIC_SH" complete "$EPIC_NUMBER") || EPIC_MARK_RC=$?
+    case "$EPIC_MARK_RC" in
+      0) echo "closed epic #$EPIC_NUMBER — every child is closed" ;;
+      8) echo "epic #$EPIC_NUMBER closed but this session no longer holds it — completion not recorded" ;;
+      *) echo "DEGRADED: epic #$EPIC_NUMBER closed but could not be marked complete in session state" ;;
+    esac ;;
   discrepancy*)
     echo "epic #$EPIC_NUMBER is unfinished ($EPIC_DONE) — paused; re-cut the named scope row, or reopen the parent and finish its children" ;;
 esac
@@ -154,4 +232,4 @@ esac
 
 `close-if-done` closes the parent only when it has at least one child, every child reads `CLOSED` on GitHub — the issue states are the fact, never a checklist tick — and its `## Epic scope` record, when there is one, has no remaining items. While items remain it prints `open #N (every child closed; j scope items remain)` and the next wave check files the next wave (or, when stopped, the reason is `nothing eligible (epic #N stopped: <reason>)`). A malformed or unreadable record never closes. A covered row counts only when its child closed as completed (GitHub's `state_reason`; an issue closed before GitHub recorded one counts as completed): a covered child closed as not planned or a duplicate is `discrepancy` (exit 1) naming the row, on an open or a closed parent. It re-reads the children and the parent once more before any terminal verdict, `closed` and `already-closed` alike. It also refuses (exit 1) when the sub-issues read failed or a listed child cannot be found, since a partial child list could hide open children. A parent someone already closed is verified the same way: `already-closed` only when, at that final read, every child reads closed and its scope record (if any) has no remaining items and names only verified, completed children; anything else is `discrepancy` (exit 1), which leaves the scope set and incomplete (no `completed_at`) and pauses the epic as `paused (epic #N closed unfinished)` (`paused (epic #N unfinished)` on an open parent). A covered row must name an issue in the verified child list; a pull request is exempt only as a checklist reference. Any other non-zero exit leaves the parent open and the scope set; report it once.
 
-When the epic closes, the run is finished. The stored epic stays, marked `completed_at`, so every later refill, resume and day tick restores it as complete: the reason is `nothing eligible (epic #N complete)`, nothing outside the epic is ranked or launched, and a day loop's next drained tick exits through `backlog-empty`, naming the epic as the reason. Only a plain cold `/pm` (which clears it) or a new `/pm epic #M` (which replaces it) returns the thread to other work. Open children that are all running, chained or blocked are an ordinary resting board, not a finish.
+When the epic closes, the run is finished. This session's slot stays, marked `completed_at`, so every later refill, resume and day tick in this session restores it as complete: the reason is `nothing eligible (epic #N complete)`, nothing outside the epic is ranked or launched, and a day loop's next drained tick exits through `backlog-empty`, naming the epic as the reason. Only a plain cold `/pm` (which clears this session's slot) or a new `/pm epic #M` (which replaces it) returns the thread to other work. A `complete` that no longer matches this session's number is a no-op, not a degraded failure. Open children that are all running, chained or blocked are an ordinary resting board, not a finish.

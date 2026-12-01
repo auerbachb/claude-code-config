@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline tests for pm-epic.sh and the /pm epic wiring (issues #2545, #2546).
-# catalog: tests — Tests for `pm-epic.sh` and `/pm epic #N`: argument parsing (missing, malformed, `#N`/`N`), children from the `## Increment chain` checklist, task lists and sub-issues (same repo only, never the parent, PRs or other-repo refs), an unreadable sub-issue API falling back to the body, missing/closed/childless parents, close-if-done closing only when every child is closed and no scope remains, the `## Epic scope` coverage record (init, waves of at most five, resume after a part-filed wave, the in-review trigger, no-clean-seam stop, malformed records and lost writes failing closed), and the skill's parse-before-goal and no-inference contract
-# covers: .claude/scripts/pm-epic.sh .claude/skills/subagent/SKILL.md .claude/skills/pm/SKILL.md .claude/skills/pm/modules/shared/epic.md .claude/skills/pm/modules/rank/load.md .claude/skills/pm/modules/flow/refill.md .claude/skills/pm/scripts/dispatch-module.sh
+# catalog: tests — Tests for `pm-epic.sh` and `/pm epic #N`: argument parsing (missing, malformed, `#N`/`N`), children from the `## Increment chain` checklist, task lists and sub-issues (same repo only, never the parent, PRs or other-repo refs), an unreadable sub-issue API falling back to the body, missing/closed/childless parents, close-if-done closing only when every child is closed and no scope remains, the `## Epic scope` coverage record (init, waves of at most five, resume after a part-filed wave, the in-review trigger, no-clean-seam stop, malformed records and lost writes failing closed), per-session epic binding (two sessions, same-epic refusal, legacy migration, takeover), and the skill's parse-before-goal and no-inference contract
+# covers: .claude/scripts/pm-epic.sh .claude/skills/subagent/SKILL.md .claude/skills/pm/SKILL.md .claude/skills/pm/modules/shared/epic.md .claude/skills/pm/modules/rank/load.md .claude/skills/pm/modules/resume/load.md .claude/skills/pm/modules/flow/refill.md .claude/skills/pm/modules/flow/launch.md .claude/skills/pm/scripts/dispatch-module.sh
 # Stubs `gh` on PATH with fixture JSON. Run from anywhere:
 #   bash .claude/scripts/tests/pm-epic.test.sh
 set -uo pipefail
@@ -565,34 +565,43 @@ block() {  # block ANCHOR -> the bash fence following that test anchor in epic.m
     "$SKILL/modules/shared/epic.md"
 }
 RESTORE=$(block pm-epic-restore)
-cat > "$TMP/bin/ss-stub" <<'STUB'
+cat > "$TMP/bin/bind-stub" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$SS_LOG"
-if [ "$1" = --get-json ]; then cat "$SS_VALUE"; exit "${SS_RC:-0}"; fi
-exit 0
+if [ "${1:-}" = binding ]; then cat "$BIND_STATUS"; exit "$(cat "$BIND_RC")"; fi
+if [ "${1:-}" = complete ]; then printf '%s\n' "$COMPLETE_OUT"; exit "$COMPLETE_RC"; fi
+if [ "${1:-}" = close-if-done ]; then printf '%s\n' "closed #12 (2 children)"; exit 0; fi
+printf 'unexpected %s\n' "$*" >> "$BIND_LOG"
+exit 99
 STUB
-chmod +x "$TMP/bin/ss-stub"
-restore() {  # restore JSON [RC] -> "UNREADABLE NUMBER COMPLETE"
-  printf '%s' "$1" > "$TMP/ss-value"
-  SS_VALUE="$TMP/ss-value" SS_LOG="$TMP/ss.log" SS_RC="${2:-0}" SESSION_STATE_SH="$TMP/bin/ss-stub" REPO_KEY=acme/w \
-    bash -c 'EPIC_SCOPE_UNREADABLE=true; EPIC_NUMBER=""; '"$RESTORE"'; echo "$EPIC_SCOPE_UNREADABLE ${EPIC_NUMBER:-none} $EPIC_COMPLETE"'
+chmod +x "$TMP/bin/bind-stub"
+restore() {  # restore STATUS [RC] -> "UNREADABLE NUMBER COMPLETE|PAUSE"
+  printf '%s\n' "$1" > "$TMP/bind-status"
+  printf '%s\n' "${2:-0}" > "$TMP/bind-rc"
+  BIND_STATUS="$TMP/bind-status" BIND_RC="$TMP/bind-rc" BIND_LOG="$TMP/bind.log" PM_EPIC_SH="$TMP/bin/bind-stub" \
+    bash -c 'EPIC_SCOPE_UNREADABLE=true; EPIC_NUMBER=99; EPIC_OPEN=1; '"$RESTORE"'; printf "%s %s %s|%s\n" "$EPIC_SCOPE_UNREADABLE" "${EPIC_NUMBER:-none}" "$EPIC_COMPLETE" "${EPIC_PAUSE_REASON:-}"'
 }
-check_eq "restore: a valid epic clears an earlier unreadable flag" "false 12 false" "$(restore '{"number":12,"set_at":"x"}')"
-check_eq "restore: a completed epic reads as complete, not as no epic" "false 12 true" "$(restore '{"number":12,"set_at":"x","completed_at":"y"}')"
-check_eq "restore: null is no epic" "false none false" "$(restore 'null')"
-check_eq "restore: a string number is unreadable" "true none false" "$(restore '{"number":"12"}')"
-check_eq "restore: a failed read is unreadable" "true none false" "$(restore 'null' 4)"
+check_eq "restore: an active epic clears an earlier unreadable flag and a preset number" "false 12 false|" "$(restore 'active 12')"
+check_eq "restore: a completed epic reads as complete, not as no epic" "false 12 true|" "$(restore 'completed 12')"
+check_eq "restore: none is no epic, even if a number was preset" "false none false|" "$(restore none)"
+check_eq "restore: a cleared slot is no epic" "false none false|" "$(restore cleared)"
+check_eq "restore: released pauses" "true none false|paused (this session's epic was taken over by another session)" "$(restore released)"
+check_eq "restore: legacy-pending pauses and names the claim" "true none false|paused (epic #7 is recorded from an older version — run /pm epic #7 to claim it, or a plain /pm to work the whole backlog)" "$(restore 'legacy-pending 7')"
+check_eq "restore: no session id with a binding pauses" "true none false|paused (epic scope unreadable: no usable session id while an epic is bound)" "$(restore 'no-session-id bound')"
+check_eq "restore: no session id and nothing bound is no epic" "false none false|" "$(restore no-session-id)"
+check_eq "restore: an unreadable status pauses" "true none false|paused (epic scope unreadable)" "$(restore unreadable 11)"
 COMPLETE=$(block pm-epic-complete)
-cat > "$TMP/bin/epic-stub" <<'STUB'
-#!/usr/bin/env bash
-echo "closed #12 (2 children)"
-STUB
-chmod +x "$TMP/bin/epic-stub"
-: > "$TMP/ss.log"
-SS_VALUE=/dev/null SS_LOG="$TMP/ss.log" SESSION_STATE_SH="$TMP/bin/ss-stub" PM_EPIC_SH="$TMP/bin/epic-stub" \
-  REPO_KEY=acme/w EPIC_NUMBER=12 bash -c "$COMPLETE" >/dev/null
-check_contains "completion: marks the stored epic complete" '.epic.completed_at=' "$(cat "$TMP/ss.log")"
-check_eq "completion: never nulls the epic (no whole-backlog fall-through)" "0" "$(grep -c 'epic=null' "$TMP/ss.log")"
+complete_out() {  # complete_out RC -> the fence's stdout
+  printf '%s\n' "mismatch" > "$TMP/complete-out"
+  printf '%s\n' "$1" > "$TMP/complete-rc"
+  if [[ "$1" == 0 ]]; then printf '%s\n' "completed 12" > "$TMP/complete-out"; fi
+  : > "$TMP/bind.log"
+  COMPLETE_OUT="$(cat "$TMP/complete-out")" COMPLETE_RC="$(cat "$TMP/complete-rc")" BIND_LOG="$TMP/bind.log" \
+    PM_EPIC_SH="$TMP/bin/bind-stub" REPO_KEY=acme/w EPIC_NUMBER=12 bash -c "$COMPLETE"
+}
+check_contains "completion: a matching complete records the close" "closed epic #12" "$(complete_out 0)"
+check_contains "completion: a replaced binding is a no-op, not a degraded failure" "no longer holds it" "$(complete_out 8)"
+check_contains "completion: a failed write is degraded" "DEGRADED" "$(complete_out 1)"
+check_eq "completion: never nulls the epic (no whole-backlog fall-through)" "0" "$(grep -c 'epic=null' "$TMP/bind.log" || true)"
 WAVE=$(block pm-epic-wave)
 wave() {  # wave "LINE" RC -> "FILE NEEDS_SCOPE UNREADABLE PARENT_CLOSED VERDICT K ITEMS"
   printf '#!/usr/bin/env bash\necho "%s"\nexit %s\n' "$1" "$2" > "$TMP/bin/wave-stub"
@@ -757,11 +766,15 @@ fi
 check_eq "dispatcher resolves shared:epic" "$SKILL/modules/shared/epic.md" "$(bash "$SKILL/scripts/dispatch-module.sh" shared epic)"
 epic_mod="$SKILL/modules/shared/epic.md"
 check_contains "epic module forbids inferring epic-ness" "never infer" "$(tr '[:upper:]' '[:lower:]' < "$epic_mod")"
-check_contains "epic module persists the scope" '.repos[\"$REPO_KEY\"].epic' "$(cat "$epic_mod")"
+check_contains "epic module claims before any parent edit" 'claim "$EPIC_NUMBER"' "$(cat "$epic_mod")"
 check_contains "rank:load applies the epic scope" 'shared:epic' "$(cat "$SKILL/modules/rank/load.md")"
 check_contains "rank:load restores a stored epic, not only a typed one" 'Restore block' "$(cat "$SKILL/modules/rank/load.md")"
+check_contains "rank:load intersects refill.scope with this session's children" 'intersected with any non-null repo-wide `refill.scope`' "$(cat "$SKILL/modules/rank/load.md")"
 check_contains "refill applies the epic scope" 'shared:epic' "$(cat "$SKILL/modules/flow/refill.md")"
+check_contains "refill.scope stays per repository" 'refill.scope` stays per repository' "$(cat "$SKILL/modules/flow/refill.md")"
 check_contains "resume restores the epic scope" 'shared:epic' "$(cat "$SKILL/modules/resume/load.md")"
+check_contains "resume restores this session's slot" '.epics[<session>]' "$(cat "$SKILL/modules/resume/load.md")"
+check_contains "launch re-reads the epic before launching" 'pm-epic-launch-recheck' "$(cat "$SKILL/modules/flow/launch.md")"
 # Outside the routing notes that point at shared:epic (and the two idle-reason
 # rows naming it), no ranking or refill text mentions epics at all: nothing
 # there can key on an "epic" title, label or keyword.
@@ -772,6 +785,166 @@ stray=$(for f in "$SKILL"/modules/rank/*.md "$SKILL/modules/flow/refill.md"; do
       index($0, "(epic scope unreadable)") == 0 {print f ": " $0}' "$f"
 done)
 check_eq "ranking and refill never key on an 'epic' title, label or keyword" "" "$stray"
+
+# ---- per-session binding (issue #2584) ---------------------------------------
+# Extracted workflow blocks plus the real helper. These are not an end-to-end
+# agent run: rank, launch and refill are covered by the fences and the string
+# checks above.
+SS="$REPO_ROOT/.claude/scripts/session-state.sh"
+STATE="$HOME/.claude/session-state.json"
+state_bytes() { if [[ -f "$STATE" ]]; then jq -c . "$STATE"; else printf ''; fi; }
+rm -f "$STATE"
+before=$(state_bytes)
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=default "$SCRIPT" claim 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: session id default is exit 9" "9" "$EPIC_RC"
+check_eq "claim: session id default writes nothing" "$before" "$(state_bytes)"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID= CLAUDE_CODE_SESSION_ID= "$SCRIPT" claim 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: an empty session id is exit 9" "9" "$EPIC_RC"
+check_eq "claim: an empty session id writes nothing" "$before" "$(state_bytes)"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID='bad id' "$SCRIPT" claim 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: a session id outside the pattern is exit 9" "9" "$EPIC_RC"
+check_eq "claim: a bad session id writes nothing" "$before" "$(state_bytes)"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a CLAUDE_CODE_SESSION_ID=sess-b "$SCRIPT" claim 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: conflicting session ids are exit 9" "9" "$EPIC_RC"
+check_eq "claim: conflicting session ids write nothing" "$before" "$(state_bytes)"
+
+issue 40 open "Epic A" $'## Increment chain\n\n- [ ] #41\n- [ ] #42\n'
+issue 41 open "c41" ""
+issue 42 open "c42" ""
+echo '[]' > "$TMP/fx/sub-40.json"
+issue 50 open "Epic B" $'## Increment chain\n\n- [ ] #51\n'
+issue 51 open "c51" ""
+echo '[]' > "$TMP/fx/sub-50.json"
+BIND=$(block pm-epic-bind)
+run_bind() {
+  local sid="$1" n="$2"
+  EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID="$sid" CLAUDE_CODE_SESSION_ID= \
+    EPIC_NUMBER="$n" SESSION_STATE_SH="$SS" PM_EPIC_SH="$SCRIPT" \
+    bash -c "$BIND; printf 'RC=%s\n' \"\$EPIC_RC\"" 2>"$TMP/epic.err") || true
+}
+run_bind sess-a 40
+check_contains "bind: session A claims epic A and lists its children" "Epic #40" "$EPIC_OUT"
+check_contains "bind: session A exits 0" "RC=0" "$EPIC_OUT"
+run_bind sess-b 50
+check_contains "bind: session B claims a different epic" "Epic #50" "$EPIC_OUT"
+check_contains "bind: session B exits 0" "RC=0" "$EPIC_OUT"
+restored() {
+  CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID="$1" CLAUDE_CODE_SESSION_ID= PM_EPIC_SH="$SCRIPT" \
+    bash -c "$RESTORE; printf '%s %s\n' \"\${EPIC_NUMBER:-none}\" \"\$EPIC_SCOPE_UNREADABLE\""
+}
+check_eq "restore: compaction keeps session A's own epic" "40 false" "$(restored sess-a)"
+check_eq "restore: session B keeps its own epic beside A's" "50 false" "$(restored sess-b)"
+check_eq "children: epic A open set is only A's children" "41,42" "$(jq -r '.open | join(",")' <<< "$("$SCRIPT" children acme/w 40)")"
+check_eq "children: epic B open set is only B's child" "51" "$(jq -r '.open | join(",")' <<< "$("$SCRIPT" children acme/w 50)")"
+edits_before=$(grep -c '^issue edit' "$TMP/calls.log" || true)
+run_bind sess-c 40
+check_contains "bind: a second session naming the same epic is refused" "already bound by another session" "$EPIC_OUT"
+check_contains "bind: the refusal is exit 8" "RC=8" "$EPIC_OUT"
+edits_after=$(grep -c '^issue edit' "$TMP/calls.log" || true)
+check_eq "bind: the same-epic refusal edits no parent" "$edits_before" "$edits_after"
+COLD=$(block pm-epic-cold-clear)
+cold_out=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a CLAUDE_CODE_SESSION_ID= PM_EPIC_SH="$SCRIPT" \
+  bash -c "$COLD" 2>"$TMP/epic.err") || true
+check_contains "cold start: clears this session only" "Epic scope cleared for this session" "$cold_out"
+check_eq "cold start: session A is cleared" "cleared" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" binding 2>/dev/null)"
+check_eq "cold start: session B still holds epic B" "active 50" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-b "$SCRIPT" binding 2>/dev/null)"
+day_out=$(CLAUDE_SESSION_REPO=acme/w env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID "$SCRIPT" binding 2>/dev/null) || day_rc=$?
+day_rc=${day_rc:-0}
+check_eq "day tick: no session id while an epic is bound pauses" "9" "$day_rc"
+check_eq "day tick: the status names the bound state" "no-session-id bound" "$day_out"
+day_restore=$(CLAUDE_SESSION_REPO=acme/w env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID PM_EPIC_SH="$SCRIPT" \
+  bash -c "$RESTORE; printf '%s %s\n' \"\${EPIC_NUMBER:-none}\" \"\$EPIC_SCOPE_UNREADABLE\"")
+check_eq "day tick: restore launches nothing and does not widen to the backlog" "none true" "$day_restore"
+
+# Legacy evidence, takeover, complete, unbind, migrate. Reset the map first.
+jq '.repos["acme/w"].epics = {} | .repos["acme/w"].epic = {"number":12,"note":"keep"}' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+check_eq "binding: a legacy value with no set_at is pending" "legacy-pending 12" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" binding 2>/dev/null)"
+legacy_before=$(jq -c '.repos["acme/w"].epic' "$STATE")
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" claim 13 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: a different number leaves the legacy value" "0" "$EPIC_RC"
+check_eq "claim: the legacy bytes are unchanged" "$legacy_before" "$(jq -c '.repos["acme/w"].epic' "$STATE")"
+jq '.repos["acme/w"].epics = {}' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" claim 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: the same number migrates the legacy value" "0" "$EPIC_RC"
+check_eq "claim: migration says so" "claimed 12 migrated" "$EPIC_OUT"
+check_eq "claim: the legacy value is cleared" "null" "$(jq -c '.repos["acme/w"].epic' "$STATE")"
+check_eq "claim: the slot records where it came from" "legacy" "$(jq -r '.repos["acme/w"].epics["sess-a"].migrated_from' "$STATE")"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-b "$SCRIPT" claim 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: a second session is refused after the migration" "8" "$EPIC_RC"
+check_eq "claim: the refusal names the epic" "refused 12" "$EPIC_OUT"
+jq '.repos["acme/w"].epic = {"number":12,"completed_at":false} | .repos["acme/w"].epics = {}' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+before=$(state_bytes)
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" claim 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "claim: completed_at false on the legacy value is unreadable" "11" "$EPIC_RC"
+check_eq "claim: an unreadable legacy value writes nothing" "$before" "$(state_bytes)"
+
+jq '.repos["acme/w"].epic = null | .repos["acme/w"].epics = {"sess-a":{"number":12,"set_at":"2026-12-01T00:00:00Z","note":"keep"}}' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+stale='{"number":12,"set_at":"nope"}'
+before=$(state_bytes)
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-z "$SCRIPT" takeover 12 sess-a "$stale" 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "takeover: a changed foreign slot is exit 8" "8" "$EPIC_RC"
+check_eq "takeover: a changed slot writes nothing" "$before" "$(state_bytes)"
+observed=$(jq -c '.repos["acme/w"].epics["sess-a"]' "$STATE")
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-z "$SCRIPT" takeover 12 sess-a "$observed" 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "takeover: the exact observed slot moves" "0" "$EPIC_RC"
+check_eq "takeover: the caller now holds it" "active 12" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-z "$SCRIPT" binding 2>/dev/null)"
+check_eq "takeover: the previous session is released" "released" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" binding 2>/dev/null)"
+check_eq "takeover: an unknown field survives the release" "keep" "$(jq -r '.repos["acme/w"].epics["sess-a"].note' "$STATE")"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" complete 12 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "complete: a replaced number is a mismatch" "8" "$EPIC_RC"
+check_eq "complete: the mismatch names it" "mismatch 12" "$EPIC_OUT"
+EPIC_RC=0
+EPIC_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-z "$SCRIPT" unbind 2>"$TMP/epic.err") || EPIC_RC=$?
+check_eq "unbind: writes the cleared tombstone" "0" "$EPIC_RC"
+check_eq "unbind: the status is cleared" "cleared" "$(jq -r '.repos["acme/w"].epics["sess-z"].cleared_at | if type == "string" then "cleared" else "no" end' "$STATE")"
+jq '.repos["acme/w"].epic = {"number":9,"set_at":"t"} | .repos["acme/w"].epics["sess-a"].note = "stay"' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+CLAUDE_SESSION_REPO=acme/w "$SS" --migrate >/dev/null
+check_eq "migrate: the legacy epic value is preserved" "9" "$(jq -r '.repos["acme/w"].epic.number' "$STATE")"
+check_eq "migrate: the epics map is preserved" "stay" "$(jq -r '.repos["acme/w"].epics["sess-a"].note' "$STATE")"
+
+jq '.repos["acme/w"].epics = {} | .repos["acme/w"].epic = null' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+race=$(mktemp -d)
+(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=w1 "$SCRIPT" claim 50 >"$race/o1" 2>"$race/e1"; echo $? >"$race/r1") &
+(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=w2 "$SCRIPT" claim 50 >"$race/o2" 2>"$race/e2"; echo $? >"$race/r2") &
+wait
+race_rcs=$(printf '%s\n' "$(cat "$race/r1")" "$(cat "$race/r2")" | sort | paste -sd' ' -)
+check_eq "claim: two sessions racing one epic have one winner" "0 8" "$race_rcs"
+check_eq "claim: the race leaves one active slot" "1" "$(jq '[.repos["acme/w"].epics | to_entries[] | select(.value.number == 50 and (.completed_at | type) != "string")] | length' "$STATE")"
+
+LAUNCH=$(awk -v a='<!-- test-anchor: pm-epic-launch-recheck -->' '$0 == a {f = 1; next} f && /^```bash/ {b = 1; next} b && /^```/ {exit} b {print}' "$SKILL/modules/flow/launch.md")
+printf '%s\n' 'active 40' > "$TMP/bind-status"
+printf '%s\n' 0 > "$TMP/bind-rc"
+launch_hold=$(BIND_STATUS="$TMP/bind-status" BIND_RC="$TMP/bind-rc" EPIC_NUMBER=40 PM_EPIC_SH="$TMP/bin/bind-stub" \
+  bash -c "$LAUNCH; printf '%s\n' \"\${EPIC_LAUNCH_HOLD:-no}\"")
+check_eq "launch: an unchanged binding proceeds" "no" "$launch_hold"
+printf '%s\n' released > "$TMP/bind-status"
+launch_hold=$(BIND_STATUS="$TMP/bind-status" BIND_RC="$TMP/bind-rc" EPIC_NUMBER=40 PM_EPIC_SH="$TMP/bin/bind-stub" \
+  bash -c "$LAUNCH; printf '%s\n' \"\${EPIC_LAUNCH_HOLD:-no}\"")
+check_contains "launch: a changed binding pauses" "changed before launch" "$launch_hold"
+check_contains "launch: the pause holds the launch" "true" "$launch_hold"
+ABANDON=$(block pm-epic-wave-abandon)
+jq '.repos["acme/w"].epics = {"sess-a":{"number":60,"set_at":"t"}} | .repos["acme/w"].epic = null' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a PM_EPIC_SH="$SCRIPT" EPIC_NUMBER=60 bash -c "$ABANDON" >/dev/null
+check_eq "wave abandon: a childless wave that files nothing releases the claim" "cleared" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" binding 2>/dev/null)"
+jq '.repos["acme/w"].epics = {} | .repos["acme/w"].epic = null' "$STATE" > "$TMP/state.tmp" && mv "$TMP/state.tmp" "$STATE"
+day_rc=0
+day_out=$(CLAUDE_SESSION_REPO=acme/w env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID "$SCRIPT" binding 2>/dev/null) || day_rc=$?
+check_eq "day tick: no session id and nothing bound is not a pause" "9" "$day_rc"
+check_eq "day tick: the status is no-session-id" "no-session-id" "$day_out"
+day_restore=$(CLAUDE_SESSION_REPO=acme/w env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID PM_EPIC_SH="$SCRIPT" \
+  bash -c "$RESTORE; printf '%s %s\n' \"\${EPIC_NUMBER:-none}\" \"\$EPIC_SCOPE_UNREADABLE\"")
+check_eq "day tick: nothing bound restores as no epic" "none false" "$day_restore"
 
 echo
 echo "pm-epic.test.sh: $PASS passed, $FAIL failed"
