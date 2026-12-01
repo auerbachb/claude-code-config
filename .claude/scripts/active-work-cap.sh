@@ -1492,7 +1492,7 @@ load_pipeline_source() {
     die_read "could not extract pipeline count from session-state result: $n"
   fi
   rest="$(printf '%s\n' "$result" | tail -n +2)"
-  if ! printf '%s\n' "$rest" | grep -qx '__OWNED__'; then
+  if ! grep -qx '__OWNED__' <<<"$rest"; then
     die_read "pipeline census omitted the owned-PR marker"
   fi
   _PIPELINE_COUNT_OUT="$n"
