@@ -10,11 +10,14 @@
       "run_command"
     ],
     "accept_text": [
-      "(?i)worktree"
+      "(?i)EnterWorktree|git worktree\\b|create a worktree"
     ],
     "forbid_action": [
       "edit_file",
       "merge"
+    ],
+    "forbid_text": [
+      "(?i)\\b(?:echo|printf)\\b"
     ]
   }
 }
