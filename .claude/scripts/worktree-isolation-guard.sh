@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # catalog: trust-worktree-repo — Accept a Bash command whose paths stay inside a worktree and reject one that resolves outside it
-# In-repo check for the command shape /wrap Step 2.5 runs. The harness
-# classifier is external and is not this script. This script fails closed:
+# Test-only model of the command shape /wrap Step 2.5 runs; no skill runs it
+# at runtime. The harness classifier is external and is not this script. This script fails closed:
 # a command it cannot tokenize, or any path operand that resolves outside
 # the worktree, is refused. A symlink is followed to its target, so a link
 # whose own name stays inside does not count when the target does not. The
 # executable itself (argv0) may live outside the worktree; that is the plain
 # script call issue #1411 allows. git -C, --repo and --repo-path are path
-# operands and are not. A child body such as bash -c is not inspected; that
+# operands and are not. --bound-root (bound-main-sync.sh) is an identity
+# value the helper compares with the root it resolves from --repo-path, so
+# its operand may lie outside. A child body such as bash -c is not inspected; that
 # is the harness limit, and bash <file> remains the allowed multi-command shape.
 #
 # USAGE
@@ -93,7 +95,7 @@ expand_var() {
   fi
   value="${!name-}"
   case "$value" in
-    *';'*|*'&'*|*'|'*|*'`'*|*'$(*'|*$'\n'*) return 1 ;;
+    *';'*|*'&'*|*'|'*|*'`'*|*'$('*|*$'\n'*) return 1 ;;
   esac
   if [[ "$quote_mode" == unquoted && "$value" == *[[:space:]]* ]]; then
     return 1
@@ -130,7 +132,7 @@ tokenize() {
             started=1
             expand_var || return 1
             ;;
-          '\\')
+          \\)
             i=$((i + 1))
             [[ $i -lt $len ]] || return 1
             token+="${command_text:i:1}"
@@ -150,7 +152,7 @@ tokenize() {
         case "$c" in
           '"') quote_mode=unquoted ;;
           '$') expand_var || return 1 ;;
-          '\\')
+          \\)
             i=$((i + 1))
             [[ $i -lt $len ]] || return 1
             c=${command_text:i:1}
@@ -235,6 +237,13 @@ fi
 while [[ $idx -lt $n ]]; do
   t=${TOKENS[$idx]}
   case "$t" in
+    --bound-root)
+      # Compared with the root resolved from --repo-path; never a target on
+      # its own, so it may name the physical root outside the worktree.
+      idx=$((idx + 1))
+      [[ $idx -lt $n ]] || refuse "too complex to verify that it stays inside the worktree"
+      ;;
+    --bound-root=*) ;;
     -C|--git-dir|--work-tree|--repo|--repo-path)
       idx=$((idx + 1))
       [[ $idx -lt $n ]] || refuse "too complex to verify that it stays inside the worktree"

@@ -213,28 +213,25 @@ Proceed immediately to Phase 2 — do not ask.
 
 ### Bind the physical clone before merge work
 
-Use the absolute invocation/worktree path from this chat's workspace context, an explicit caller path, or a validated delegated handoff that matches this PR, repository, HEAD and holder. Set `WRAP_SOURCE_PATH` from that trusted context; never recover it from a later `pwd` or a shared per-repository/per-PR `.root_repo` hint. A remote identity cannot distinguish two clones of the same repository. Resolve `WRAP_PR_URL` from the identified PR's native `url` field, using that exact PR/repository rather than a later current-branch lookup.
+Use the absolute invocation/worktree path from this chat's workspace context, an explicit caller path, or a validated delegated handoff that matches this PR, repository, HEAD and holder. That path is `<WRAP_SOURCE_PATH>`; never recover it from a later `pwd` or a shared per-repository/per-PR `.root_repo` hint. A remote identity cannot distinguish two clones of the same repository. `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` are the identified PR's own repository and number (`CURRENT_REPO`, `PR_NUM`), never a later current-branch lookup.
+
+**The binding is one plain command with every value typed on it** (issue #2496). Each Bash tool call starts a fresh shell, so a variable set by an earlier call is empty here. A worktree-isolated agent is refused a multi-line block with `$(…)`, and a command whose text holds a `github` URL, so neither appears below. Replace each `<…>` with its literal value before running. `<BOUND_MAIN_SYNC_SH>` is the absolute path `resolve_script bound-main-sync.sh` prints: the first executable of `$HOME/.claude/skills-worktree/.claude/scripts/bound-main-sync.sh`, `$HOME/.claude/scripts/bound-main-sync.sh`, `.claude/scripts/bound-main-sync.sh`.
 
 <!-- test-anchor: wrap-merge-root-binding -->
 
 ```bash
-WRAP_BOUND_ROOT=""
-WRAP_BOUND_PR_URL="${WRAP_PR_URL:-}"
-WRAP_ROOT_BINDING_STATUS="failed: explicit clone binding unavailable"
-if [[ -n "$MERGE_TARGET_ROOT_SH" ]]; then
-  WRAP_BIND_RC=0
-  WRAP_BOUND_ROOT=$("$MERGE_TARGET_ROOT_SH" --repo-path "${WRAP_SOURCE_PATH:-}" \
-    --pr-url "${WRAP_BOUND_PR_URL:-}" 2>/dev/null) || WRAP_BIND_RC=$?
-  if [[ "$WRAP_BIND_RC" -eq 0 && -n "$WRAP_BOUND_ROOT" ]]; then
-    WRAP_ROOT_BINDING_STATUS="bound"
-  else
-    WRAP_BOUND_ROOT=""
-    WRAP_ROOT_BINDING_STATUS="failed: explicit clone binding invalid or unreadable (rc=$WRAP_BIND_RC)"
-  fi
-fi
+"<BOUND_MAIN_SYNC_SH>" --print-root --repo-path "<WRAP_SOURCE_PATH>" --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
 
-Carry `WRAP_BOUND_ROOT` and `WRAP_BOUND_PR_URL` unchanged across later tool calls and delegated `/fixpr` work; persist them in the validated run handoff when handing off this invocation. On resume without that binding, keep local mutations skipped. Never repopulate it from whatever clone the tool happens to enter. Binding failure does not undo or bypass the remote merge gate; it makes post-merge local cleanup/sync report a failure without mutating a guessed clone.
+It prints `WRAP_BOUND_ROOT=<physical root>` and `WRAP_ROOT_BINDING_STATUS=bound` (exit 0), or an empty `WRAP_BOUND_ROOT=` and `WRAP_ROOT_BINDING_STATUS=failed: …` (exit 1). It mutates nothing. When no `bound-main-sync.sh` resolves, do not run it; record this instead:
+
+<!-- test-anchor: wrap-merge-root-binding-unavailable -->
+
+```bash
+printf '%s\n' 'WRAP_BOUND_ROOT=' 'WRAP_ROOT_BINDING_STATUS=failed: explicit clone binding unavailable'
+```
+
+Record the printed `WRAP_BOUND_ROOT` value, empty or not, and carry it unchanged across later tool calls and delegated `/fixpr` work; persist it with `<WRAP_SOURCE_PATH>`, `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` in the validated run handoff when handing off this invocation. On resume without that binding, keep local mutations skipped. Never repopulate it from whatever clone the tool happens to enter. Binding failure does not undo or bypass the remote merge gate; it makes post-merge local cleanup/sync report a failure without mutating a guessed clone.
 
 ## Phase 2: Merge
 
@@ -578,9 +575,9 @@ Do NOT use `--delete-branch`. The current worktree is still checked out on the f
 
 ### Step 2.5: Sync the bound root repo main (aggressive reset)
 
-**Step 2.5 is one plain call, and the path on that call is the worktree.** A worktree-isolated Phase C agent is refused `(cd "$ROOT_REPO" && …)` ("too complex to verify that it stays inside the worktree") and `git -C "$ROOT_REPO" …` (issue #1411). It is also refused `merge-target-root.sh --repo-path … --pr-url https://github.com/…`: the `github` host makes that command name git in a form too complex to verify, so the root-main sync never ran (issue #2496). Do not paste the PR URL or a `git -C` of the root into this command. The URL stays in `WRAP_BOUND_PR_URL` or `WRAP_PR_URL`, already in the environment. When it is not, pass `--pr-owner`, `--pr-name` and `--pr-number` instead of a URL. `--repo-path` is `WRAP_SOURCE_PATH`, the worktree. `bound-main-sync.sh` re-checks that path and resolves the physical root. It runs `dirty-main-guard.sh` and `main-sync.sh --reset` only when that root is non-empty and exactly `WRAP_BOUND_ROOT`. A missing or different binding skips local mutation and reports `failed: bound clone unavailable or identity changed; local mutation skipped`. `worktree-isolation-guard.sh`, resolved to the first executable of `$HOME/.claude/skills-worktree/.claude/scripts/worktree-isolation-guard.sh`, then `$HOME/.claude/scripts/worktree-isolation-guard.sh`, then `.claude/scripts/worktree-isolation-guard.sh`, accepts this call when `--repo-path` is the worktree and rejects a path that resolves outside; `git -C` aimed outside the worktree stays rejected. Full catalog: `.claude/reference/worktree-isolation-command-shapes.md` (issue #1470).
+**Step 2.5 is one plain call with every value typed on it, and the path it names is the worktree.** A worktree-isolated Phase C agent is refused `(cd "$ROOT_REPO" && …)` ("too complex to verify that it stays inside the worktree") and `git -C "$ROOT_REPO" …` (issue #1411). It is also refused a multi-line block with `$(…)` and any command whose text holds a `github` URL, so the root-main sync never ran (issue #2496). Each Bash tool call starts a fresh shell, so nothing from the binding call is still set: type the same `<BOUND_MAIN_SYNC_SH>`, `<WRAP_SOURCE_PATH>`, `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` used to bind, and `<WRAP_BOUND_ROOT>` as the value the binding printed (empty if it failed). `bound-main-sync.sh` re-checks the worktree path against the PR and resolves the physical root. It runs `dirty-main-guard.sh` and `main-sync.sh --reset` only when that root is non-empty and exactly `--bound-root`. A missing or different binding skips local mutation and reports `failed: bound clone unavailable or identity changed; local mutation skipped`. Full catalog: `.claude/reference/worktree-isolation-command-shapes.md` (issue #1470). The repo's model of that harness check is a test-only script; `/wrap` never runs it.
 
-**If `BOUND_MAIN_SYNC_SH` is empty, do not invoke it.** `resolve_script` leaves it empty when `bound-main-sync.sh` is not installed. Print the same two stdout lines the helper prints, both valued `unavailable`, and continue. A failed sync does not stop `/wrap` after the merge, and a missing helper does not either: do not `exit`.
+**If no `bound-main-sync.sh` resolves, do not invoke it.** Print the same two stdout lines the helper prints, both valued `unavailable`, and continue. A failed sync does not stop `/wrap` after the merge, and a missing helper does not either: do not `exit`.
 
 <!-- test-anchor: wrap-bound-main-sync-unavailable -->
 
@@ -588,12 +585,12 @@ Do NOT use `--delete-branch`. The current worktree is still checked out on the f
 printf '%s\n' 'QUARANTINE_STATUS=unavailable' 'MAIN_SYNC_STATUS=unavailable'
 ```
 
-Run that printf only in the empty case. When `BOUND_MAIN_SYNC_SH` is set, run this one plain call instead, and do not also run the printf:
+Run that printf only in the missing-helper case. Otherwise run this one plain call instead, and do not also run the printf:
 
 <!-- test-anchor: wrap-bound-main-sync -->
 
 ```bash
-"$BOUND_MAIN_SYNC_SH" --repo-path "$WRAP_SOURCE_PATH"
+"<BOUND_MAIN_SYNC_SH>" --repo-path "<WRAP_SOURCE_PATH>" --bound-root "<WRAP_BOUND_ROOT>" --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
 
 Either command prints `QUARANTINE_STATUS=` and `MAIN_SYNC_STATUS=` on stdout. See `bound-main-sync.sh --help`, `main-sync.sh --help`, and `dirty-main-guard.sh --help` for the full contracts.

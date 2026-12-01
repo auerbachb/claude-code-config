@@ -86,6 +86,40 @@ WRAP_BIND=$(extract_skill_bash "$WRAP_DOC" wrap-merge-root-binding) || exit 1
 MERGE_BIND=$(extract_skill_bash "$MERGE_DOC" merge-merge-root-binding) || exit 1
 WRAP_SYNC=$(extract_skill_bash "$WRAP_DOC" wrap-bound-main-sync) || exit 1
 WRAP_UNAVAILABLE=$(extract_skill_bash "$WRAP_DOC" wrap-bound-main-sync-unavailable) || exit 1
+WRAP_BIND_UNAVAILABLE=$(extract_skill_bash "$WRAP_DOC" wrap-merge-root-binding-unavailable) || exit 1
+
+# The /wrap binding and Step 2.5 blocks are single plain commands with <...>
+# placeholders the agent types literally (issue #2496): every Bash tool call
+# is a fresh shell, and the harness refuses a github URL or a $(...) block.
+# fill() types the values; run_wrap() runs the typed command in a shell with
+# none of the /wrap variables set, as a fresh tool call would.
+PR_OWNER=fixture PR_NAME=project PR_NUMBER=17
+fill() {
+  local s="$1"
+  s=${s//<BOUND_MAIN_SYNC_SH>/${BOUND_MAIN_SYNC_SH-}}
+  s=${s//<WRAP_SOURCE_PATH>/${WRAP_SOURCE_PATH-}}
+  s=${s//<WRAP_BOUND_ROOT>/${WRAP_BOUND_ROOT-}}
+  s=${s//<PR_OWNER>/$PR_OWNER}
+  s=${s//<PR_NAME>/$PR_NAME}
+  s=${s//<PR_NUMBER>/$PR_NUMBER}
+  printf '%s' "$s"
+}
+run_wrap() {
+  local cmd
+  cmd=$(fill "$1")
+  env -u WRAP_BOUND_ROOT -u WRAP_BOUND_PR_URL -u WRAP_PR_URL -u WRAP_SOURCE_PATH -u BOUND_MAIN_SYNC_SH bash -c "$cmd"
+}
+for BLOCK_NAME in WRAP_BIND WRAP_SYNC; do
+  BLOCK=${!BLOCK_NAME}
+  case "$BLOCK" in
+    *github*|*--pr-url*|*'$('*|*$'\n'*) check "$BLOCK_NAME is one plain command with no URL or substitution" plain "$BLOCK" ;;
+    *) check "$BLOCK_NAME is one plain command with no URL or substitution" plain plain ;;
+  esac
+  case "$BLOCK" in
+    *'"$'*|*'${'*) check "$BLOCK_NAME reads no variable from an earlier shell" none "$BLOCK" ;;
+    *) check "$BLOCK_NAME reads no variable from an earlier shell" none none ;;
+  esac
+done
 MERGE_SYNC=$(extract_skill_bash "$MERGE_DOC" merge-bound-main-sync) || exit 1
 
 # The real Step 2.5 bash, classified against a linked worktree. The physical
@@ -94,14 +128,27 @@ MERGE_SYNC=$(extract_skill_bash "$MERGE_DOC" merge-bound-main-sync) || exit 1
 ISO_GUARD="$ROOT/.claude/scripts/worktree-isolation-guard.sh"
 ln -s "$A" "$LINKED/escape"
 classify_step() {
-  local rc=0
-  WRAP_SOURCE_PATH="$1" BOUND_MAIN_SYNC_SH="$ROOT/.claude/scripts/bound-main-sync.sh" \
-    "$ISO_GUARD" --worktree "$LINKED" --command "$WRAP_SYNC" >/dev/null 2>"$TMP/guard.err" || rc=$?
+  local rc=0 cmd
+  cmd=$(WRAP_SOURCE_PATH="$1" WRAP_BOUND_ROOT="$A" BOUND_MAIN_SYNC_SH="$ROOT/.claude/scripts/bound-main-sync.sh" fill "$2")
+  "$ISO_GUARD" --worktree "$LINKED" --command "$cmd" >/dev/null 2>"$TMP/guard.err" || rc=$?
   printf '%s' "$rc"
 }
-check 'Step 2.5 skill bash accepted for the worktree path' 0 "$(classify_step "$LINKED")"
-check 'Step 2.5 skill bash rejected for a path outside the worktree' 1 "$(classify_step "$A")"
-check 'Step 2.5 skill bash rejected for a symlink that leaves the worktree' 1 "$(classify_step "$LINKED/escape")"
+check 'Step 2.5 skill bash accepted for the worktree path' 0 "$(classify_step "$LINKED" "$WRAP_SYNC")"
+check 'Step 2.5 skill bash rejected for a path outside the worktree' 1 "$(classify_step "$A" "$WRAP_SYNC")"
+check 'Step 2.5 skill bash rejected for a symlink that leaves the worktree' 1 "$(classify_step "$LINKED/escape" "$WRAP_SYNC")"
+check 'binding skill bash accepted for the worktree path' 0 "$(classify_step "$LINKED" "$WRAP_BIND")"
+check 'binding skill bash rejected for a path outside the worktree' 1 "$(classify_step "$A" "$WRAP_BIND")"
+# An escaped character is one literal character, as in the shell.
+printf 'x\n' > "$LINKED/semi;colon"
+GUARD_RC=0
+"$ISO_GUARD" --worktree "$LINKED" --command "tool $(printf '%q' "$LINKED")/semi\\;colon" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
+check 'a backslash-escaped character inside the worktree is accepted' 0 "$GUARD_RC"
+# A variable whose value holds $( is refused even when the path is inside.
+mkdir -p "$LINKED/sub\$(id)"
+GUARD_RC=0
+SUBST_PATH="$LINKED/sub\$(id)" "$ISO_GUARD" --worktree "$LINKED" --command 'tool "$SUBST_PATH"' >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
+check 'a variable value holding $( is refused' 1 "$GUARD_RC"
+rmdir "$LINKED/sub\$(id)"; rm -f "$LINKED/semi;colon"
 printf 'y\n' > "$A/outside-target"
 printf 'x\n' > "$LINKED/inside-file"
 ln -s "$A/outside-target" "$LINKED/file-escape"
@@ -163,59 +210,98 @@ chmod +x "$TMP/bin/guard" "$TMP/bin/sync" "$TMP/bin/gh" "$TMP/bin/git"
 export PATH="$TMP/bin:$PATH"
 export MERGE_TARGET_ROOT_SH="$HELPER" DIRTY_MAIN_GUARD_SH="$TMP/bin/guard" MAIN_SYNC_SH="$TMP/bin/sync"
 export BOUND_MAIN_SYNC_SH="$ROOT/.claude/scripts/bound-main-sync.sh"
-export WRAP_VERBOSE=0 WRAP_SOURCE_PATH="$A" MERGE_SOURCE_PATH="$A" WRAP_PR_URL="$URL" MERGE_PR_URL="$URL"
-# Bind before drift, carry the exact values to the later extracted fence.
-export WRAP_BOUND_ROOT="$A" MERGE_BOUND_ROOT="$A" WRAP_BOUND_PR_URL="$URL" MERGE_BOUND_PR_URL="$URL"
-for SITE in wrap merge; do
-  if [[ "$SITE" == wrap ]]; then BIND="$WRAP_BIND"; SYNC="$WRAP_SYNC"; else BIND="$MERGE_BIND"; SYNC="$MERGE_SYNC"; fi
-  if [[ "$SITE" == wrap ]]; then BOUND_REPORT="echo \"BOUND=\$WRAP_BOUND_ROOT\""; else BOUND_REPORT="echo \"BOUND=\$MERGE_BOUND_ROOT\""; fi
+export WRAP_VERBOSE=0 MERGE_SOURCE_PATH="$A" MERGE_PR_URL="$URL"
+# /merge: bind before drift, carry the exact values to the later extracted fence.
+export MERGE_BOUND_ROOT="$A" MERGE_BOUND_PR_URL="$URL"
+# /wrap: bind from the worktree path through the real binding command, then
+# feed the printed root to the real Step 2.5 command. Nothing is exported
+# between the two: each runs in a shell without the /wrap variables.
+bind_root() {
+  run_wrap "$WRAP_BIND" 2>/dev/null | sed -n 's/^WRAP_BOUND_ROOT=//p'
+}
+BOUND_FROM_LINKED=$(WRAP_SOURCE_PATH="$LINKED" bind_root)
+check 'wrap: binding from the worktree path prints the physical root A' "$A" "$BOUND_FROM_LINKED"
+OUT=$(WRAP_SOURCE_PATH="$LINKED" run_wrap "$WRAP_BIND" 2>/dev/null; echo "rc=$?")
+check 'wrap: binding reports bound and exits 0' "$(printf 'WRAP_BOUND_ROOT=%s\nWRAP_ROOT_BINDING_STATUS=bound\nrc=0' "$A")" "$OUT"
+check 'wrap: binding from clone A prints A' "$A" "$(WRAP_SOURCE_PATH="$A" bind_root)"
+OUT=$(WRAP_SOURCE_PATH='' run_wrap "$WRAP_BIND" 2>/dev/null; echo "rc=$?")
+case "$OUT" in
+  'WRAP_BOUND_ROOT='$'\n''WRAP_ROOT_BINDING_STATUS=failed: explicit clone binding invalid or unreadable (rc='*$'\n''rc=1')
+    check 'wrap: missing context binds nothing and exits 1' yes yes ;;
+  *) check 'wrap: missing context binds nothing and exits 1' 'empty root, rc=1' "$OUT" ;;
+esac
+OUT=$(MERGE_TARGET_ROOT_SH='' WRAP_SOURCE_PATH="$LINKED" run_wrap "$WRAP_BIND" 2>/dev/null; echo "rc=$?")
+check 'wrap: missing merge-target-root binds nothing' \
+  "$(printf 'WRAP_BOUND_ROOT=\nWRAP_ROOT_BINDING_STATUS=failed: explicit clone binding unavailable\nrc=1')" "$OUT"
+check 'wrap: unavailable-helper binding prints an empty root' \
+  "$(printf 'WRAP_BOUND_ROOT=\nWRAP_ROOT_BINDING_STATUS=failed: explicit clone binding unavailable')" "$(bash -c "$WRAP_BIND_UNAVAILABLE")"
+
+: > "$CALLS"
+OUT=$(WRAP_SOURCE_PATH="$LINKED" WRAP_BOUND_ROOT="$BOUND_FROM_LINKED" run_wrap "$WRAP_SYNC" 2>&1)
+check 'wrap: bound worktree path syncs the physical root A despite cwd B' \
+  "$(printf 'guard|--check|--repo|%s\nsync|--reset|--repo|%s' "$A" "$A")" "$(cat "$CALLS")"
+check 'wrap: sync prints both status lines' \
+  "$(printf 'QUARANTINE_STATUS=clean\nMAIN_SYNC_STATUS=up to date (fixture)')" "$OUT"
+: > "$CALLS"
+OUT=$(WRAP_SOURCE_PATH="$A" WRAP_BOUND_ROOT="$A" run_wrap "$WRAP_SYNC" 2>&1)
+check 'wrap: clone path syncs only A' \
+  "$(printf 'guard|--check|--repo|%s\nsync|--reset|--repo|%s' "$A" "$A")" "$(cat "$CALLS")"
+: > "$CALLS"
+OUT=$(WRAP_SOURCE_PATH="$LINKED" WRAP_BOUND_ROOT='' run_wrap "$WRAP_SYNC" 2>&1)
+check 'wrap: an empty bound root skips quarantine and reset' '' "$(cat "$CALLS")"
+case "$OUT" in
+  *'MAIN_SYNC_STATUS=failed: bound clone unavailable or identity changed; local mutation skipped')
+    check 'wrap: empty bound root keeps the identity status' yes yes ;;
+  *) check 'wrap: empty bound root keeps the identity status' 'bound clone unavailable' "$OUT" ;;
+esac
+: > "$CALLS"
+STALE_CMD=$(WRAP_SOURCE_PATH="$LINKED" WRAP_BOUND_ROOT='' fill "$WRAP_SYNC")
+OUT=$(WRAP_BOUND_ROOT="$A" bash -c "$STALE_CMD" 2>&1)
+check 'wrap: an empty --bound-root is not replaced by a stale environment value' '' "$(cat "$CALLS")"
+: > "$CALLS"
+OUT=$(env -u BOUND_MAIN_SYNC_SH bash -c "$WRAP_UNAVAILABLE" 2>&1)
+check 'wrap: missing helper prints both status lines' \
+  "$(printf 'QUARANTINE_STATUS=unavailable\nMAIN_SYNC_STATUS=unavailable')" "$OUT"
+check 'wrap: missing helper does not quarantine or reset' '' "$(cat "$CALLS")"
+for STATUS in 'skipped: fixture' 'aborted: fixture'; do
+  OUT=$(SYNC_FAKE_STATUS="$STATUS" SYNC_FAKE_RC=1 WRAP_SOURCE_PATH="$A" WRAP_BOUND_ROOT="$A" run_wrap "$WRAP_SYNC" 2>&1)
+  case "$OUT" in *"MAIN_SYNC_STATUS=$STATUS") check 'wrap: benign status is preserved' yes yes ;; *) check 'wrap: benign status is preserved' "$STATUS" "$OUT" ;; esac
+done
+OUT=$(SYNC_FAKE_STATUS='fixture error' SYNC_FAKE_RC=2 WRAP_SOURCE_PATH="$A" WRAP_BOUND_ROOT="$A" run_wrap "$WRAP_SYNC" 2>&1)
+case "$OUT" in *'MAIN_SYNC_STATUS=failed(rc=2): fixture error') check 'wrap: real sync failure stays a failure' yes yes ;; *) check 'wrap: real sync failure stays a failure' 'failed(rc=2)' "$OUT" ;; esac
+for BAD in empty missing wrong-repo missing-helper; do
+  : > "$CALLS"
+  case "$BAD" in
+    empty) BAD_PATH='' ;;
+    missing) BAD_PATH="$TMP/removed" ;;
+    wrong-repo)
+      BAD_PATH="$A"; "$REAL_GIT" -C "$A" remote set-url origin https://github.com/fixture/other.git ;;
+    missing-helper) BAD_PATH="$A" ;;
+  esac
+  if [[ "$BAD" == missing-helper ]]; then BAD_HELPER="$TMP/unavailable-helper"; else BAD_HELPER="$HELPER"; fi
+  OUT=$(WRAP_SOURCE_PATH="$BAD_PATH" WRAP_BOUND_ROOT="$BAD_PATH" MERGE_TARGET_ROOT_SH="$BAD_HELPER" run_wrap "$WRAP_SYNC" 2>&1)
+  check "wrap $BAD: neither guard nor sync can mutate B" '' "$(cat "$CALLS")"
+  case "$OUT" in *'failed: bound clone unavailable'*) check "wrap $BAD: failure reported" yes yes ;; *) check "wrap $BAD: failure reported" yes "$OUT" ;; esac
+  "$REAL_GIT" -C "$A" remote set-url origin "$REMOTE"
+done
+
+SITE=merge
+{
+  BIND="$MERGE_BIND"; SYNC="$MERGE_SYNC"
+  BOUND_REPORT="echo \"BOUND=\$MERGE_BOUND_ROOT\""
   OUT=$(bash -c "$BIND"$'\n'"$BOUND_REPORT")
   check "$SITE: actual early fence binds A from absolute context" "BOUND=$A" "$OUT"
-  OUT=$(WRAP_SOURCE_PATH='' MERGE_SOURCE_PATH='' bash -c "$BIND"$'\n'"$BOUND_REPORT")
+  OUT=$(MERGE_SOURCE_PATH='' bash -c "$BIND"$'\n'"$BOUND_REPORT")
   check "$SITE: early missing context does not inherit old authority" 'BOUND=' "$OUT"
   : > "$CALLS"
   OUT=$(bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
-  if [[ "$SITE" == wrap ]]; then
-    EXPECTED=$(printf 'guard|--check|--repo|%s\nsync|--reset|--repo|%s' "$A" "$A")
-  else EXPECTED="sync|--repo|$A"; fi
-  check "$SITE: actual late fence targets only A despite cwd B" "$EXPECTED" "$(cat "$CALLS")"
-  if [[ "$SITE" == wrap ]]; then
-    : > "$CALLS"
-    OUT=$(WRAP_SOURCE_PATH="$LINKED" bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
-    check 'wrap: worktree path syncs the physical root, not the linked checkout' \
-      "$(printf 'guard|--check|--repo|%s\nsync|--reset|--repo|%s' "$A" "$A")" "$(cat "$CALLS")"
-    : > "$CALLS"
-    OUT=$(env -u WRAP_BOUND_ROOT WRAP_SOURCE_PATH="$A" bash -c "$SYNC" 2>&1)
-    check 'wrap: missing WRAP_BOUND_ROOT skips quarantine and reset' '' "$(cat "$CALLS")"
-    case "$OUT" in
-      *'MAIN_SYNC_STATUS=failed: bound clone unavailable or identity changed; local mutation skipped')
-        check 'wrap: missing bound root keeps the identity status' yes yes ;;
-      *) check 'wrap: missing bound root keeps the identity status' 'bound clone unavailable' "$OUT" ;;
-    esac
-    : > "$CALLS"
-    OUT=$(env -u BOUND_MAIN_SYNC_SH bash -c "$WRAP_UNAVAILABLE" 2>&1)
-    check 'wrap: missing helper prints both status lines' \
-      "$(printf 'QUARANTINE_STATUS=unavailable\nMAIN_SYNC_STATUS=unavailable')" "$OUT"
-    check 'wrap: missing helper does not quarantine or reset' '' "$(cat "$CALLS")"
-  fi
+  check "$SITE: actual late fence targets only A despite cwd B" "sync|--repo|$A" "$(cat "$CALLS")"
   for STATUS in 'skipped: fixture' 'aborted: fixture'; do
-    if [[ "$SITE" == wrap ]]; then
-      OUT=$(SYNC_FAKE_STATUS="$STATUS" SYNC_FAKE_RC=1 bash -c "$SYNC" 2>&1)
-      NEEDLE="MAIN_SYNC_STATUS=$STATUS"
-    else
-      OUT=$(SYNC_FAKE_STATUS="$STATUS" SYNC_FAKE_RC=1 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
-      NEEDLE="STATUS=$STATUS"
-    fi
-    case "$OUT" in *"$NEEDLE") check "$SITE: benign status is preserved" yes yes ;; *) check "$SITE: benign status is preserved" "$STATUS" "$OUT" ;; esac
+    OUT=$(SYNC_FAKE_STATUS="$STATUS" SYNC_FAKE_RC=1 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
+    case "$OUT" in *"STATUS=$STATUS") check "$SITE: benign status is preserved" yes yes ;; *) check "$SITE: benign status is preserved" "$STATUS" "$OUT" ;; esac
   done
-  if [[ "$SITE" == wrap ]]; then
-    OUT=$(SYNC_FAKE_STATUS='fixture error' SYNC_FAKE_RC=2 bash -c "$SYNC" 2>&1)
-    NEEDLE='MAIN_SYNC_STATUS=failed(rc=2): fixture error'
-  else
-    OUT=$(SYNC_FAKE_STATUS='fixture error' SYNC_FAKE_RC=2 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
-    NEEDLE='STATUS=failed(rc=2): fixture error'
-  fi
-  case "$OUT" in *"$NEEDLE") check "$SITE: real sync failure stays a failure" yes yes ;; *) check "$SITE: real sync failure stays a failure" 'failed(rc=2)' "$OUT" ;; esac
+  OUT=$(SYNC_FAKE_STATUS='fixture error' SYNC_FAKE_RC=2 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
+  case "$OUT" in *'STATUS=failed(rc=2): fixture error') check "$SITE: real sync failure stays a failure" yes yes ;; *) check "$SITE: real sync failure stays a failure" 'failed(rc=2)' "$OUT" ;; esac
   for BAD in empty missing wrong-repo missing-helper; do
     : > "$CALLS"
     case "$BAD" in
@@ -226,12 +312,12 @@ for SITE in wrap merge; do
       missing-helper) BAD_PATH="$A" ;;
     esac
     if [[ "$BAD" == missing-helper ]]; then BAD_HELPER="$TMP/unavailable-helper"; else BAD_HELPER="$HELPER"; fi
-    OUT=$(WRAP_SOURCE_PATH="$BAD_PATH" WRAP_BOUND_ROOT="$BAD_PATH" MERGE_SOURCE_PATH="$BAD_PATH" MERGE_BOUND_ROOT="$BAD_PATH" MERGE_TARGET_ROOT_SH="$BAD_HELPER" bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
+    OUT=$(MERGE_SOURCE_PATH="$BAD_PATH" MERGE_BOUND_ROOT="$BAD_PATH" MERGE_TARGET_ROOT_SH="$BAD_HELPER" bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
     check "$SITE $BAD: neither guard nor sync can mutate B" '' "$(cat "$CALLS")"
     case "$OUT" in *'failed: bound clone unavailable'*) check "$SITE $BAD: failure reported" yes yes ;; *) check "$SITE $BAD: failure reported" yes "$OUT" ;; esac
     "$REAL_GIT" -C "$A" remote set-url origin "$REMOTE"
   done
-done
+}
 : > "$CALLS"
 OUT=$(bash -c "$MERGE_CLEANUP" 2>&1)
 check 'branch cleanup skips cwd B before any PR/Git mutation' '' "$(cat "$CALLS")"

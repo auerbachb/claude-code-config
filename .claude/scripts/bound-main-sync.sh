@@ -1,33 +1,47 @@
 #!/usr/bin/env bash
-# catalog: trust-worktree-repo — Re-check a worktree path against the bound pull request and sync that clone's root main in one plain command
+# catalog: trust-worktree-repo — Bind a worktree path to its pull request's physical clone root, then re-check that binding and sync the root main, each in one plain command
 # One call a worktree-isolated agent can run. The command line names the
-# worktree (--repo-path), never the physical root and never a github URL:
-# the isolation guard treats a github URL as a git invocation it cannot
-# verify, and git -C of the root leaves the worktree (issues #1411, #2496).
-# The PR URL is read from the environment, or built from --pr-owner,
-# --pr-name and --pr-number so the command text need not contain "github".
+# worktree (--repo-path), never a github URL and never a command substitution:
+# the harness isolation guard treats a github URL as a git invocation it
+# cannot verify, and git -C of the root leaves the worktree (issues #1411,
+# #2496). Pass every value on the command line: each Bash tool call starts a
+# fresh shell, so variables set by an earlier call are gone.
 #
 # USAGE
-#   bound-main-sync.sh --repo-path ABSOLUTE_WORKTREE_OR_CLONE
-#       [--pr-owner OWNER --pr-name NAME --pr-number N]
+#   Bind (before the merge; read-only):
+#   bound-main-sync.sh --print-root --repo-path ABSOLUTE_WORKTREE_OR_CLONE
+#       --pr-owner OWNER --pr-name NAME --pr-number N
 #
-#   WRAP_BOUND_PR_URL or WRAP_PR_URL supplies the URL when the three --pr-*
-#   flags are absent. Quarantine and reset run only when the resolved
-#   physical root is non-empty and exactly WRAP_BOUND_ROOT. An unset or
-#   different WRAP_BOUND_ROOT skips local mutation.
+#   Sync (after the merge):
+#   bound-main-sync.sh --repo-path ABSOLUTE_WORKTREE_OR_CLONE
+#       --bound-root ROOT_PRINTED_BY_BIND
+#       --pr-owner OWNER --pr-name NAME --pr-number N
+#
+#   The three --pr-* flags build https://github.com/OWNER/NAME/pull/N, so the
+#   command text need not contain "github". Without them the URL comes from
+#   WRAP_BOUND_PR_URL, then WRAP_PR_URL. --bound-root, when given (even
+#   empty), replaces WRAP_BOUND_ROOT. Quarantine and reset run only when the
+#   physical root resolved from --repo-path is non-empty and exactly the bound
+#   root. An empty or different bound root skips local mutation.
 #
 #   MERGE_TARGET_ROOT_SH, DIRTY_MAIN_GUARD_SH and MAIN_SYNC_SH override the
 #   sibling helpers. An unset variable uses the sibling; an empty one is
 #   "not found".
 #
 # OUTPUT
-#   QUARANTINE_STATUS=<text>
-#   MAIN_SYNC_STATUS=<text>
-#   With WRAP_VERBOSE=1, the same two facts are repeated on stderr as
-#   "Main quarantine:" and "Main sync:".
+#   --print-root:
+#     WRAP_BOUND_ROOT=<physical root, or empty>
+#     WRAP_ROOT_BINDING_STATUS=bound | failed: <reason>
+#   Sync:
+#     QUARANTINE_STATUS=<text>
+#     MAIN_SYNC_STATUS=<text>
+#     With WRAP_VERBOSE=1, the same two facts are repeated on stderr as
+#     "Main quarantine:" and "Main sync:".
 #
 # EXIT STATUS
-#   0  Status lines printed (sync, skip, or binding failure).
+#   0  Sync: status lines printed (sync, skip, or binding failure).
+#      --print-root: bound.
+#   1  --print-root: binding failed; WRAP_BOUND_ROOT is empty. Nothing mutated.
 #   2  Usage error.
 set -uo pipefail
 
@@ -48,6 +62,8 @@ pr_owner=""
 pr_name=""
 pr_number=""
 saw_repo_path=0
+print_root=0
+bound_root="${WRAP_BOUND_ROOT:-}"
 
 usage_error() {
   echo "bound-main-sync.sh: $1" >&2
@@ -74,6 +90,13 @@ while [[ $# -gt 0 ]]; do
       saw_repo_path=1
       shift
       ;;
+    --print-root) print_root=1; shift ;;
+    --bound-root)
+      [[ $# -ge 2 ]] || usage_error "--bound-root requires a value"
+      bound_root="$2"
+      shift 2
+      ;;
+    --bound-root=*) bound_root="${1#--bound-root=}"; shift ;;
     --pr-owner)
       [[ $# -ge 2 ]] || usage_error "--pr-owner requires a value"
       pr_owner="$2"
@@ -109,10 +132,31 @@ elif [[ -n "${WRAP_PR_URL:-}" ]]; then
   url="$WRAP_PR_URL"
 fi
 
+if [[ "$print_root" -eq 1 ]]; then
+  if [[ -z "$MERGE_TARGET_ROOT_SH" ]]; then
+    printf 'WRAP_BOUND_ROOT=\nWRAP_ROOT_BINDING_STATUS=%s\n' 'failed: explicit clone binding unavailable'
+    exit 1
+  fi
+  BIND_RC=0
+  BOUND=""
+  if [[ -z "$url" ]]; then
+    BIND_RC=1
+  else
+    BOUND=$("$MERGE_TARGET_ROOT_SH" --repo-path "$repo_path" --pr-url "$url" 2>/dev/null) || BIND_RC=$?
+  fi
+  if [[ "$BIND_RC" -eq 0 && -n "$BOUND" && "$BOUND" != *$'\n'* ]]; then
+    printf 'WRAP_BOUND_ROOT=%s\nWRAP_ROOT_BINDING_STATUS=bound\n' "$BOUND"
+    exit 0
+  fi
+  [[ "$BIND_RC" -ne 0 ]] || BIND_RC=1
+  printf 'WRAP_BOUND_ROOT=\nWRAP_ROOT_BINDING_STATUS=failed: explicit clone binding invalid or unreadable (rc=%s)\n' "$BIND_RC"
+  exit 1
+fi
+
 ROOT_REPO=""
-if [[ -n "$MERGE_TARGET_ROOT_SH" && -n "$repo_path" && -n "$url" && -n "${WRAP_BOUND_ROOT:-}" ]]; then
+if [[ -n "$MERGE_TARGET_ROOT_SH" && -n "$repo_path" && -n "$url" && -n "$bound_root" ]]; then
   RESOLVED=$("$MERGE_TARGET_ROOT_SH" --repo-path "$repo_path" --pr-url "$url" 2>/dev/null) || RESOLVED=""
-  if [[ -n "$RESOLVED" && "$RESOLVED" == "$WRAP_BOUND_ROOT" ]]; then
+  if [[ -n "$RESOLVED" && "$RESOLVED" == "$bound_root" ]]; then
     ROOT_REPO="$RESOLVED"
   fi
 fi
