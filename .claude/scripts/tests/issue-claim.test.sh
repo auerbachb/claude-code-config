@@ -1894,6 +1894,16 @@ check_eq "human-tasks control: unlabelled issue is unclaimed" "0|unclaimed" "$RC
 
 ############################################################################
 echo "== (2517) a closed issue with no claim is not startable =="
+# The agent instruction must not treat a stale receipt on a closed issue as a start.
+# --check still prints stale/0 so cleanup can see the holder; --claim refuses.
+check_contains "claim block: open stale may proceed" "stale on an open issue: go on" \
+  "$(cat "$REPO_ROOT/.claude/reference/agent-issue-claims-block.md")"
+check_contains "claim block: closed stale is a receipt, not a start" \
+  "stale marker on a closed issue still prints \`stale\` (exit 0)" \
+  "$(cat "$REPO_ROOT/.claude/reference/agent-issue-claims-block.md")"
+check_contains "claim block: closed stale takeover is refused" \
+  "\`--claim\` refuses that takeover (\`unknown\`, exit 4)" \
+  "$(cat "$REPO_ROOT/.claude/reference/agent-issue-claims-block.md")"
 reset_issue
 echo closed > "$STATE/issue_state"
 run 873 --check --holder threadA
@@ -1963,6 +1973,9 @@ check_eq "closed fresh foreign claim: no edit" 0 "$(cat "$STATE/edit_calls")"
 # Age the existing marker, then refuse the takeover.
 jq --arg at "$(iso_ago 5)" '.[0].created_at = $at' "$STATE/comments.json" > "$STATE/comments.tmp" \
   && mv "$STATE/comments.tmp" "$STATE/comments.json"
+run 873 --check --holder threadB --json
+check_eq "closed stale check: still stale" "stale" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed stale check: exit 0 (holder receipt, not a start)" 0 "$RC"
 POSTS="$(posts_made)"; IDS="$(marker_ids)"
 echo 0 > "$STATE/edit_calls"
 run 873 --claim --holder threadB --json
