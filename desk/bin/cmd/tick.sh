@@ -155,8 +155,9 @@ SQL
   cat <<'SQL'
 ), '[]'::jsonb)
   FROM items i
- WHERE NOT EXISTS (SELECT 1 FROM prev)
-    OR NOT pg_visible_in_snapshot(i.change_xid, (SELECT snap FROM prev));
+ WHERE i.kind <> 'task'
+   AND (NOT EXISTS (SELECT 1 FROM prev)
+        OR NOT pg_visible_in_snapshot(i.change_xid, (SELECT snap FROM prev)));
 SQL
   if [ "${2:-0}" -eq 1 ]; then
     printf '%s\n' '\endif'

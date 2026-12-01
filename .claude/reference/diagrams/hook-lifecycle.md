@@ -9,7 +9,7 @@ sequenceDiagram
   Note over H: session-start-sync.sh, spend-session-tracker.sh, pause-all-relay.sh
   U->>CC: prompt
   CC->>H: UserPromptSubmit
-  Note over H: timestamp-injector.sh, stale-worktree-warn.sh, issue-prefix-nudge.sh, skill-command-tracker.sh, pause-all-relay.sh
+  Note over H: timestamp-injector.sh, stale-worktree-warn.sh, issue-prefix-nudge.sh, skill-command-tracker.sh, pause-all-relay.sh, fresh-thread-nudge.sh
   CC->>H: PreToolUse
   Note over H: worktree-guard.sh, env-guard.py, config-protection.py, script-bypass-detector.sh, human-queue-capture.sh
   CC->>H: PostToolUse
@@ -18,6 +18,8 @@ sequenceDiagram
   Note over H: checkpoint-handoff.sh, spend-subagent-tracker.sh (assistant metadata only)
   CC->>H: TaskCreated / TaskCompleted
   Note over H: spend-task-tracker.sh (IDs only)
+  CC->>H: PreCompact
+  Note over H: pre-compact-preserve.sh
   CC->>H: PostCompact
   Note over H: post-compact-reconcile.sh
   CC->>H: Stop

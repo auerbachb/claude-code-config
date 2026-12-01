@@ -782,11 +782,12 @@ else
   BASE_CADENCE_MIN=${PMM_CADENCE%m}
   WIDE_CADENCE_MIN=$(( BASE_CADENCE_MIN * 3 ))
   [ "$WIDE_CADENCE_MIN" -lt 15 ] && WIDE_CADENCE_MIN=15
+  [ "$WIDE_CADENCE_MIN" -ge 51 ] && [ "$WIDE_CADENCE_MIN" -le 75 ] && WIDE_CADENCE_MIN=45
   if [ "$STREAK" -ge 3 ]; then EFFECTIVE_CADENCE="${WIDE_CADENCE_MIN}m"; else EFFECTIVE_CADENCE="$PMM_CADENCE"; fi
 fi
 ```
 
-Backoff: **streak ≥ 3** → widen to `max(15m, 3 × base)`; digest change or user message → reset to 0; **streak ≥ 9** → route to Pause in Step 7 and stop the exact Monitor. The Monitor shell reads `.pmm_cadence` before each sleep, so the pre-dispatch gate can widen/reset its interval without replacing the Monitor or waking a model. See [PMM pre-dispatch](references/pmm-pre-dispatch.md#runtime-integration-limits) for the supported cadence bounds.
+Backoff: **streak ≥ 3** → widen to `max(15m, 3 × base)`, then pull 51–75m back to 45m; digest change or user message → reset to 0; **streak ≥ 9** → route to Pause in Step 7 and stop the exact Monitor. The Monitor shell reads `.pmm_cadence` before each sleep, so the pre-dispatch gate can widen/reset its interval without replacing the Monitor or waking a model. See [PMM pre-dispatch](references/pmm-pre-dispatch.md#runtime-integration-limits) for the supported cadence bounds.
 
 **Idle streak (`pmm_idle_streak`)** — an **idle tick** requires ALL of: (1) `TICK_HAD_ACTION=false`; (2) digest unchanged; (3) no blocking Phase A agents; (4) no active `pmm_in_flight` wrap/dispatch locks; (5) nothing held by merge sequencing; (6) no exact required CI retry awaiting observation in Step 5. Orthogonal to cadence widening — widening must **not** reset the idle counter.
 

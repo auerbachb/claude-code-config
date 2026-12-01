@@ -134,8 +134,16 @@ expect_reject "id prefix must match kind (R- for a decision)" "$S_MAIN" \
   "INSERT INTO items (id, kind, repo, key, question) VALUES ('R-2', 'decision', 'o/r', 'k', 'q')"
 expect_reject "id must look like D-n / R-n" "$S_MAIN" \
   "INSERT INTO items (id, kind, repo, key, question) VALUES ('D-01', 'decision', 'o/r', 'k', 'q')"
-expect_reject "kind is decision or review" "$S_MAIN" \
+expect_reject "kind is decision, review, or task" "$S_MAIN" \
   "INSERT INTO items (id, kind, repo, key, question) VALUES ('D-3', 'idea', 'o/r', 'k', 'q')"
+R=$(sql_in "$S_MAIN" "INSERT INTO items (id, kind, repo, key, question) VALUES ('ht-0000abcd', 'task', 'o/r', 'ht-0000abcd', 'Fill in .env') RETURNING id")
+check "a task id ht-xxxxxxxx inserts" "$R" "ht-0000abcd"
+expect_reject "a task id cannot be a Decision" "$S_MAIN" \
+  "INSERT INTO items (id, kind, repo, key, question) VALUES ('ht-0000abce', 'decision', 'o/r', 'k', 'q')"
+expect_reject "a Decision id cannot be a task" "$S_MAIN" \
+  "INSERT INTO items (id, kind, repo, key, question) VALUES ('D-3', 'task', 'o/r', 'k', 'q')"
+expect_reject "a short task id is refused" "$S_MAIN" \
+  "INSERT INTO items (id, kind, repo, key, question) VALUES ('ht-abc', 'task', 'o/r', 'ht-abc', 'q')"
 expect_reject "context holds at most three lines" "$S_MAIN" \
   "INSERT INTO items (id, kind, repo, key, question, context) VALUES ('D-4', 'decision', 'o/r', 'k', 'q', ARRAY['a','b','c','d'])"
 expect_reject "context is at most 600 characters" "$S_MAIN" \

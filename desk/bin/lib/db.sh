@@ -33,6 +33,8 @@
 #
 # PUBLIC FUNCTIONS
 #   hq_db_connect          validate env + probe; exits 7 on any failure
+#   hq_db_try_connect      the same probe; returns 1 instead of exiting 7,
+#                          with the reason in HQ_DB_CONNECT_ERROR
 #   hq_psql ARGS...        run psql with the scoped env (-X -w -q, ON_ERROR_STOP)
 #                          under the connect-phase deadline; needs hq_db_connect
 #   hq_db_script ARGS...   run the SQL script on stdin in ONE READ COMMITTED
@@ -46,6 +48,8 @@ HQ_CONNECT_DEADLINE=1.5
 
 # Parsed connection — shell variables, deliberately NOT exported.
 HQ_PSQL=""
+# Set by hq_db_prepare when the probe does not succeed. Empty after a success.
+HQ_DB_CONNECT_ERROR=""
 HQ_CONN_HOST=""
 HQ_CONN_PORT=""
 HQ_CONN_USER=""
@@ -60,7 +64,9 @@ HQ_SCHEMA=""
 # Connect marker for hq_psql's watchdog; created by hq_db_connect.
 HQ_CONN_MARKER=""
 
-# hq__find_psql — sets HQ_PSQL or exits 7.
+# hq__find_psql — sets HQ_PSQL. On failure returns 1 and sets
+# HQ_DB_CONNECT_ERROR; the caller exits 7 (hq_db_connect) or continues
+# (hq_db_try_connect).
 hq__find_psql() {
   local p
   if [ -n "${HUMAN_QUEUE_PSQL:-}" ]; then
@@ -68,7 +74,8 @@ hq__find_psql() {
       HQ_PSQL="$HUMAN_QUEUE_PSQL"
       return 0
     fi
-    hq_die_unavailable "HUMAN_QUEUE_PSQL is not an executable file — database unavailable"
+    HQ_DB_CONNECT_ERROR="HUMAN_QUEUE_PSQL is not an executable file — database unavailable"
+    return 1
   fi
   # Prefer an installed compatible keg over an older globally linked client.
   # Explicit HUMAN_QUEUE_PSQL always wins and is validated by the probe below.
@@ -90,7 +97,8 @@ hq__find_psql() {
            /opt/homebrew/bin/psql; do
     if [ -x "$p" ] && [ ! -d "$p" ]; then HQ_PSQL="$p"; return 0; fi
   done
-  hq_die_unavailable "psql not found (installed Homebrew keg or PATH) — database unavailable"
+  HQ_DB_CONNECT_ERROR="psql not found (installed Homebrew keg or PATH) — database unavailable"
+  return 1
 }
 
 # hq__urldecode VAR VALUE — percent-decodes VALUE into VAR. Returns 1 on a
@@ -323,26 +331,33 @@ hq_psql() {
   return "$hq__rc"
 }
 
-# hq_db_connect — exits 4 on a bad HUMAN_QUEUE_SCHEMA, 7 on anything that
-# makes the database unusable; returns 0 once a probe query has succeeded.
-hq_db_connect() {
+# hq_db_prepare — the probe hq_db_connect and hq_db_try_connect share.
+# Returns 0 once a probe query has succeeded (HQ_CONN_MARKER is set). On a
+# bad HUMAN_QUEUE_SCHEMA, exits 4: that message is already printed. On
+# anything else that makes the database unusable, returns 1 and sets
+# HQ_DB_CONNECT_ERROR to the one-line reason, with nothing printed.
+hq_db_prepare() {
   local rc pid wd version_file
 
+  HQ_DB_CONNECT_ERROR=""
   HQ_SCHEMA=$(hq_schema) || exit "$?"
 
   if [ -z "${HUMAN_QUEUE_DATABASE_URL:-}" ]; then
-    hq_die_unavailable "HUMAN_QUEUE_DATABASE_URL is not set — database unavailable"
+    HQ_DB_CONNECT_ERROR="HUMAN_QUEUE_DATABASE_URL is not set — database unavailable"
+    return 1
   fi
   # The URL is checked before the client is looked up, so a configuration
   # error is named the same way on a machine with or without psql.
   rc=0
   hq__parse_url "$HUMAN_QUEUE_DATABASE_URL" || rc=$?
   if [ "$rc" -eq 2 ]; then
-    hq_die_unavailable "HUMAN_QUEUE_DATABASE_URL uses an unsupported form ($HQ__UNSUPPORTED) — database unavailable"
+    HQ_DB_CONNECT_ERROR="HUMAN_QUEUE_DATABASE_URL uses an unsupported form ($HQ__UNSUPPORTED) — database unavailable"
+    return 1
   elif [ "$rc" -ne 0 ]; then
-    hq_die_unavailable "HUMAN_QUEUE_DATABASE_URL is not a valid postgres:// URL — database unavailable"
+    HQ_DB_CONNECT_ERROR="HUMAN_QUEUE_DATABASE_URL is not a valid postgres:// URL — database unavailable"
+    return 1
   fi
-  hq__find_psql
+  hq__find_psql || return 1
   hq_mktemp version_file
 
   # Probe under a watchdog. Both background jobs get /dev/null for every stdio
@@ -388,12 +403,27 @@ hq_db_connect() {
       hq_mktemp HQ_CONN_MARKER
       return 0
       ;;
-    143) hq_die_unavailable "database unreachable (no connection within ${HQ_CONNECT_DEADLINE}s)" ;;
-    2) hq_die_unavailable "database unreachable (connection refused, failed, or rejected)" ;;
-    68) hq_die_unavailable "psql client version check timed out — database unavailable" ;;
-    69) hq_die_unavailable "psql 15 or newer is required (client version unavailable or unsupported)" ;;
-    *) hq_die_unavailable "database unreachable (probe failed with psql status $rc)" ;;
+    143) HQ_DB_CONNECT_ERROR="database unreachable (no connection within ${HQ_CONNECT_DEADLINE}s)" ;;
+    2) HQ_DB_CONNECT_ERROR="database unreachable (connection refused, failed, or rejected)" ;;
+    68) HQ_DB_CONNECT_ERROR="psql client version check timed out — database unavailable" ;;
+    69) HQ_DB_CONNECT_ERROR="psql 15 or newer is required (client version unavailable or unsupported)" ;;
+    *) HQ_DB_CONNECT_ERROR="database unreachable (probe failed with psql status $rc)" ;;
   esac
+  return 1
+}
+
+# hq_db_connect — exits 4 on a bad HUMAN_QUEUE_SCHEMA, 7 on anything that
+# makes the database unusable; returns 0 once a probe query has succeeded.
+hq_db_connect() {
+  hq_db_prepare || hq_die_unavailable "$HQ_DB_CONNECT_ERROR"
+}
+
+# hq_db_try_connect — hq_db_connect that returns 1 instead of exiting 7, with
+# the reason in HQ_DB_CONNECT_ERROR and nothing printed. A bad schema still
+# exits 4. Used when a copy of data is optional and the command's own result
+# must still be printed (the task mirror, issue #2565).
+hq_db_try_connect() {
+  hq_db_prepare
 }
 
 # hq_db_script ARGS... — runs the SQL script on stdin as ONE transaction in

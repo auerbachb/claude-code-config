@@ -11,8 +11,11 @@
 #               failure (script missing, non-zero exit, unparseable output, not
 #               an array, an array of non-tasks, empty output) as exit 1 with
 #               one stderr line — never "no tasks"; the stub is called with
-#               `list --all-repos --json`; the three-path resolution order; no
-#               connection attempt; validation (exit 4); --help
+#               `list --all-repos --json`; the three-path resolution order; a
+#               dead store does not hide the list (the mirror is attempted);
+#               no connection when the database URL is unset; validation
+#               (exit 4); --help; an ht- id is accepted by mine and refused
+#               by answer (done-with-proof stays on GitHub)
 #   checkin     `get --tasks`: the text line gains the open-task count after
 #               the store's Decision and Review counts, --json gains a `tasks`
 #               object; a task read failure still exits 0 with the store's
@@ -140,7 +143,8 @@ for SH in $SHELLS; do
   printf '== tasks: the list\n'
   run "$SH" "$H_SW" "$CWD_EMPTY" two tasks
   check "[$SH] list: exit 0" "$RC" "0"
-  check "[$SH] list: nothing on stderr" "$ERR" ""
+  check_contains "[$SH] list: a dead store does not hide the list" "$ERR" \
+    "tasks: the desk copy was not updated"
   check "[$SH] list: owner-task.sh list --all-repos --json, once" "$(stub_calls)" "[list][--all-repos][--json]"
   check "[$SH] list: header counts the open tasks" "$(printf '%s\n' "$OUT" | sed -n 1p)" "2 open human tasks in 1 repo"
   check "[$SH] list: the repo" "$(printf '%s\n' "$OUT" | sed -n 2p)" "acme/web"
@@ -151,7 +155,8 @@ for SH in $SHELLS; do
   check_contains "[$SH] list: the second reason" "$OUT" "why a person: needs your API key · from: PR #12 · since 2026-11-18"
   check_absent "[$SH] list: a done task is left out" "$OUT" "ht-0000cccc"
   check "[$SH] list: six lines" "$(hq_t_lines "$OUT")" "6"
-  fast "[$SH] list"
+  if [ -e "$PSQL_RAN" ]; then ok "[$SH] list: the mirror tried the store"
+  else bad "[$SH] list: the mirror tried the store (psql was not run)"; fi
 
   run "$SH" "$H_SW" "$CWD_EMPTY" two tasks --json
   check "[$SH] --json: exit 0" "$RC" "0"
@@ -165,7 +170,9 @@ for SH in $SHELLS; do
 
   printf '== tasks: empty\n'
   run "$SH" "$H_SW" "$CWD_EMPTY" empty tasks
-  check "[$SH] empty: exit 0, says so" "$RC:$OUT:$ERR" "0:No open human tasks.:"
+  check "[$SH] empty: exit 0, says so" "$RC:$OUT" "0:No open human tasks."
+  check_contains "[$SH] empty: a dead store is said, the list still printed" "$ERR" \
+    "the desk copy was not updated"
   run "$SH" "$H_SW" "$CWD_EMPTY" empty tasks --json
   check "[$SH] empty --json" "$RC:$(printf '%s' "$OUT" | jq -c '[.readable, .count, .repos, .tasks]')" "0:[true,0,0,[]]"
 
@@ -200,7 +207,9 @@ for SH in $SHELLS; do
   run "$SH" "$H_NONE" "$CWD_LOCAL" two tasks
   check "[$SH] .claude/scripts is the third path" "$RC:$(stub_calls)" "0:[list][--all-repos][--json]"
   RC=0
-  (cd "$CWD_LOCAL" && env -u HOME STUB_MODE=one HUMAN_QUEUE_DATABASE_URL="$BLACKHOLE_URL" \
+  # No database URL: this case is the script search, and tasks must not
+  # try to connect when the URL is unset (a set URL is the mirror above).
+  (cd "$CWD_LOCAL" && env -u HOME -u HUMAN_QUEUE_DATABASE_URL STUB_MODE=one \
      "$SH" "$HQ_T_CLI" tasks >"$TMP/out" 2>"$TMP/err" </dev/null) || RC=$?
   check "[$SH] HOME unset: only .claude/scripts" "$RC:$(sed -n 1p "$TMP/out")" "0:1 open human task in 1 repo"
 
@@ -225,6 +234,24 @@ for SH in $SHELLS; do
   run "$SH" "$H_SW" "$CWD_EMPTY" two checkin due --session s1 --at 04:00 --tasks
   check "[$SH] checkin due --tasks: exit 4" "$RC:$ERR" "4:human-queue: checkin due: --tasks goes only with get"
   fast "[$SH] checkin due --tasks"
+
+  printf '== tasks: to-do ids, before any store\n'
+  run "$SH" "$H_SW" "$CWD_EMPTY" two mine HT-0000BBBB 1
+  check "[$SH] mine on a task id: the id is accepted, the store is not" "$RC" "7"
+  check_contains "[$SH] mine on a task id: names the dead store" "$ERR" "unavailable"
+  check_absent "[$SH] mine on a task id: not an invalid id" "$ERR" "invalid item id"
+  check "[$SH] mine on a task id: the open list was read" "$(stub_calls)" "[list][--all-repos][--json]"
+  run "$SH" "$H_SW" "$CWD_EMPTY" two answer ht-0000bbbb yes
+  check "[$SH] answer on a task: exit 4" "$RC" "4"
+  check_contains "[$SH] answer on a task: GitHub keeps done-with-proof" "$ERR" \
+    "owner-task.sh done ht-0000bbbb --proof"
+  check "[$SH] answer on a task: the list is not read" "$(stub_calls)" ""
+  fast "[$SH] answer on a task"
+  run "$SH" "$H_SW" "$CWD_EMPTY" two tag ht-zzzzzzzz prd
+  check "[$SH] a non-hex task id: exit 4" "$RC" "4"
+  check_contains "[$SH] a non-hex task id: invalid" "$ERR" "invalid item id"
+  check "[$SH] a non-hex task id: the list is not read" "$(stub_calls)" ""
+  fast "[$SH] a non-hex task id"
 done
 
 # ------------------------------------------------- checkin get --tasks (stub psql)
@@ -326,6 +353,18 @@ check "card: no open tasks" "$(wline '. + {open_decisions: 0, tasks: {readable: 
 check "card: an unreadable list is said, never 0" \
   "$(wline '. + {open_decisions: 3, tasks: {readable: false, open: null, reason: "gh failed"}}')" \
   "> Waiting now: 3 open Decisions · 18 unreviewed Reviews · the task list could not be read."
+
+# --------------------------------------------------------------- store SQL
+printf '== store sql\n'
+(
+  HQ_BIN_DIR="$HQ_T_DESK_DIR/bin"
+  . "$HQ_BIN_DIR/lib/task-items.sh" 2>/dev/null
+  hq__tasks_store_sql
+) > "$TMP/store.sql" 2>/dev/null
+check_contains "store sql: created_at clamps to now() (the row's updated_at default)" \
+  "$(cat "$TMP/store.sql")" "least(coalesce(created_at, now()), now())"
+check_absent "store sql: no statement_timestamp() (later than updated_at's now())" \
+  "$(cat "$TMP/store.sql")" "statement_timestamp"
 
 # -------------------------------------------------------------------- skill
 printf '== skill\n'

@@ -303,6 +303,11 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/pause-all-relay.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/fresh-thread-nudge.sh",
+            "timeout": 5
           }
         ]
       }
@@ -459,6 +464,17 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/spend-task-tracker.sh",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/pre-compact-preserve.sh",
+            "timeout": 10
           }
         ]
       }

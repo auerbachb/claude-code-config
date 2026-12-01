@@ -325,7 +325,7 @@ The hook reads three groups of fields from `.prs["<N>"]` to enforce the stable-s
 
 The hook skips re-emitting a widen instruction when `.type == "update"` and `.interval` already equals the computed widened value (`${WIDE_MIN}m`). It skips the stop instruction when `.type == "delete"`. Field names `action`/`to_minutes` (written before this schema was documented) caused the hook to keep firing — always use the names above.
 
-**`babysit.cadence_base_minutes`** — number, set by `/babysit-pr` arm mode from the `--cadence` argument (default `5`). The hook reads this to compute `WIDE_MIN = max(15, 3 × base)`. When absent or unparseable the hook defaults to `5`, matching the skill default.
+**`babysit.cadence_base_minutes`** — number, set by `/babysit-pr` arm mode from the `--cadence` argument (default `5`). The hook reads this to compute `WIDE_MIN = max(15, 3 × base)`, then pulls a result of 51–75 back to 45 so the gap stays inside the one-hour prompt cache. When absent or unparseable the hook defaults to `5`, matching the skill default.
 
 **`babysit.cadence_effective_minutes`** — number, updated by `/babysit-pr` T5 whenever the effective cadence crosses a tier boundary. Informational; the hook does not read it (it derives the widened value from `cadence_base_minutes` directly).
 
