@@ -37,7 +37,7 @@ Every automated PR flow may **write only to PRs authored by the authenticated us
 
 ## Subagent Warning (MANDATORY)
 
-Include in every subagent prompt **and** set `mode: "bypassPermissions"` on the Agent call (`subagent-orchestration.md`):
+Include in every subagent prompt (`subagent-orchestration.md`):
 
 ```text
 SAFETY: Do NOT delete/overwrite/move/modify .env files anywhere (exception:

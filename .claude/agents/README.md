@@ -75,7 +75,7 @@ Two things are exempt:
 
 This reverses the version-pinning call made in #749. That change wanted the docs to track the current fleet; naming families reaches the same goal without the sweep, since an alias already resolves forward on its own. `.github/scripts/chip-model-guard-lint.sh` enforces the rule over exactly the scope above.
 
-**Effort is not a spawn parameter.** The Agent tool takes `model` but has no `effort` — a subagent inherits the parent session's effort. Effort *is* settable per agent inside a Workflow script, via `agent()`'s `opts.effort`. Never write an effort instruction into a subagent prompt expecting it to change anything.
+**Per-launch `effort`.** On Claude Code ≥ 2.1.292 the Agent tool accepts `effort` for a non-fork subagent (`low`, `medium`, `high`, `xhigh`, `max`, as the model allows). Precedence is `CLAUDE_CODE_EFFORT_LEVEL`, then the invocation `effort`, then frontmatter `effort`. With none of those set, session effort applies only when the child runs on the parent's model. Prompt text does not set effort, and routing stays model-only (`agent-launch-mode-effort-check-2026-12.md`). Effort is also settable per agent inside a Workflow script, via `agent()`'s `opts.effort`.
 
 **One worker contract, independent roles.** Phase A implements, B independently
 reviews and repairs, C verifies and wraps, PM gathers structured data, and the
@@ -89,12 +89,11 @@ tier. Do not rely on
 
 ## Spawning Pattern
 
-The parent agent spawns subagents like this:
+The parent agent spawns subagents like this. Permission mode is inherited from the parent or set by frontmatter `permissionMode`. Do not pass `mode` on the Agent call.
 
 ```text
 Agent tool call:
   subagent_type: "phase-a-fixer"
-  mode: "bypassPermissions"
   model: ROUTED_MODEL  # pass the actual alias from the persisted routing decision
   prompt: "Work on PR #618 for issue #617 on branch issue-617-add-auth.
            Repo: auerbachb/claude-code-config

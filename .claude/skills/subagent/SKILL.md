@@ -1262,7 +1262,6 @@ Issue #{NUMBER} is already claimed for this pipeline with holder `{CLAIM_HOLDER}
 ```
 
 **Agent tool call parameters:**
-- `mode: "bypassPermissions"`
 - `model: ROUTED_MODEL` (the literal alias returned by the persisted current-phase routing decision)
 - `isolation: "worktree"`
 - `run_in_background: true` (so you can monitor multiple agents)
@@ -2042,7 +2041,6 @@ If missing, reconstruct state from GitHub API.
 
 **Phase B Agent tool call parameters:**
 - `subagent_type: "phase-b-reviewer"`
-- `mode: "bypassPermissions"`
 - `model: ROUTED_MODEL` (the literal alias returned by the persisted current-phase routing decision)
 - `isolation: "worktree"` (same as Phase A — Phase B fetches and checks out the PR branch inside its own fresh worktree)
 - `run_in_background: true`
@@ -2138,7 +2136,6 @@ Issue #{ISSUE_NUMBER} is claimed with holder `{CLAIM_HOLDER}`. Hand `/wrap` this
 
 **Phase C Agent tool call parameters:**
 - `subagent_type: "phase-c-merger"`
-- `mode: "bypassPermissions"`
 - `model: ROUTED_MODEL` (the literal alias returned by the persisted current-phase routing decision)
 - `isolation: "worktree"` (same as Phase A — Phase C fetches and checks out the PR branch inside its own fresh worktree)
 - `run_in_background: true`
