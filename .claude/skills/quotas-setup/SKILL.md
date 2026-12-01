@@ -132,8 +132,10 @@ credential. Full behavior: `.claude/reference/ai-quotas-setup.md`.
   `~/.claude/ai-quotas/profiles/<label>/claude`, then `claude` run against it. A bare
   `claude` on an unauthenticated config dir opens the browser login and persists the
   credential scoped to that directory; tell the user to exit the session (`/exit` or
-  Ctrl-D) once the login completes. Do **not** substitute `claude auth login` (no such
-  subcommand) or `claude setup-token` (it prints a token instead of storing one).
+  Ctrl-D) once the login completes. `claude auth login` is a real subcommand; the helper
+  launches it only through `AI_QUOTAS_CLAUDE_LOGIN_ARGS` (verified on Claude Code 2.1.312
+  as `auth login --claudeai`). Do **not** substitute `claude setup-token` (it prints a
+  token instead of storing one).
 - **`codex`** — a per-account `CODEX_HOME` under `…/<label>/codex`, then `codex login`.
 - **`cursor`** — **no profile directory and no login to launch** (#1703, #2629). The
   tracker never runs `agent login` and never reads a token value. It confirms a CLI login
@@ -245,10 +247,10 @@ last unattended reading happened.
   panel: a failed backend read is an `unreadable` row with the reason and appends nothing.
   Its readings build the history that fills the START, %/DAY and LEFT forecast columns for
   Antigravity rows after two or more days.
-- It opens **no browser at all** (#1703 removed the last one). A Cursor IDE that is
-  signed out records as `needs-login` and waits for the user to sign in there; nothing
-  is recorded for that row — an unread row appends no snapshot rather than a fabricated
-  one.
+- It opens **no browser at all**: the job passes `--quiet`, which skips browser
+  sources. A Cursor IDE that is signed out records as `needs-login` and waits for the
+  user to sign in there; nothing is recorded for that row — an unread row appends no
+  snapshot rather than a fabricated one.
 - **Exit `2`** on any host that is not macOS: launchd is the only scheduler with access
   to this user's Keychain, `CODEX_HOME` directories, and the Cursor IDE state store, so there is
   nothing to install elsewhere. Report the one line it prints and stop — do **not** offer
