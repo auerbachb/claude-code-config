@@ -329,7 +329,7 @@ Take the first `SLOTS` issues from the independent set. Anything past that is ex
 
 **Bootstrapping vs. the Step 1.2 cold start — one route each, for different things.** Step 1.2 cold-starts `/pm` when the thread has no *ranking*, and a table falls out of that as a side effect. The bootstrap here is the fallback for the remaining case: a thread that has a ranking (or was given issues directly) but no table. There is exactly one table-bootstrap route — this one — and it never re-runs `/pm`.
 
-**7.1 — Offer the (remaining) wave as chips.** Follow `chip-launching.md` (Step 0 candidate order) **verbatim** — availability detection, `spawn_task` shape, model-guard preamble, short-summary format, per-issue fallback on spawn failure. Nothing in this section overrides it. **Before each `spawn_task`, register the offer via `chip-offer-registry.sh --reserve`** (see `chip-launching.md` "Offer Registry" for the full contract — exit 7 defers that issue).
+**7.1 — Offer the (remaining) wave as chips.** Follow `chip-launching.md` (Step 0 candidate order) **verbatim** — availability detection, live card tool shape, model-guard preamble, short-summary format, per-issue fallback on offer failure. Nothing in this section overrides it. **Before each live card tool call, register the offer via `chip-offer-registry.sh --reserve`** (see `chip-launching.md` "Offer Registry" for the full contract — exit 7 defers that issue).
 
 **Chip model + effort contract (non-negotiable):** For each chip, the `prompt` MUST open with `**Model:** {MODEL} — {REASON}`, then `**Effort:** {LEVEL} — {REASON}`, then the model-guard preamble — no blank line between the three. The visible short summary MUST repeat both lines. `{MODEL}` is a bare family name and `{LEVEL}` a picker label (`chip-launching.md` "Model and effort lines"). When the parent thread is on Fable and the chip recommends a different model, add the pre-click warning from `chip-launching.md` "Upstream requirement."
 
@@ -339,9 +339,9 @@ For each issue still offered as a chip:
 - **`title`** — ≤60 chars, starts with a verb, includes the issue number.
 - **`tldr`** — 1–2 plain sentences, no paths, no jargon.
 - **`cwd`** — repo root.
-- **Model and effort lines** (`**Model:** {MODEL} — {REASON}` then `**Effort:** {LEVEL} — {REASON}`) — infer both from the issue's signals with the Heavy/Standard/Light mapping in `issue-maker/references/tier-inference.md`. Both lines appear **both** inside the chip prompt and in the visible summary, because chips preset neither picker control.
+- **Model and effort lines** (`**Model:** {MODEL} — {REASON}` then `**Effort:** {LEVEL} — {REASON}`) — infer both from the issue's signals with the Heavy/Standard/Light mapping in `issue-maker/references/tier-inference.md`. Both lines appear **both** inside the chip prompt and in the visible summary, because a card cannot reliably preset either control (`chip-launching.md`).
 
-Print only the short summary per issue. A failed `spawn_task` falls back to a printed block **for that issue alone**; the rest of the wave keeps its chips. Every issue in the wave ends with exactly one of: a chip, or a printed block — never both, never neither.
+Print only the short summary per issue. A failed live card tool call falls back to a printed block **for that issue alone**; the rest of the wave keeps its chips. Every issue in the wave ends with exactly one of: a chip, a printed block, or deferred with neither — never both. Exit 7 from `chip-offer-registry.sh --reserve` defers that issue and prints no block.
 
 ---
 
@@ -410,9 +410,9 @@ Rules for this block:
 
 ---
 
-## Step 10: Fallback mode (no `spawn_task`)
+## Step 10: Fallback mode (no live card tool)
 
-When chip mode is unavailable (CLI, headless, older client), the **too-big** issues are delivered as printed prompt blocks — content byte-identical to what their chips would have carried, model-guard preamble included, per `chip-launching.md` "Fallback mode". Inline rows are unaffected: `/subagent` needs no `spawn_task`, so the inline recommendation is identical in both modes and never degrades to a printed block (#1229).
+When chip mode is unavailable (CLI, headless, older client), the **too-big** issues are delivered as printed prompt blocks — content byte-identical to what their chips would have carried, model-guard preamble included, per `chip-launching.md` "Fallback mode". Inline rows are unaffected: `/subagent` needs no live card tool, so the inline recommendation is identical in both modes and never degrades to a printed block (#1229).
 
 - Print the full block for each **too-big** wave issue instead of the short summary.
 - The Excluded section is unchanged.

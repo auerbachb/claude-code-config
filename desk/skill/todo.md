@@ -2,7 +2,7 @@
 
 Loaded when the operator's whole message is a to-do verb (below). That holds at any time: with nothing on screen, after a menu, while a long-form prompt waits (it keeps waiting and its card is printed again after), or during a discussion. Every Bash block starts with `SKILL.md`'s prelude (`DESK`, `HQ`, `SID`). Issue #1769; design: `desk/DESIGN.md` 2.8 ("a personal to-do layer comes early").
 
-The operator organizes the queue their own way: tags, a note, a personal priority, and a snooze, on any item (`D-<n>` or `R-<n>`). It is a layer on items, not a second task system: the fields live on the item, each change is one event, and the queue itself is unchanged. A tagged, noted, prioritized, or snoozed Decision still reaches the desk at the next tick, the sweep still lists it, and its thread still waits for it; writing one of these is not a change the next tick shows again.
+The operator organizes the queue their own way: tags, a note, a personal priority, and a snooze, on any item (`D-<n>`, `R-<n>`, or an open human task `ht-xxxxxxxx`). It is a layer on items, not a second task system: the fields live on the item, each change is one event, and the queue itself is unchanged. A tagged, noted, prioritized, or snoozed Decision still reaches the desk at the next tick, the sweep still lists it, and its thread still waits for it; writing one of these is not a change the next tick shows again. Marking a human task done is not a to-do verb: that stays on the GitHub list (`owner-task.sh done`), which keeps the proof.
 
 **Not `/pm`'s priorities.** `mine D-43 2` orders the operator's own list of desk items. `top`, `bump`, `park`, and `drop` (`priorities.md`) order `/pm`'s backlog of GitHub issues (`#N`). They are separate: neither reads the other, and `bump`/`park` here never mean an item.
 
@@ -22,7 +22,7 @@ The operator organizes the queue their own way: tags, a note, a personal priorit
 | `my list` | `my list` |
 | `my list all` / `my list snoozed` / `my list tag prd` | `my list --all` / `--snoozed` / `--tag prd` |
 
-- Any item id works (`R-9`, `d-43`). A number (`tag 2 prd`) is not an item here: a set's numbers are for answers. Ask for the id in one line and run nothing.
+- Any item id works (`R-9`, `d-43`, `ht-1a2b3c4d`, `HT-1A2B3C4D`). A number (`tag 2 prd`) is not an item here: a set's numbers are for answers. Ask for the id in one line and run nothing.
 - Verbs are case-insensitive. Anything that does not fit this grammar exactly is not a to-do verb: go back to `SKILL.md`'s reply order. Never guess one out of prose.
 
 ## Writing

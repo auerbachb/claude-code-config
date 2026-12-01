@@ -23,13 +23,29 @@ $CR_BIN review --agent
 
 - If findings are returned: `[ACTION]` — Fix all valid findings. Run `$CR_BIN review --agent` again after fixing.
 - **Exit on 1 clean pass** (no findings returned) — `[DONE]` Local CR review passed.
-- **Max 5 total iterations.** If you hit 5 runs without a clean pass, stop and report: `[BLOCKED]` — CR review not converging after 5 iterations.
+- **Max 5 total iterations.** If you hit 5 runs without a clean pass, stop and report: `[BLOCKED]` — CR review not converging after 5 iterations. Stop before any commit and before Step 3.
 - If CR CLI is not available or errors out: `[SKIP]` — CR CLI unavailable, performing self-review instead:
   ```bash
   BASE=$(gh pr view --json baseRefName --jq '.baseRefName' 2>/dev/null || echo main)
   git diff "$BASE"...HEAD
   ```
-- **After the local review loop completes**, classify and print coverage: `[COVERAGE] <level> — <reason>` (per `cr-local-review.md` "Coverage classification": `both | cr-only | codeant-only | none`). This flow reaches at most `cr-only` or `none`. For `none`, the line is mandatory before any push.
+
+After a clean pass or the `[SKIP]` self-review path, commit the verified local-review fixes before Step 3, the same way Step 1b commits a dirty tree before this loop. The five-run `[BLOCKED]` exit never reaches this commit. Step 1b left the tree clean, so a dirty tree here holds only this step's fixes. A clean tree is the unchanged no-change path: make no commit. If `git commit` fails, stop `[BLOCKED]` with the fixes still uncommitted and do not continue to Step 3. Step 3 is unchanged: it finds this commit through `origin/$BRANCH..$BRANCH` and pushes it.
+
+<!-- test-anchor: go-on-step2-commit-fixes -->
+```bash
+# Clean pass or [SKIP] self-review only. The five-run [BLOCKED] exit never reaches here.
+# Step 1b left the tree clean, so a dirty tree is Step 2's fixes alone.
+if [[ -n "$(git status --porcelain)" ]]; then
+  git add -A || { printf '%s\n' '[BLOCKED] — could not stage local-review fixes'; exit 1; }
+  git commit -m "fix: address local review findings" || {
+    printf '%s\n' '[BLOCKED] — could not commit local-review fixes'
+    exit 1
+  }
+fi
+```
+
+- **After that commit, or the clean no-op**, classify and print coverage: `[COVERAGE] <level> — <reason>` (per `cr-local-review.md` "Coverage classification": `both | cr-only | codeant-only | none`). This flow reaches at most `cr-only` or `none`. For `none`, the line is mandatory before any push.
 
 ---
 

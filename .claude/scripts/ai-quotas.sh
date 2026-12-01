@@ -108,9 +108,10 @@
 #                   Schema and profile layout: .claude/reference/ai-quotas.md.
 #                   Each account's optional `nickname` is what the table's
 #                   ACCOUNT column shows; without one it shows the label.
-#   claude          The account's live OAuth access token — macOS Keychain
-#                   item named by the registry's `credential_ref.service`, or
-#                   `<profile_dir>/.credentials.json` elsewhere — then
+#   claude          The account's live OAuth access token — a nonempty
+#                   `<profile_dir>/.credentials.json` on every platform, or,
+#                   on macOS only when that file is absent or empty, the
+#                   Keychain item named by `credential_ref.service` — then
 #                   GET https://api.anthropic.com/api/oauth/usage with
 #                   `anthropic-beta: oauth-2025-04-20` and a
 #                   `User-Agent: claude-code/<version>` header. The
@@ -143,10 +144,12 @@
 #                   token and the cookie never reach argv, stdout, stderr, the
 #                   history file, or the telemetry line.
 #
-#                   No browser, and none possible: cursor.com's sign-in page
-#                   runs a human-verification check that fails inside every
-#                   automation browser, which is what retired the Playwright
-#                   reader this replaced (#1703). One IDE holds one Cursor
+#                   The IDE-token path launches no browser. Sign-in stays in
+#                   the IDE: cursor.com's sign-in page runs a human-verification
+#                   check that fails inside every automation browser, which is
+#                   what retired the Playwright reader (#1703). An attended
+#                   `--browser` read can use an already signed-in Chrome
+#                   session; it does not sign in. One IDE holds one Cursor
 #                   account, so one machine reads one Cursor account.
 #   antigravity     Google's quota service, asked with the sign-in `agy` holds in the
 #                   keychain (Issue #2465; sources backend,terminal,observation; terminal, Issue #2466, runs `agy` in a visible terminal on attended runs only), else the text of the `agy` `/usage` panel, saved with its capture
@@ -989,6 +992,16 @@ emit_row() { # <provider> <label> <email> <window> <used_pct|""> <resets_epoch|"
   cat "$rowf" >> "$ROWS"
 }
 
+# The one-line CLI sign-in step. `agent` is the current entry point. The
+# backward-compatible alias is used only when it is the binary on PATH.
+cursor_cli_login_step() {
+  if ! command -v agent >/dev/null 2>&1 && command -v cursor-agent >/dev/null 2>&1; then
+    printf 'Run `cursor-agent login` in a terminal, then rerun /quotas'
+  else
+    printf 'Run `agent login` in a terminal, then rerun /quotas'
+  fi
+}
+
 relogin_hint() { # <provider> <label>
   local quoted
   quoted="$(jq -nr --arg value "$2" '$value | if test("^[A-Za-z0-9@._+%-]+$") then . else @sh end')"
@@ -1001,7 +1014,7 @@ effective_sources() { # <provider> <account-index>
   printf '%s' "$CONFIG" | jq -r --arg p "$1" --argjson i "$2" '
     .accounts[$i].sources // (if $p == "claude" then ["oauth-usage","browser"]
       elif $p == "codex" then ["app-server","http"]
-      elif $p == "antigravity" then ["backend","terminal","observation"] else ["ide-token","browser"] end) | .[]'
+      elif $p == "antigravity" then ["backend","terminal","observation"] else ["cli","ide-token","browser"] end) | .[]'
 }
 
 # Shared mapping from a browser observation's fixed error class to a row and
@@ -1243,6 +1256,7 @@ read_source_chain() { # <provider> <label> <dir> <service> <index>
       case "$provider:$source" in
         claude:oauth-usage) read_claude_account "$label" "$dir" "$service" ;;
         codex:app-server|codex:http) read_codex_account "$label" "$dir" "$source" ;;
+        cursor:cli) read_cursor_cli "$label" ;;
         cursor:ide-token) read_cursor_account "$label" ;;
         cursor:browser) read_cursor_browser "$label" ;;
         claude:browser) read_claude_browser "$label" "$dir" ;;
@@ -1290,7 +1304,7 @@ if [[ -n "$BROWSER_RESULTS" ]]; then
     && [[ "$RESUME_PROVIDER" == cursor || "$RESUME_PROVIDER" == claude ]] \
     || die_usage "--browser-results requires a readable Cursor or Claude observation file"
   resume_targets="$(printf '%s' "$CONFIG" | jq --arg account_label "$ACCOUNT_FILTER" --arg provider "$RESUME_PROVIDER" '[.accounts[] | select(.label == $account_label and .provider == $provider)]')"
-  printf '%s' "$resume_targets" | jq -e 'length == 1 and ((.[0].sources // (if .[0].provider == "claude" then ["oauth-usage","browser"] else ["ide-token","browser"] end)) | index("browser") != null)' >/dev/null \
+  printf '%s' "$resume_targets" | jq -e 'length == 1 and ((.[0].sources // (if .[0].provider == "claude" then ["oauth-usage","browser"] else ["cli","ide-token","browser"] end)) | index("browser") != null)' >/dev/null \
     || die_usage "--browser-results requires one unambiguous Cursor or Claude label with browser configured for the observation's provider"
 fi
 COUNT="$(printf '%s' "$CONFIG" | jq '.accounts | length' 2>/dev/null || true)"
@@ -1658,13 +1672,40 @@ ROWS_JSON="$TMP/rows.json"
 jq -s '.' "$ROWS" > "$ROWS_JSON" 2>/dev/null || die 70 "could not assemble the rows into an array"
 # Build actions from registered identity, never endpoint prose. The nullable
 # field is present on every final row, including successful fallback rows.
-jq 'map(. + {action: (if .status != "needs-login" or (.label|test("[\u0000-\u001f\u007f]")) then null
-  elif .provider == "cursor" and .source == "browser" then "open the Cursor dashboard in Chrome and sign in"
-  elif .provider == "cursor" then "open the Cursor IDE and sign in"
-  elif .provider == "claude" and .source == "browser" then "open the claude.ai usage page in Chrome and sign in"
-  elif .provider == "claude" or .provider == "codex" then
-    "/quotas-setup relogin " + (if (.label|startswith("-")) then "-- " else "" end) + (.label | if test("^[A-Za-z0-9@._+%-]+$") then . else @sh end) + " " + .provider
-  else null end)})' "$ROWS_JSON" > "$TMP/actions.json" \
+# login_hint is display-only: an earlier needs-login for this account, when
+# the row that won came from a different source. It is not stored in history,
+# last-known, or the outcomes ledger — those writers select their own fields.
+ATTEMPTS_JSON="$TMP/attempts.json"
+if [[ -s "$OUTCOMES_RUN" ]]; then
+  jq -s '.' "$OUTCOMES_RUN" > "$ATTEMPTS_JSON" 2>/dev/null || printf '[]\n' > "$ATTEMPTS_JSON"
+else
+  printf '[]\n' > "$ATTEMPTS_JSON"
+fi
+CLI_LOGIN_STEP="$(cursor_cli_login_step)"
+jq --arg cli_login "$CLI_LOGIN_STEP" --slurpfile attempts "$ATTEMPTS_JSON" '
+  ($attempts[0] // []) as $led
+  | map(
+      . as $row
+      | . + {
+          action: (if .status != "needs-login" or (.label|test("[\u0000-\u001f\u007f]")) then null
+            elif .provider == "cursor" and .source == "cli" then $cli_login
+            elif .provider == "cursor" and .source == "browser" then "open the Cursor dashboard in Chrome and sign in"
+            elif .provider == "cursor" then "open the Cursor IDE and sign in"
+            elif .provider == "claude" and .source == "browser" then "open the claude.ai usage page in Chrome and sign in"
+            elif .provider == "claude" or .provider == "codex" then
+              "/quotas-setup relogin " + (if (.label|startswith("-")) then "-- " else "" end) + (.label | if test("^[A-Za-z0-9@._+%-]+$") then . else @sh end) + " " + .provider
+            else null end),
+          login_hint: (
+            if .provider != "cursor" then null
+            else
+              ([$led[] | select(.provider == "cursor" and .label == $row.label and .status == "logged_out" and .terminal == false and .error_class != "cli_not_installed" and .source != $row.source)] | first) as $earlier
+              | if $earlier == null then null
+                elif $earlier.source == "cli" then $cli_login
+                elif $earlier.source == "ide-token" then "open the Cursor IDE and sign in"
+                elif $earlier.source == "browser" then "open the Cursor dashboard in Chrome and sign in"
+                else null end
+            end)
+        })' "$ROWS_JSON" > "$TMP/actions.json" \
   || die 70 "could not build account actions"
 mv "$TMP/actions.json" "$ROWS_JSON"
 derive_account_fields "$ROWS_JSON"

@@ -94,6 +94,19 @@ tick "${BT[@]}" --input-digest D1
 grep -q threshold-cadence "$TMP/err" || fail "widen emit reason missing"
 pass "the widen-at-3 tick emits on the same tick a model tick would have widened"
 
+# 3b. Widened cadence honours the 51-75m pull-back to 45 (prompt-cache-expiry.md): a widened watcher
+#     whose stored cadence matches the rule stays quiet; one that does not emits threshold-cadence.
+for case in "16 48" "17 45" "20 45" "25 45" "26 78"; do
+  set -- $case
+  seed_babysit 3 "$2" 0 false null 3 ".repos[\"$REPO\"].prs[\"7\"].babysit.cadence_base_minutes = $1"
+  tick "${BT[@]}" --input-digest D1
+  [[ $RC -eq 10 ]] || fail "base $1 widened to $2 should stay quiet (rc=$RC: $(cat "$TMP/err"))"
+done
+seed_babysit 3 60 0 false null 3 ".repos[\"$REPO\"].prs[\"7\"].babysit.cadence_base_minutes = 20"
+tick "${BT[@]}" --input-digest D1
+[[ $RC -eq 0 ]] && grep -q threshold-cadence "$TMP/err" || fail "base 20 stored at an uncapped 60 must emit threshold-cadence"
+pass "widened cadence agrees with the 51-75m pull-back at both edges of the range"
+
 # 4. waiting-on-bots (freeze none, already widened) stays quiet past streak 9, like T6 keeps the wait.
 seed_babysit 3 15 0 false null 3
 for _ in 1 2 3 4 5 6 7 8; do tick "${BT[@]}" --input-digest D1; [[ $RC -eq 10 ]] || fail "widened wait should stay quiet (rc=$RC)"; done

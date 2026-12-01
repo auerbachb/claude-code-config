@@ -264,14 +264,68 @@ case "$DAY_RESERVATION_RC" in
       else "ordinary" end
     ' <<< "$DAY_RESERVATION_JSON") || DAY_RESERVATION_STATE=unreadable ;;
 esac
+# A lane loop (issue #2588) is another dispatcher. An unpublished or still-fresh
+# lane holds its PRs the same way an unpublished repo day does, so the fleet
+# stands down. A stale lane does not. A missing pm-day-lane.sh is unreadable.
+if [ "$DAY_RESERVATION_STATE" = ordinary ]; then
+  LANE_RC=0
+  LANE_JSON=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes" 2>/dev/null) || LANE_RC=$?
+  if [ "$LANE_RC" -eq 6 ]; then
+    LANE_RC=0
+    LANE_JSON=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes" 2>/dev/null) || LANE_RC=$?
+  fi
+  case "$LANE_RC" in
+    3) ;;
+    0)
+      if printf '%s\n' "$LANE_JSON" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        LANE_NOW=$(date -u +%s 2>/dev/null) || DAY_RESERVATION_STATE=unreadable
+        LANE_SH=""
+        _lane_dir=""
+        if [ -n "${SESSION_STATE_SH:-}" ]; then _lane_dir=$(dirname "$SESSION_STATE_SH"); fi
+        for _c in \
+            "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/pm-day-lane.sh}" \
+            "${HOME:+$HOME/.claude/scripts/pm-day-lane.sh}" \
+            "${_lane_dir:+$_lane_dir/pm-day-lane.sh}" \
+            ".claude/scripts/pm-day-lane.sh"; do
+          if [ -n "$_c" ] && [ -x "$_c" ]; then LANE_SH="$_c"; break; fi
+        done
+        if [ "$DAY_RESERVATION_STATE" = ordinary ]; then
+          if [ -z "$LANE_SH" ] || ! [[ "$LANE_NOW" =~ ^[0-9]+$ ]]; then
+            DAY_RESERVATION_STATE=unreadable
+          else
+            HOLD_RC=0
+            HOLD_OUT=$(jq -cn --argjson now "$LANE_NOW" --argjson lanes "$LANE_JSON" '{now:$now, lanes:$lanes}' \
+              | "$LANE_SH" holds) || HOLD_RC=$?
+            case "$HOLD_RC" in
+              0)
+                case "$HOLD_OUT" in
+                  clear) ;;
+                  hold) DAY_RESERVATION_STATE=reserved ;;
+                  *) DAY_RESERVATION_STATE=unreadable ;;
+                esac
+                ;;
+              *) DAY_RESERVATION_STATE=unreadable ;;
+            esac
+          fi
+        fi
+      elif printf '%s\n' "$LANE_JSON" | jq -e '. == null' >/dev/null 2>&1; then
+        :
+      else
+        DAY_RESERVATION_STATE=unreadable
+      fi
+      ;;
+    *) DAY_RESERVATION_STATE=unreadable ;;
+  esac
+fi
 printf 'DAY_RESERVATION_STATE=%s\n' "$DAY_RESERVATION_STATE"
 ```
 
-A `reserved` or unreadable day record blocks fleet arming. Report the
-existing day ownership or the read failure. Only `ordinary` continues the
-existing heartbeat and mutual-exclusion checks.
+A `reserved` or unreadable day record blocks fleet arming. `reserved` is also
+a lane that still holds its PRs, including a live published lane (issue #2588).
+Report the existing day or lane ownership, or the read failure. Only
+`ordinary` continues the existing heartbeat and mutual-exclusion checks.
 
-**Then settle the race the same way `/pm day` does** — the two reads above and this skill's own `pmm_active` write are separate `session-state.sh` calls, so simultaneous starts could each read the other as clear. Mirror `/pm` Step 2D.1(c): publish `.pmm_active=true` **first**, then re-read `.repos[<key>].day.active`; if it is now live, the day loop won — roll `pmm_active` back to `false`, arm nothing, and stand down with the message above. Whoever writes second sees the other's claim, so two owners is unreachable; both standing down is possible, safe, and re-runnable.
+**Then settle the race the same way `/pm day` does** — the reservation read above and this skill's own `pmm_active` write are separate `session-state.sh` calls, so a lane can claim after `LANE_JSON` was read. Publish `.pmm_active=true` **first**, then run that same reservation check again: the day record and `pm-day-lane.sh holds`. `reserved` or `unreadable` means the other dispatcher won, or the reread failed — roll `pmm_active` back to `false`, arm nothing, and stand down with the message above. A lane claim writes `.day_lanes`, not `.day.active`, so a reread of `.day.active` alone leaves both dispatchers up. Whoever writes second sees the other's claim, so two owners is unreachable; both standing down is possible, safe, and re-runnable.
 
 Decision and rationale: `.claude/reference/pm-monitoring-decision.md` "The day-mode carve-out".
 
@@ -782,11 +836,12 @@ else
   BASE_CADENCE_MIN=${PMM_CADENCE%m}
   WIDE_CADENCE_MIN=$(( BASE_CADENCE_MIN * 3 ))
   [ "$WIDE_CADENCE_MIN" -lt 15 ] && WIDE_CADENCE_MIN=15
+  [ "$WIDE_CADENCE_MIN" -ge 51 ] && [ "$WIDE_CADENCE_MIN" -le 75 ] && WIDE_CADENCE_MIN=45
   if [ "$STREAK" -ge 3 ]; then EFFECTIVE_CADENCE="${WIDE_CADENCE_MIN}m"; else EFFECTIVE_CADENCE="$PMM_CADENCE"; fi
 fi
 ```
 
-Backoff: **streak ≥ 3** → widen to `max(15m, 3 × base)`; digest change or user message → reset to 0; **streak ≥ 9** → route to Pause in Step 7 and stop the exact Monitor. The Monitor shell reads `.pmm_cadence` before each sleep, so the pre-dispatch gate can widen/reset its interval without replacing the Monitor or waking a model. See [PMM pre-dispatch](references/pmm-pre-dispatch.md#runtime-integration-limits) for the supported cadence bounds.
+Backoff: **streak ≥ 3** → widen to `max(15m, 3 × base)`, then pull 51–75m back to 45m; digest change or user message → reset to 0; **streak ≥ 9** → route to Pause in Step 7 and stop the exact Monitor. The Monitor shell reads `.pmm_cadence` before each sleep, so the pre-dispatch gate can widen/reset its interval without replacing the Monitor or waking a model. See [PMM pre-dispatch](references/pmm-pre-dispatch.md#runtime-integration-limits) for the supported cadence bounds.
 
 **Idle streak (`pmm_idle_streak`)** — an **idle tick** requires ALL of: (1) `TICK_HAD_ACTION=false`; (2) digest unchanged; (3) no blocking Phase A agents; (4) no active `pmm_in_flight` wrap/dispatch locks; (5) nothing held by merge sequencing; (6) no exact required CI retry awaiting observation in Step 5. Orthogonal to cadence widening — widening must **not** reset the idle counter.
 

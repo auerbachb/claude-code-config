@@ -195,7 +195,7 @@ elif [[ -n "${SESSION_STATE_SH:-}" ]] \
 fi
 ```
 
-A result with `due:true` is the only automatic render signal. Run `/board`
+A result with `due:true` is the only automatic render signal for this changed-board report. The 30-minute changed-board report keeps its rule: an unchanged board does not make it due. While at least one pipeline is running or queued, a `TABLE FLOOR:` line or a `stale` verdict from `table-freshness.sh --check` still renders the full "Running now" table at least once an hour even when nothing changed. Recording that render, or a `/board` render, restarts the hour. Idle rounds stay quiet. When the report is due, run `/board`
 once and append the nonempty groups in this order. Use its canonical
 `Running now` table. If the final outcome left an empty board, keep its
 canonical no-active-round line. Use the output's `groups` object for the list.

@@ -89,14 +89,16 @@
 #   THE WINDOW START comes from the row's `window_start_epoch` (recorded per
 #   provider by `ai-quotas.sh`: `resets_at − 7 days` for a Claude week,
 #   `resets_at − windowDurationMins × 60` for Codex, the billing-cycle start
-#   for Cursor). A row that carries none — an older history line, a provider
-#   that reported no duration — falls back to deriving it from the window
-#   LABEL (`7-day`, `5-hour`) and the reset time. When neither works there is
-#   no window to place a reading in, so every projection field stays null and
-#   the table shows a dash: a rate over an unknown window is a guess.
+#   for Cursor). A current row that carries none falls back to deriving it
+#   from the window LABEL (`7-day`, `5-hour`) and the reset time. A history
+#   line with no start of its own is placed by timestamp inside that window,
+#   not dropped for lacking the field. When neither the recorded start nor
+#   the label-and-reset derivation works there is no window to place a
+#   reading in, so every projection field stays null and the table shows a
+#   dash: a rate over an unknown window is a guess.
 #
 #   A line that recorded its OWN window start is checked against this row's,
-#   and dropped when the two are more than half a window apart — that is the
+#   and dropped when the two are half a window or more apart — that is the
 #   cycle next door, whatever its timestamp says. Near rather than equal on
 #   purpose: a provider may move a reset by an hour inside a cycle, and strict
 #   equality would then drop every earlier line and report every day as a

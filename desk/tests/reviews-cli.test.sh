@@ -297,7 +297,7 @@ $(i=1; while [ "$i" -le 40 ]; do printf '%s. point\n' "$i"; i=$((i + 1)); done)"
   expect_db "$SH" "list --unreviewed --json" list --unreviewed --json
   expect_rc "$SH" 4 "list --unreviewed with --status" "drop --status" list --unreviewed --status open
   expect_rc "$SH" 4 "list --unreviewed of Decisions" "cannot take --kind decision" list --kind decisions --unreviewed
-  expect_rc "$SH" 4 "list with a plural unknown kind" "--kind must be decision or review" list --kind ideas
+  expect_rc "$SH" 4 "list with a plural unknown kind" "--kind must be decision, review, or task" list --kind ideas
   expect_rc "$SH" 4 "state set reviews_watermark" "only sync-reviews writes it" state set reviews_watermark x
   expect_db "$SH" "state get reviews_watermark" state get reviews_watermark
 

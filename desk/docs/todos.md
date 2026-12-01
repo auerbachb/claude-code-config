@@ -34,8 +34,13 @@ item fields, one event per change, no new table, no state key.
   snoozed Decision still reaches the desk at the next tick, the sweep still
   lists it, and its thread still waits on it. Holding questions is the
   interrupt rule's job.
+- **Human tasks use the same fields.** An open human task is a desk item
+  whose id is its GitHub id, `ht-xxxxxxxx` (migration `019_task_items.sql`,
+  [Open human tasks](tasks.md)). `tag`, `note`, `snooze`, and `mine` take
+  that id. Marking the task done stays on the GitHub list; the desk does
+  not record the proof.
 - **Not `/pm`'s priorities.** `mine` orders the operator's list of desk
-  items (`D-`/`R-` ids). `/pm`'s backlog order for GitHub issues is
+  items (`D-`, `R-`, and `ht-` ids). `/pm`'s backlog order for GitHub issues is
   `pm-priority.sh` (`top`, `bump`, `park`, `drop`; [Priorities](priorities.md)).
   Neither reads the other.
 - **On paper.** The end-of-day sweep's card prints each item's priority,

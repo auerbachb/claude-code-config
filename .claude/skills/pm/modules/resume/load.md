@@ -107,11 +107,17 @@ echo "REFILL_PAUSED=${REFILL_PAUSED:-null} REFILL_RC=$REFILL_RC"
 DAY_RC=0
 DAY_STATE=$("$SESSION_STATE_SH" --get ".repos[\"$REPO_KEY\"].day") || DAY_RC=$?
 echo "DAY_STATE=${DAY_STATE:-null} DAY_RC=$DAY_RC"
+# Lane-scoped day loops (issue #2588) live beside .day, one record per lane.
+# Report each lane on its own, so `/pm day resume --lane NAME` can find it.
+DAY_LANES_RC=0
+DAY_LANES=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes") || DAY_LANES_RC=$?
+if [ "$DAY_LANES_RC" -eq 3 ]; then DAY_LANES=null; DAY_LANES_RC=0; fi
+echo "DAY_LANES=${DAY_LANES:-null} DAY_LANES_RC=$DAY_LANES_RC"
 
 ```
 
 <!-- pm-routing:begin -->
-Epic scope (issue #2545): the stored `.repos[<key>].epic` lives under the same repo block, so `--session-view` hides it too. Read `shared:epic` and run its Restore block here. A typed `/pm epic #N resume` was already bound at Step 0d and wins. A restored epic keeps this resume scoped to its open children, and 1A.4 names it (`Epic: #N — <title> (j of k children open)`). An unreadable epic is a pause, never the whole backlog. A fresh thread continues a half-finished epic from the parent's `## Epic scope` record (issue #2546): Restore's wave check resumes a part-filed wave or files the next one, never re-filing an item the record shows covered.
+Epic scope (issue #2545, per session since #2584): the map `.repos[<key>].epics[<session>]` lives under the same repo block, so `--session-view` hides it too, and so does the legacy `.repos[<key>].epic` value. Read `shared:epic` and run its Restore block here. The same session id restores its own slot, including after compaction. A changed id with no slot is `none` or `legacy-pending`; taking another session's epic is `/pm epic #N takeover` after a yes, never by age. A typed `/pm epic #N resume` was already bound at Step 0d and wins. A restored epic keeps this resume scoped to its open children, and 1A.4 names it (`Epic: #N — <title> (j of k children open)`). `released`, `legacy-pending`, `unreadable`, and `no-session-id bound` are pauses (Restore's `EPIC_PAUSE_REASON`), never the whole backlog. A fresh thread continues a half-finished epic from the parent's `## Epic scope` record (issue #2546) only after it holds the claim: Restore's wave check resumes a part-filed wave or files the next one, never re-filing an item the record shows covered.
 <!-- pm-routing:end -->
 
 Run the handoff block in the same shell as the scoped state reads above.
