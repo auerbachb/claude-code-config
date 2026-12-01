@@ -224,15 +224,14 @@ normalize_listing() {
     def idle:
       if .idle == true then true
       elif ((.status // .state // "") | ascii_downcase) == "idle" then true
-      elif (.tasks | type) != "array" then true
-      elif (.tasks | length) == 0 then true
+      elif (.tasks | type) == "array" and (.tasks | length) == 0 then true
       else false end;
     def tasks:
       if (.tasks | type) == "array" then
         [.tasks[]? | select(type == "object") |
           {id: (.id // .task_id // "" | tostring),
            status: (.status // "live" | tostring | ascii_downcase)}]
-      else [] end;
+      else null end;
     [ entries[]
       | select(type == "object")
       | select(archived | not)
@@ -440,7 +439,7 @@ activate_gate() {
 }
 
 apply_one() {
-  local sid="$1" generation window target repo thread idle tasks reachable live confirmed reason body key
+  local sid="$1" generation window target repo thread idle tasks tasks_known reachable live confirmed reason body key
   verify_current || return 4
   generation="$(jq -r '.generation' "$CURRENT")"
   window="$(jq -r '.window_minutes' "$CURRENT")"
@@ -453,6 +452,7 @@ apply_one() {
   thread="$(jq -r '.thread // .session_id' <<<"$target")"
   idle="$(jq -r '.idle' <<<"$target")"
   reachable="$(jq -r '.reachable' <<<"$target")"
+  tasks_known="$(jq -r 'if .tasks == null then "no" else "yes" end' <<<"$target")"
   tasks="$(jq -c '.tasks // []' <<<"$target")"
   if [[ "$reachable" != "true" ]] || ! valid_repo "$repo"; then
     reason="unreachable"
@@ -482,7 +482,10 @@ apply_one() {
     write_receipt "$generation" "$sid" "$body" || return 5
     return 0
   }
-  if [[ "$live" != "0" ]]; then
+  if [[ "$tasks_known" != "yes" && "$idle" != "true" ]]; then
+    confirmed=false
+    reason="stops_unconfirmed"
+  elif [[ "$live" != "0" ]]; then
     confirmed=false
     reason="stops_unconfirmed"
   else

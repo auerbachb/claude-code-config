@@ -141,6 +141,22 @@ check_eq "confirmed session is paused" "1" "$(jq -r '.paused | length' <<<"$REPO
 REG_TASKS="$(jq -r '.tasks | length' "$HOME/.claude/pause-all/registry/sess-d.json")"
 check_eq "confirm-stops does not duplicate the task" "1" "$REG_TASKS"
 
+# --- a listing with no tasks array is not an idle session -------------------
+echo "== missing tasks field =="
+reset_home
+mkdir -p "$HOME/.claude/pause-all/registry"
+jq -n '{session_id:"sess-unknown", repo:"owner/alpha", thread:"Unknown", reachable:true, active:true}' \
+  >"$HOME/.claude/pause-all/registry/sess-unknown.json"
+REPORT="$("$PA" --dispatch --live --json --session sess-unknown)"
+check_eq "missing tasks verdict incomplete" "incomplete" "$(jq -r '.verdict' <<<"$REPORT")"
+check_eq "missing tasks is not reported paused" "0" "$(jq -r '.paused | length' <<<"$REPORT")"
+check_eq "missing tasks reason" "stops_unconfirmed" \
+  "$(jq -r '.not_confirmed[] | select(.session_id=="sess-unknown") | .reason' <<<"$REPORT")"
+"$PA" --confirm-stops --session sess-unknown
+REPORT="$("$PA" --report --json)"
+check_eq "confirm-stops pauses the unknown listing" "1" \
+  "$(jq -r '[.paused[] | select(.session_id=="sess-unknown")] | length' <<<"$REPORT")"
+
 # --- idle apply prints nothing ----------------------------------------------
 echo "== idle session =="
 reset_home
