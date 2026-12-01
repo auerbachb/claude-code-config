@@ -231,6 +231,38 @@ class MergeClosingRefs(unittest.TestCase):
         self.write_scenario()
         self.assert_indeterminate(self.run_guard(), 'head_mismatch')
 
+    def test_dot_prefixed_repository_is_a_real_name(self):
+        for repo in ('owner/.', 'owner/..'):
+            with self.subTest(repo=repo):
+                refused = self.run_guard(repo=repo)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertEqual(self.calls(), [])
+        self.scenario['nameWithOwner'] = 'owner/.github'
+        self.write_scenario()
+        proc = self.run_guard(repo='owner/.github')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)['repo'], 'owner/.github')
+        self.assert_read_only()
+
+    def test_dot_prefixed_closing_reference_is_detected(self):
+        self.scenario['body'] = 'Closes owner/.github#7'
+        self.scenario['commits'] = [{
+            'oid': HEAD,
+            'message': 'Closes https://github.com/owner/.github/issues/8\n',
+        }]
+        self.write_scenario()
+        proc = self.run_guard()
+        self.assert_refusal(proc, 'owner/.github#7 body')
+        self.assertIn('owner/.github#8 commit ' + HEAD, proc.stderr)
+        self.scenario['commits'] = [{'oid': HEAD, 'message': 'no keyword\n'}]
+        self.scenario['links'] = [{
+            'number': 7,
+            'repository': {'nameWithOwner': 'owner/.github'},
+        }]
+        self.write_scenario()
+        allowed = self.run_guard()
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
     def test_usage_errors_do_not_query_github(self):
         for args in ([], ['--repo', 'nope', '--pr', '1', '--head', HEAD], ['--repo', 'owner/repo', '--pr', '0', '--head', HEAD]):
             with self.subTest(args=args):

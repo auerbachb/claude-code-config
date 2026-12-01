@@ -276,13 +276,17 @@ if [[ "$CMD" == snapshot || "$CMD" == merge || "$FROM_SNAPSHOT" == 1 ]]; then
        and (((.body // "") | _nl) == $body)' \
       <<<"$live" >/dev/null \
       || die 10 "PR title or body changed after the closing-reference check; nothing merged"
+    # The squash commit message is this text. A later edit cannot enter it.
+    CHECKED_TITLE="$title"
+    CHECKED_BODY="$body"
   }
 
   if [[ -n "$SHA" ]]; then
     verify_merge_target "$SHA"
     refuse_unverified_closing_refs "$SHA"
     remove_snapshot
-    gh pr merge "$PR" --repo "$REPO_RAW" --squash --match-head-commit "$SHA"
+    gh pr merge "$PR" --repo "$REPO_RAW" --squash --match-head-commit "$SHA" \
+      --subject "$CHECKED_TITLE" --body "$CHECKED_BODY"
     exit $?
   fi
 
@@ -324,7 +328,8 @@ if [[ "$CMD" == snapshot || "$CMD" == merge || "$FROM_SNAPSHOT" == 1 ]]; then
   verify_merge_target "$SNAPSHOT_HEAD" "$ALLOW_UNSTABLE"
   refuse_unverified_closing_refs "$SNAPSHOT_HEAD"
   state_lock_commit "$SNAPSHOT_TMP" "$SNAPSHOT" || die 5 "cannot publish $SNAPSHOT"
-  if ! gh pr merge "$PR" --repo "$REPO_RAW" --squash --match-head-commit "$SNAPSHOT_HEAD"; then
+  if ! gh pr merge "$PR" --repo "$REPO_RAW" --squash --match-head-commit "$SNAPSHOT_HEAD" \
+      --subject "$CHECKED_TITLE" --body "$CHECKED_BODY"; then
     echo "unreviewed-merge-ledger.sh: verify merge state; snapshot retained at $SNAPSHOT" >&2
     exit 1
   fi

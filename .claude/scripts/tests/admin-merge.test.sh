@@ -605,7 +605,10 @@ else
 fi
 
 # 26. Static: the shape gate precedes the merge call inside the auto-plain branch.
-if awk '/MODE" == "auto-plain"/{f=1} f && /BYPASS_MODE" != "plain"/{seen=1} f && seen && /MERGE_CALL/{good=1; exit} END{exit !good}' "$SRC"; then
+#     The executed call is merge_pinned, which is the only place that expands
+#     MERGE_CALL with the checked title and body.
+if awk '/MODE" == "auto-plain"/{f=1} f && /BYPASS_MODE" != "plain"/{seen=1} f && seen && /merge_pinned/{good=1; exit} END{exit !good}' "$SRC" \
+  && awk '/^merge_pinned\(\)/{f=1} f && /\$MERGE_CALL/{good=1; exit} END{exit !good}' "$SRC"; then
   ok "auto-plain: the hard shape gate precedes the merge call"
 else
   bad "auto-plain: shape gate does not precede the merge call"
@@ -1098,6 +1101,7 @@ FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTIO
   run 44 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
 expect_rc 0 "a trailing newline on the live body still merges (exit 0)"
 log_present "^pr merge 44 --squash --admin --match-head-commit deadbeefcafedeadbeefcafedeadbeefcafedead" "a trailing newline still issues the pinned merge"
+log_present "--subject Fixture PR --body No closing keyword here." "the squash message is the checked title and body, not the live trailing newline"
 grep_absent "title or body changed" "a trailing newline is not reported as a changed body"
 
 echo "----------------------------------------"

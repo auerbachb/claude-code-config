@@ -12,7 +12,10 @@ import re
 import subprocess
 import sys
 
-REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
+# A repository name may start with a dot (owner/.github). "." and ".." are not names.
+OWNER = r'[A-Za-z0-9][A-Za-z0-9_.-]*'
+NAME = r'(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\.(?!\.?(?:[#/\s]|\Z))[A-Za-z0-9_.-]*)'
+REPO = re.compile(OWNER + r'/' + NAME + r'\Z')
 SHA = re.compile(r'[0-9a-f]{40}\Z')
 PAGE_SIZE = 100
 COMMIT_CAP = 500
@@ -27,9 +30,9 @@ QUERY = '''query($owner:String!,$name:String!,$number:Int!,$cursor:String){
 KEYWORD = r'(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)'
 REFERENCE = (
     r'(?:#(?P<bare>[0-9]+)'
-    r'|(?P<owner>[A-Za-z0-9][A-Za-z0-9_.-]*)/(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)#(?P<qualified>[0-9]+)'
-    r'|https?://(?:www\.)?github\.com/(?P<uowner>[A-Za-z0-9][A-Za-z0-9_.-]*)/'
-    r'(?P<uname>[A-Za-z0-9][A-Za-z0-9_.-]*)/issues/(?P<urlnum>[0-9]+))'
+    r'|(?P<owner>' + OWNER + r')/(?P<name>' + NAME + r')#(?P<qualified>[0-9]+)'
+    r'|https?://(?:www\.)?github\.com/(?P<uowner>' + OWNER + r')/'
+    r'(?P<uname>' + NAME + r')/issues/(?P<urlnum>[0-9]+))'
 )
 CLOSING = re.compile(
     r'(?<![A-Za-z0-9_])' + KEYWORD + r'\s*:?\s*' + REFERENCE,

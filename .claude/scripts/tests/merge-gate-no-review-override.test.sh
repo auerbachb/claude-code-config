@@ -81,7 +81,13 @@ case "$ARGS" in
     exit 0 ;;
   *" pr merge 1 --repo solo/repo --squash --match-head-commit "*)
     [[ -n "${FAKE_MERGE_LOG:-}" ]] && printf '%s\n' "$*" >>"$FAKE_MERGE_LOG"
-    [[ -n "${FAKE_NRO_STATE_PATH:-}" && "${*: -1}" == "${FAKE_MERGED_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" ]] || exit 1
+    merged_head=""
+    prev=""
+    for a in "$@"; do
+      [[ "$prev" == "--match-head-commit" ]] && merged_head="$a"
+      prev="$a"
+    done
+    [[ -n "${FAKE_NRO_STATE_PATH:-}" && "$merged_head" == "${FAKE_MERGED_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" ]] || exit 1
     [[ "$(cat "$FAKE_NRO_STATE_PATH")" == OPEN && "${FAKE_NRO_REFUSE:-0}" == 0 ]] || exit 1
     snapshot="$HOME/.claude/unreviewed-merge-snapshots/solo/repo/pr-1.json"
     if [[ "${FAKE_NRO_EXPECT_REVIEWED:-0}" == 1 ]]; then
@@ -773,6 +779,7 @@ PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" 
 check_eq "0" "$?" "#2482 safe commit set merges"
 check_eq "1" "$(merge_calls)" "#2482 safe commit set: one merge call"
 check_eq "yes" "$(grep -q -- "--match-head-commit $HEAD_SHA" "$FAKE_MERGE_LOG" && echo yes || echo no)" "#2482 safe commit set stays pinned to the inspected HEAD"
+check_eq "yes" "$(grep -q -- "--subject Fixture PR" "$FAKE_MERGE_LOG" && grep -q -- "--body No closing keyword here." "$FAKE_MERGE_LOG" && echo yes || echo no)" "#2482 squash message is the checked title and body"
 check_eq "MERGED" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 safe commit set: PR merged"
 unset FAKE_NRO_EXPECT_REVIEWED
 

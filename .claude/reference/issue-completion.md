@@ -62,9 +62,11 @@ optional colon, followed by `#N`, `OWNER/REPO#N`, or a `github.com/.../issues/N`
 URL. URLs are treated as closing. A bare `#N` means the PR's repository.
 
 For partial, ambiguous, or foreign scope, rewrite every one of those references
-in the commit messages and the title to `Refs`, push that HEAD, and rerun the
-gate. Partial work uses `Refs #N` in the body, the commits, and the title. The
-general `Closes #N` guidance is for a delivery that closes the issue's full scope.
+to `Refs` in the field that carries it: the commit message, the PR title, or
+the PR body. A keyword that appears only in the title is still there after a
+commit edit. Push that HEAD and rerun the gate. Partial work uses `Refs #N` in
+the body, the commits, and the title. The general `Closes #N` guidance is for a
+delivery that closes the issue's full scope.
 
 `unreviewed-merge-ledger.sh merge` and the executing modes of `admin-merge.sh`
 (`--auto-plain` and `--execute`) enforce one invariant: every closing reference
@@ -72,9 +74,15 @@ in the commit messages, the title, and the body is a native
 `closingIssuesReferences` link. Anything else, or evidence that cannot be read,
 stops the merge. The refusal is named `unverified-closing-reference`. The ledger
 exits 10 and leaves its snapshot untouched. `admin-merge.sh` exits 9, writes no
-attempt marker, and prints no bypass command. Neither helper rewrites the squash
-message. A revalidated head that is not a full 40-hex SHA is `admin-merge.sh`
-exit 4.
+attempt marker, and prints no bypass command. Neither helper rewrites a closing
+keyword. An executed merge passes the title and body the guard accepted as the
+squash commit's subject and body, so a later edit of either one cannot enter
+that commit, and the repository's `COMMIT_MESSAGES` template is not used.
+Stderr that names a reference is a keyword to rewrite in that field. Stderr
+that says the guard is missing, a query failed, or the title or body changed
+after the check is not: surface it, restore the guard or revalidate the current
+text, and rerun. A revalidated head that is not a full 40-hex SHA is
+`admin-merge.sh` exit 4.
 
 For each OPEN same-repo candidate, independently read the issue's current body,
 acceptance criteria and comments, the associated PRs and final merged code.

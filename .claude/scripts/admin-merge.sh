@@ -838,6 +838,8 @@ guard_merge_closing_refs() {
     exit 9
   fi
   rm -f "$outfile"
+  # The executed squash passes these two strings as the commit message.
+  # --match-head-commit pins the commits, not this text.
   CLOSING_TITLE="$title"
   CLOSING_BODY="$body"
   live="$(gh pr view "$PR_NUMBER" --json title,body,headRefOid 2>/dev/null)" || live=""
@@ -855,8 +857,19 @@ guard_merge_closing_refs() {
   fi
 }
 
+# The squash commit message is the title and body the guard accepted. Passing
+# them as --subject and --body means a later edit cannot enter that commit.
+# The printed BYPASS_CMD stays the unpinned command; only an executed merge
+# passes the checked text.
+merge_pinned() {
+  local head="$1"
+  $MERGE_CALL --match-head-commit "$head" --subject "$CLOSING_TITLE" --body "$CLOSING_BODY"
+}
+
 # The toggle path disables branch protection between the guard and the squash.
-# Read the accepted text again immediately before that merge.
+# Read the accepted text again immediately before that merge. The message is
+# still the checked text: this read refuses a change we can already see, and
+# the pinned message covers a change that lands during the merge call.
 confirm_closing_texts() {
   local head="$1" live
   live="$(gh pr view "$PR_NUMBER" --json title,body,headRefOid 2>/dev/null)" || live=""
@@ -1032,7 +1045,7 @@ if [[ "$MODE" == "auto-plain" ]]; then
 
   print_warning_block
   echo "[admin-merge] auto-plain: squash-merging PR #$PR_NUMBER with --admin (strict up-to-date + re-validated clean-BEHIND) ..."
-  if ! $MERGE_CALL --match-head-commit "$AUTO_HEAD_SHA"; then
+  if ! merge_pinned "$AUTO_HEAD_SHA"; then
     echo "ERROR: 'gh pr merge --admin' failed." >&2
     exit 7
   fi
@@ -1106,7 +1119,7 @@ if [[ "$MODE" == "execute" ]]; then
   if [[ "$BYPASS_MODE" == "plain" ]]; then
     print_warning_block
     echo "[admin-merge] squash-merging PR #$PR_NUMBER with --admin (strict up-to-date + clean-BEHIND) ..."
-    if ! $MERGE_CALL --match-head-commit "$EXEC_HEAD"; then
+    if ! merge_pinned "$EXEC_HEAD"; then
       echo "ERROR: 'gh pr merge --admin' failed." >&2
       exit 7
     fi
@@ -1153,7 +1166,7 @@ if [[ "$MODE" == "execute" ]]; then
 
   echo "[admin-merge] squash-merging PR #$PR_NUMBER with --admin ..."
   confirm_closing_texts "$EXEC_HEAD"
-  if ! $MERGE_CALL --match-head-commit "$EXEC_HEAD"; then
+  if ! merge_pinned "$EXEC_HEAD"; then
     echo "ERROR: 'gh pr merge --admin' failed — trap will re-enable enforce_admins." >&2
     exit 7
   fi
