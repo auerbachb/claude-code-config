@@ -324,7 +324,7 @@ A capture session ends with exactly one of **five** outcomes for its filed issue
 2. **deferred offer** — the repo-wide cap left no headroom (`FREE == 0`, or the count could not be read);
 3. **inline-run offer (DEGRADED)** — active-work-cap.sh did not resolve; offer is still made without a repo-wide bound (a single inline run applies its own ceiling);
 4. **on-request hand-off only** — the user explicitly asked for a chip instead of the inline path;
-5. **epic offer** — the epic gate above printed a parent: `create:epic-offer` recommends a new `/pm epic #N` thread and keeps outcome 1 as the second choice (or, with an epic already bound in this repo, recommends outcome 1).
+5. **epic offer** — the epic gate above printed a parent: `create:epic-offer` recommends a new `/pm epic #N` thread and keeps outcome 1 as the second choice (or, when this parent is already bound or its binding is unreadable, recommends outcome 1).
 
 Outcome 2 defers the offer, never the issues: every issue is still filed, logged, and its URL still printed. Say so in one line and give the retry:
 

@@ -4,6 +4,18 @@ Expanded mechanism and rationale for `~/.claude/session-state.json` and `~/.clau
 
 Canonical contracts are the script headers themselves — `session-state.sh --help`, `handoff-state.sh --help`, `state-lock.sh` header. When this file and a script header disagree, the header wins.
 
+## Epic binding (issue #2584)
+
+`/pm epic #N` stores one slot per session at `.repos["<owner>/<name>"].epics["<session>"]`. The session id is `CLAUDE_SESSION_ID`, else `CLAUDE_CODE_SESSION_ID`. Empty, `default`, `null`, a character outside `[A-Za-z0-9_.:-]`, or both variables set to different values is no usable id, and that call writes nothing.
+
+Writers use `session-state.sh --cas` on the slot plus `--expect-at` on the `epics` map and on the legacy `.epic` value, so a lost race retries the read and never overwrites a slot it did not observe. A compare-and-set that still loses after the retries is exit 7. A second session that already holds the same number is exit 8, before any parent-body edit.
+
+`unbind` writes `{number:null, cleared_at}`. `takeover` writes `{number:null, released_at, released_to}` on the foreign slot and the active slot on the caller, in one compare-and-set of the exact JSON the operator was shown. Age never authorizes a takeover. If that JSON is no longer the live slot, the call writes nothing.
+
+The legacy `.epic` value is read-only evidence. A claim of the same number migrates it in that same compare-and-set (`migrated_from:"legacy"`, legacy set to null). Any other claim leaves the bytes as they were. A continuation path with no slot of its own pauses on an active legacy value (`legacy-pending`) instead of widening to the backlog.
+
+`refill.scope` stays per repository. It is a human narrowing and is intersected with each session's own open children.
+
 ## Repo scoping (issue #638)
 
 Session state lives at `.repos["<owner>/<name>"].prs["<N>"]` rather than a flat `prs` map. For the full resolution-priority narrative and migration behavior, see the `session-state.sh --help` header (REPO SCOPING section). The short form:
@@ -279,6 +291,43 @@ session slots; no stale or absent heartbeat authorizes a foreign overwrite.
 The representative schema carries both forms. Native controls execute the real
 writer/clear fences and locked state writer with two sessions, and verify own,
 observer, legacy, tombstone and repo-isolation reads. Generic CAS is unchanged.
+
+#### Split membership: `.repos["<key>"].splits["<parent>"]` (issue #2571)
+
+`/subagent` Step 5.1 owns this slot. One record per tracking parent, in the
+repo that filed the children. There is no `_field_types` entry: enforcement
+covers `top_level` and `pr_nested`, not these repo siblings. The writer and
+every reader validate the shape they use. A malformed record stops the pass
+and does not launch the head.
+
+Fields: `split_id` (string), `parent` (number), `expected_total` (number),
+`phase` (`filing`, `filed`, `reviewing`, `done`), `children` (ordered array of
+`{number, position, chain_id, total}`), `applied_fixes` (array of
+`{number, fix}` with `fix` one of `depends`, `parent`, `boundary`, `marker`),
+`report` (array of strings), `owner` (the handed-over parent claim holder, or
+`unclaimed` when no claim was handed over), `chain_id`
+(string), `completed_at` (null until `done`, then an ISO-8601 UTC stamp).
+
+Phases: `filing` from the create until the checklist write marks `filed`. A
+stopped or partial chain stays `filing`, and the coherence pass does not run.
+`reviewing` is the in-flight pass. `done` stores the report. A `done` pass is
+not rerun and its report is not reprinted. A `reviewing` pass reruns its reads
+and skips recorded fixes.
+
+Every write is one `session-state.sh --cas` of the whole slot. The create
+compares against an absent slot. Later writes compare against the object just
+read. There is no separate get-then-set. A lost compare, a lock timeout or a
+type error stops the filing or the pass; remote creates are not retried.
+Phase C deletes the slot with a compare to null after the parent issue is
+closed, and reports a lost compare once.
+
+The pass begins, and each fix is written, only while the parent passes the
+same ownership check as filing: `mine` when a caller handed over the parent
+claim, otherwise `unclaimed`, `mine` or `stale`. A fix may edit only an open
+child listed on the record whose body carries `- Parent: #<parent>`. Exit
+codes: 0 lets the head launch, 3 is a `filing` record, 6 a lost begin compare;
+4 and 5 stop the pass. None but 0 launches the head. Readers that do not
+validate the fields above must not treat the slot as membership.
 
 
 Membership selection requires an explicit valid session ID. An empty, default,
