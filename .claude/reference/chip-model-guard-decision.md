@@ -94,3 +94,13 @@ Adding a guard that only some threads receive forces a choice: put it in the chi
 - Issue [#1398](https://github.com/auerbachb/claude-code-config/issues/1398) — the mismatch stop as a clickable `AskUserQuestion` menu, and the model-switch feasibility answer; see the amendment above
 - Issue [#859](https://github.com/auerbachb/claude-code-config/issues/859) — cross-session `dismiss_task` gap; documented as an upstream requirement in `chip-launching.md`
 - Issue [#547](https://github.com/auerbachb/claude-code-config/issues/547) (closed) — model fleet reconciliation across selection surfaces, the related prior work this ticket builds on
+
+## Amendment (#2346, 2026-12-01): name the card tool so a rename does not break the instruction
+
+**Outcome.** Not A, B, or C. This change did not re-check a Claude Code Desktop tool list, did not accept a card, and did not read `actual_model`. The 2026-11-13 filing note — one session listed `mcp__ccd_session__start_session` with `model`, `effort`, and `initiation`, plus `dismiss_task`, and did not list `spawn_task` — is still one session. Public reports say an accepted card can ignore the requested model (#106501) and effort (#99862, #108962). Desktop app version: not observed here. `claude --version` is not a Desktop version, so it is not recorded as one.
+
+**Guard decision: kept. Pre-click warning decision: kept.** Both stay on every chip and every pasted block. A schema parameter is not proof a click applies it, and paste/fallback has no tool parameters. Issue #735 stays open.
+
+**What the instructions name.** The **live card tool**, not one literal. Call `spawn_task` when that tool is present; otherwise `start_session` with `initiation: own_initiative`; otherwise a later rename of the tool that offers a clickable card. Pass `model` and `effort` only when the live schema lists them. Keep the `**Model:**` line, the `**Effort:**` line, and this guard either way. An unattended `start_session` denial is definite non-creation and takes the fenced fallback. The unattended hook, the quota launch list, and `global-settings.json` are unchanged.
+
+Sentences above that say `spawn_task` describe the contract as it stood when they were written.

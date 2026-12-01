@@ -267,6 +267,32 @@ case "$url" in
       *) echo "STUB-CURL: unknown cursor mode '$mode'" >&2; exit 96 ;;
     esac
     ;;
+  *api2.cursor.sh*)
+    mode="$(cat "$STUB_CURSOR_CLI_MODE" 2>/dev/null || echo ok)"
+    # The bearer token is a stdin config line. argv must not carry it.
+    if ! grep -q 'Authorization: Bearer ' "$STUB_CURL_STDIN" 2>/dev/null; then
+      echo "STUB-CURL: no bearer header arrived on stdin" >&2; exit 94
+    fi
+    if ! grep -q 'Connect-Protocol-Version: 1' "$STUB_CURL_STDIN" 2>/dev/null; then
+      echo "STUB-CURL: connect protocol header missing on stdin" >&2; exit 94
+    fi
+    case "$mode" in
+      ok|plan500)
+        case "$url" in
+          *GetCurrentPeriodUsage) cat "$STUB_CURSOR_USAGE" > "$out"; printf '200' ;;
+          *GetPlanInfo)
+            if [[ "$mode" == "plan500" ]]; then printf 'oops' > "$out"; printf '500'
+            else cat "$STUB_CURSOR_PLAN" > "$out"; printf '200'; fi ;;
+          *) echo "STUB-CURL: unexpected cursor cli endpoint '$url'" >&2; exit 95 ;;
+        esac ;;
+      shape) printf '{"somethingElse":{}}' > "$out"; printf '200' ;;
+      unauth) printf '{"error":"unauthorized"}' > "$out"; printf '401' ;;
+      server) printf 'oops' > "$out"; printf '500' ;;
+      ratelimit) printf '{}' > "$out"; printf '429' ;;
+      down) echo "STUB-CURL: simulated cursor cli network failure" >&2; exit 7 ;;
+      *) echo "STUB-CURL: unknown cursor cli mode '$mode'" >&2; exit 96 ;;
+    esac
+    ;;
   *)
     echo "STUB-CURL: unexpected url '$url'" >&2; exit 92 ;;
 esac
@@ -311,6 +337,10 @@ case "$sub" in
     line="$(grep -F "$want	" "$STUB_KEYCHAIN_DB" 2>/dev/null | head -n 1)"
     [[ -n "$line" ]] || exit 44
     rest="${line#*	}"          # account<TAB>value
+    if [[ "${STUB_SECURITY_HANG:-}" == "$want" ]]; then
+      sleep 30
+      exit 0
+    fi
     if [[ "$want_value" -eq 1 ]]; then
       # Race simulation (#1716): when this service is armed, the SECOND and
       # later value reads answer with a DIFFERENT access token — somebody else
@@ -483,6 +513,7 @@ export STUB_CURSOR_USAGE="$TMP/cursor-usage.json"
 export STUB_CURSOR_PLAN="$TMP/cursor-plan.json"
 export STUB_CURSOR_CYCLE="$TMP/cursor-cycle.json"
 export STUB_CURSOR_MODE="$TMP/cursor.mode"
+export STUB_CURSOR_CLI_MODE="$TMP/cursor-cli.mode"
 export STUB_CURSOR_UID_LOG="$TMP/cursor-uid.log"
 
 CASE_HOME="$TMP/home"
@@ -744,7 +775,9 @@ reset_state() {
   printf '%s\n' "$DEFAULT_ANTHROPIC_BODY" > "$STUB_ANTHROPIC_BODY"
   printf '{}\n' > "$STUB_CHATGPT_BODY"
   echo "ok" > "$STUB_CURSOR_MODE"
+  echo "ok" > "$STUB_CURSOR_CLI_MODE"
   : > "$STUB_CURSOR_UID_LOG"
+  unset STUB_SECURITY_HANG AI_QUOTAS_CURSOR_CLI_AUTH_FILE AI_QUOTAS_CURSOR_CLI_STORE_TIMEOUT
   CURSOR_DB_UNDER_TEST=""
   SQLITE3_BIN_UNDER_TEST=""
   cursor_usage_body > "$STUB_CURSOR_USAGE"

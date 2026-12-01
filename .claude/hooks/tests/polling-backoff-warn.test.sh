@@ -70,13 +70,21 @@ grep -q "15m" <<<"$ctx" || fail "expected 15m in message at base=1m, got: $ctx"
 # 15 > 1 — strictly wider
 ok "streak=3 base=1m → widen to 15m (floor, strictly greater than base)"
 
-# ── 4. Streak=3, base=20m → widen to 60m (3×base > 15) ──────────────────────
+# ── 4. Streak=3, base=20m → 60m would sit on the one-hour cache, so pull back to 45m
 write_state "$PR" '{"digest_streak":3,"babysit":{"cadence_base_minutes":20}}'
 ctx="$(run_hook "$PR" | context_of)"
 [[ -n "$ctx" ]] || fail "expected warning at streak=3 base=20m"
-grep -q "60m" <<<"$ctx" || fail "expected 60m in message at base=20m, got: $ctx"
-# 60 > 20 — strictly wider
-ok "streak=3 base=20m → widen to 60m (3×base, strictly greater than base)"
+grep -q "45m" <<<"$ctx" || fail "expected 45m in message at base=20m, got: $ctx"
+grep -q "60m" <<<"$ctx" && fail "60m is just past the one-hour cache and must not be the interval"
+# 45 > 20 — still strictly wider than base
+ok "streak=3 base=20m → widen to 45m (pulled back inside the one-hour cache)"
+
+# ── 4b. Streak=3, base=30m → 90m stays (past the just-past band) ─────────────
+write_state "$PR" '{"digest_streak":3,"babysit":{"cadence_base_minutes":30}}'
+ctx="$(run_hook "$PR" | context_of)"
+[[ -n "$ctx" ]] || fail "expected warning at streak=3 base=30m"
+grep -q "90m" <<<"$ctx" || fail "expected 90m in message at base=30m, got: $ctx"
+ok "streak=3 base=30m → widen to 90m (left as a long gap)"
 
 # ── 5. No mid-tier: streak=6 with base=5m still widens to 15m (not 5m) ──────
 write_state "$PR" '{"digest_streak":6,"babysit":{"cadence_base_minutes":5}}'
@@ -108,11 +116,15 @@ ctx="$(run_hook "$PR" | context_of)"
 grep -q "15m" <<<"$ctx" || fail "expected 15m after stale 5m interval, got: $ctx"
 ok "already-applied guard respects WIDE_MIN: stale 5m update → still emit 15m"
 
-# ── 9. Already-applied guard for base=20m (WIDE_MIN=60m) ─────────────────────
+# ── 9. Already-applied guard for base=20m (WIDE_MIN=45m) ─────────────────────
+write_state "$PR" '{"digest_streak":4,"babysit":{"cadence_base_minutes":20},"last_cron_action":{"type":"update","interval":"45m"}}'
+ctx="$(run_hook "$PR" | context_of)"
+[[ -z "$ctx" ]] || fail "expected no re-emit when update to 45m already applied, got: $ctx"
+ok "already-applied guard: update to 45m not re-emitted at base=20m"
 write_state "$PR" '{"digest_streak":4,"babysit":{"cadence_base_minutes":20},"last_cron_action":{"type":"update","interval":"60m"}}'
 ctx="$(run_hook "$PR" | context_of)"
-[[ -z "$ctx" ]] || fail "expected no re-emit when update to 60m already applied, got: $ctx"
-ok "already-applied guard: update to 60m not re-emitted at base=20m"
+grep -q "45m" <<<"$ctx" || fail "a recorded 60m widen is stale once the cache pull-back applies, got: $ctx"
+ok "already-applied guard: stale 60m update still emits 45m"
 
 # ── 10. stop already issued → no re-emit for either branch ───────────────────
 write_state "$PR" '{"digest_streak":5,"babysit":{"cadence_base_minutes":5},"last_cron_action":{"type":"delete","interval":"paused"}}'

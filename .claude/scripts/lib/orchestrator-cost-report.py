@@ -34,6 +34,9 @@ READ_BASH_PREFIXES = ("git status", "git diff", "git log", "git show", "gh pr vi
 
 CLASSES = ("worker_result_handling", "instruction_skill_load", "changed_nothing_checkin",
            "data_gathering", "user_reply", "other")
+# Cache-read tokens over cache-read plus uncached input. A class under this is flagged.
+# Issue #2608. The floor is printed with the figure; it gates nothing.
+CHEAP_READ_FLOOR_PCT = 50
 
 
 class ReportError(Exception):
@@ -276,6 +279,20 @@ def classify(turn):
     return primary, matches
 
 
+def cheap_read_share(input_tokens, cache_read_tokens):
+    """Share of input-side reads that were cache hits, or unknown when a side was not measured."""
+    if input_tokens is None or cache_read_tokens is None:
+        value, label = None, "unknown"
+    else:
+        denom = input_tokens + cache_read_tokens
+        if denom == 0:
+            value, label = None, "unknown"
+        else:
+            value, label = round(100.0 * cache_read_tokens / denom, 1), "known"
+    return {"value": value, "floor_pct": CHEAP_READ_FLOOR_PCT,
+            "flagged": value is not None and value < CHEAP_READ_FLOOR_PCT, "label": label}
+
+
 def sum_usage(entries):
     totals = {f: None for f in FIELDS}
     observed = {f: 0 for f in FIELDS}
@@ -458,7 +475,9 @@ def build_report(args):
         drivers.append({"class": c, "turns": class_counts[c],
                         "sum": {"value": s, "label": ("unknown" if s is None else
                                                        ("known_subtotal" if sum_partial else base))},
-                        "fields": fields})
+                        "fields": fields,
+                        "cheap_read_share": cheap_read_share(
+                            fields["input_tokens"]["value"], fields["cache_read_input_tokens"]["value"])})
     drivers.sort(key=lambda d: -(d["sum"]["value"] or -1))
 
     by_model = defaultdict(list)
@@ -478,6 +497,7 @@ def build_report(args):
         "by_model": model_split,
         "share": share,
         "turns": {"count": sum(class_counts.values()), "by_class": class_counts},
+        "cheap_read_floor_pct": CHEAP_READ_FLOOR_PCT,
         "drivers": drivers,
         "top_turns": turn_rows[: args.top],
     }
@@ -517,11 +537,20 @@ def render_markdown(report):
     lines.append(f"- ambiguous: {report['coverage']['ambiguous_turns']}")
     lines.append("")
     lines.append("## Drivers")
+    floor = report.get("cheap_read_floor_pct", CHEAP_READ_FLOOR_PCT)
+    lines.append(f"Cheap-read share is cache-read tokens divided by cache-read plus uncached input tokens. "
+                 f"Floor: {floor}%. A class under the floor is flagged. Unknown is not a flag.")
     for d in report["drivers"]:
         s = d["sum"]["value"] if d["sum"]["value"] is not None else "unknown"
         cr = d["fields"]["cache_read_input_tokens"]["value"]
+        share = d.get("cheap_read_share") or {}
+        if share.get("value") is None:
+            share_txt = f"cheap-read share unknown (floor {floor}%)"
+        else:
+            flag = " — below floor" if share.get("flagged") else ""
+            share_txt = f"cheap-read share {share['value']}% (floor {floor}%){flag}"
         lines.append(f"- {d['class']}: {s} tokens over {d['turns']} turns "
-                     f"(cache reads shown separately: {cr if cr is not None else 'unknown'})")
+                     f"(cache reads shown separately: {cr if cr is not None else 'unknown'}; {share_txt})")
     return "\n".join(lines) + "\n"
 
 

@@ -4,8 +4,9 @@
 # and lib/db.sh; never executed. Bash 3.2 compatible.
 #
 # PUBLIC FUNCTIONS
-#   hq_item_id VAR VALUE        canonical id (D-43, R-88) into VAR; d-43 is
-#                               accepted; exits 4 when malformed
+#   hq_item_id VAR VALUE        canonical id (D-43, R-88, ht-1a2b3c4d) into
+#                               VAR; d-43 and HT-1A2B3C4D are accepted; exits
+#                               4 when malformed
 #   hq_parse_id_args CMD ID_VAR JSON_VAR ARGS...
 #                               parses `CMD ID [--json]`; exits 4 on anything else
 #   hq_check_text FIELD VALUE MAX
@@ -48,7 +49,7 @@ hq_desk_tz() { printf 'America/New_York'; }
 
 # The value sets of the CHECK constraints (001, and 006 for answer-parked),
 # mirrored so input is refused before any connection attempt.
-HQ_ITEM_KINDS="decision review"
+HQ_ITEM_KINDS="decision review task"
 HQ_ITEM_STATUSES="open answered acknowledged reviewed flagged closed answer-parked"
 HQ_ITEM_IMPACTS="low medium high"
 
@@ -79,16 +80,28 @@ hq_flag_name() {
 }
 
 hq_item_id() {
-  local hq__v="$2" hq__n
+  local hq__v="$2" hq__n hq__bad
+  hq__bad="invalid item id (expected D-<n>, R-<n>, or ht-xxxxxxxx, for example D-43)"
   case "$hq__v" in
+    [Hh][Tt]-*)
+      hq__n=$(printf '%s' "${hq__v#???}" | tr '[:upper:]' '[:lower:]')
+      # Eight hex digits, the GitHub human-task id (issue #2565). Exactly
+      # eight: the schema's CHECK is ^ht-[0-9a-f]{8}$.
+      case "$hq__n" in
+        [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+        *) hq_die_validation "$hq__bad" ;;
+      esac
+      printf -v "$1" 'ht-%s' "$hq__n"
+      return 0
+      ;;
     [DdRr]-[1-9]*) ;;
-    *) hq_die_validation "invalid item id (expected D-<n> or R-<n>, for example D-43)" ;;
+    *) hq_die_validation "$hq__bad" ;;
   esac
   hq__n="${hq__v#??}"
   # No length cap: 001's CHECK (^[DR]-[1-9][0-9]*$) has none, the sequences
   # reach 19 digits (bigint), and the id only ever travels as text.
   case "$hq__n" in
-    *[!0-9]*) hq_die_validation "invalid item id (expected D-<n> or R-<n>, for example D-43)" ;;
+    *[!0-9]*) hq_die_validation "$hq__bad" ;;
   esac
   case "$hq__v" in
     [Dd]*) printf -v "$1" 'D-%s' "$hq__n" ;;

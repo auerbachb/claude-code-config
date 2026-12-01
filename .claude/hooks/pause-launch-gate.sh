@@ -67,18 +67,18 @@ resolve_payload_repo() {
   printf '%s' "$key" | tr '[:upper:]' '[:lower:]'
 }
 REPO_KEY="$(resolve_payload_repo)"
+MARKER_DIR="${CLAUDE_EXECUTION_PAUSE_MARKER_DIR:-$HOME/.claude/execution-pause-markers}"
+scope_hash() {
+  local digest=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | sha256sum | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | shasum -a 256 | awk '{print $1}')"
+  fi
+  [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
+  printf '%s' "$digest" | tr '[:upper:]' '[:lower:]'
+}
 if [[ ! -x "$PAUSE_SH" ]]; then
-  MARKER_DIR="${CLAUDE_EXECUTION_PAUSE_MARKER_DIR:-$HOME/.claude/execution-pause-markers}"
-  scope_hash() {
-    local digest=""
-    if command -v sha256sum >/dev/null 2>&1; then
-      digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | sha256sum | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then
-      digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | shasum -a 256 | awk '{print $1}')"
-    fi
-    [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
-    printf '%s' "$digest" | tr '[:upper:]' '[:lower:]'
-  }
   SCOPE_HASH="$(scope_hash)" || {
     echo "BLOCKED: execution-pause helper is unavailable and marker scope cannot be resolved; refusing to start $TOOL_NAME." >&2
     exit 2
@@ -92,14 +92,14 @@ if [[ ! -x "$PAUSE_SH" ]]; then
   exit 0
 fi
 
-# Bounded status retry (issue #2433). The status read stays serialized under
-# the state lock — an unlocked read can observe a half-applied activation or
-# clear — but a lock that is merely BUSY is retried briefly instead of refusing
-# on the first exit 6. Only exit 6 is retried; `active` blocks at once. The
-# hook — preflight included, measured from GATE_START_MS at the top — fits
+# Bounded status retry (issue #2433, issue #2587). `--status` does not take
+# the state lock: pause transitions publish a generation, and a busy lock no
+# longer refuses the launch. Exit 6 is still retried when a status
+# implementation reports one; `active` blocks at once. The hook — preflight
+# included, measured from GATE_START_MS at the top — fits
 # CLAUDE_PAUSE_GATE_BUDGET_MS (default 3500 ms) under the 5 s host hook
 # timeout in global-settings.json. Each attempt waits at most
-# CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT seconds (default 1) for the lock, and a new
+# CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT seconds (default 1) for a lock, and a new
 # attempt starts only when a full attempt still fits in the budget. The first
 # attempt always runs, so a slow preflight still ends in a verdict.
 BUDGET_MS="${CLAUDE_PAUSE_GATE_BUDGET_MS:-3500}"
@@ -159,5 +159,19 @@ if [[ "$RC" -eq 6 ]]; then
     echo "BLOCKED: pause status could not be verified (${LAST_DIAG:-no lock diagnostic}) after $ATTEMPTS attempt(s); this is not lock contention. Refusing to start $TOOL_NAME." >&2
   fi
   exit 2
+fi
+if [[ "$RC" -ne 0 || "$STATUS" != inactive ]]; then
+  # The helper crashed, exited unexpectedly, or printed no verdict. Same
+  # rule as the missing-helper branch: an active marker for this exact
+  # repo/session blocks; with no marker, stay fail-open.
+  SCOPE_HASH="$(scope_hash)" || {
+    echo "BLOCKED: pause status failed (exit $RC) and marker scope cannot be resolved; refusing to start $TOOL_NAME." >&2
+    exit 2
+  }
+  if [[ -f "$MARKER_DIR/claude-execution-pause-v2-$SCOPE_HASH" ]]; then
+    echo "BLOCKED: pause status failed (exit $RC) while an active repo/session marker exists; refusing to start $TOOL_NAME." >&2
+    exit 2
+  fi
+  echo "pause-launch-gate.sh: pause status failed (exit $RC); no active marker found" >&2
 fi
 exit 0

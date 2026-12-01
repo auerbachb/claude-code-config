@@ -16,6 +16,8 @@ Thin restorer for `/pause`. Reads the pause state, prints the board as it is **n
 
 Running this when no pause state exists is a clean no-op: `No parked session found — nothing to resume.`
 
+A machine-wide `/pause --all` writes one record per session into the same `.pauses` map this command already enumerates, so restoring one thread is unchanged and still does not relaunch a live task. `pause-all.sh --list` is the single list of every thread that pause parked.
+
 ## Step 0: Resolve helpers
 
 `/pause-resume` is invocable from any thread — including one whose cwd is a different worktree than the one `/pause` ran in. Use only the two installed helper locations, as with the other stop-style commands:

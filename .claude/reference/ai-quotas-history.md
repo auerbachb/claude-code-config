@@ -40,16 +40,17 @@ Every run of `ai-quotas.sh` appends one line per **successfully read** row:
 | `nickname` | The nickname at the time of the reading, or `null`. Recorded rather than looked up later, so a renamed account keeps its old readings labelled the way they were shown. |
 | `window` | The row's **pool** where the provider has pools, its window otherwise — the same value the table's third column shows. This is what makes a Cursor account's two pool rows two distinct series rather than two readings of one; a burn rate computed without it would average two unrelated pools. |
 | `used_pct` | The percentage the row reported. Never `null` — a row without a figure appends nothing at all. |
-| `resets_at_epoch` | When that window resets, or `null`. A series crossing a reset is what tells a projection where one cycle ended. |
+| `resets_at_epoch` | When that window resets, or `null`. The projection places the current cycle from this row's window start, or from its reset and label. A reading from before that start is a previous cycle and is left out. |
 | `window_start_epoch` | When the window that reading belongs to OPENED, or `null` (#1701). Derived per provider — `resets_at − 604800` for a Claude week, `resets_at − windowDurationMins × 60` for Codex, the billing-cycle start Cursor itself reports. Recorded rather than re-derived at read time: the reset time can move, and a line carrying its own window start can be assigned to a cycle months later without knowing what the window length was then. |
 | `source` | `manual` for a hand-run `/quotas`, `scheduled` for the unattended job (`--quiet`, or `AI_QUOTAS_SOURCE=scheduled`). An unrecognised `AI_QUOTAS_SOURCE` is refused on stderr and the run records `manual`. |
 
 **Lines written before #1701 have no `window_start_epoch`,** and they stay readable: the
-projection derives a window start from the row's label and reset time (`7-day` →
-`resets_at − 7 days`) where it can, and treats the line as unusable where it cannot.
-Nothing rewrites the file to add the field — the history is append-only, and a reader
-that needs a field older lines never had is a reader that must degrade, not a reason to
-rewrite a record.
+projection places those lines by timestamp inside the current row's window. That start
+comes from the current row's `window_start_epoch`, or, when the row has none, from its
+label and reset (`7-day` → `resets_at − 7 days`). A line with no start of its own is
+not dropped for lacking the field. Nothing rewrites the file to add the field — the
+history is append-only, and a reader that needs a field older lines never had is a
+reader that must degrade, not a reason to rewrite a record.
 
 **A failed row appends nothing.** No line with a null percentage: three months later such
 a line is indistinguishable from a genuine reading, and a projection averaging it would
@@ -64,10 +65,10 @@ misread as a quiet day.
 
 **No retention policy, deliberately.** CodeRabbit proposed one during local review and
 it was declined for this increment: the daily job writes one line per account per day —
-five accounts is under 400 KB a year — and a projection over a longer history is strictly
-better than one over a truncated one, so the first thing a retention rule would delete is
-the data #1701 exists to use. Revisit it if the file ever becomes large enough to notice,
-which at this rate is years away.
+five accounts is under 400 KB a year. Each forecast uses only matching readings from the
+current window through now, plus the live reading, so older cycles do not improve it.
+They stay because the file is an append-only record. Revisit retention if the file ever
+becomes large enough to notice, which at this rate is years away.
 
 **Concurrency.** The whole run's lines are appended in ONE `cat >>`, not one write per
 row. A hand-run `/quotas` while the LaunchAgent happens to fire is the ordinary case, and
@@ -153,9 +154,10 @@ history full of confident wrong answers. The `mcp__scheduled-tasks__*` scheduler
 declined for the same reason it is declined elsewhere
 (`.claude/reference/cross-session-durability.md`), plus this one.
 
-**The scheduled run opens no browser at all.** Since #1703 the Cursor read is `sqlite3`
-plus `curl` — there is no browser left to launch headed or headless, so the bot-check
-caveat #1668 carried under launchd is gone with it. A Cursor IDE that is signed out
+**The scheduled run opens no browser at all.** It passes `--json --quiet`; quiet mode
+marks the run scheduled and clears browser flags, and the source chain skips browser
+sources ([ordered usage sources](./ai-quotas-reader.md#ordered-usage-sources-1884)).
+An attended run can still reach a browser source. A Cursor IDE that is signed out
 yields a `needs-login` row, never a prompt and never a window appearing on the owner's
 desktop at 09:00.
 
@@ -268,8 +270,8 @@ would read as "nothing is being spent".
   would report a pace nobody set.
 - **This window only.** A line whose `ts` falls before the window opened describes a
   cycle that has already reset. A line that recorded its **own** `window_start_epoch` is
-  checked against this row's as well, and dropped when the two are more than half a
-  window apart — near rather than equal, because a provider may move a reset by an hour
+  checked against this row's as well, and dropped when the two are half a window or
+  more apart — near rather than equal, because a provider may move a reset by an hour
   inside a cycle and strict equality would then drop every earlier line and report every
   day as a fresh floor start.
 - **A reading has to be inside its own window.** When the reset has already passed and

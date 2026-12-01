@@ -137,14 +137,21 @@ These hooks make `/end` and `/pause` cost-quiescent (Issue #1308).
 - **`background-task-complete.sh`** (SubagentStop): marks the exact agent runtime
   ID done, failed, or stopped. Logical agent names are never used for TaskStop.
 
-An active marker makes the launch gate fail closed if session state becomes
-unreadable after activation. Other hook/dependency failures stay fail-open so a
-malformed payload cannot brick all tool use.
+`--status` itself fails closed (`active`) when the snapshot is torn, missing,
+or invalid, when the generation never settles, or when its millisecond clock
+fails. If the helper is missing, crashes, or prints no verdict, the gate blocks
+whenever this repo/session's pause marker exists. Other hook/dependency
+failures stay fail-open so a malformed payload cannot brick all tool use.
 
-The status read stays serialized under the state lock (an unlocked read can see
-a half-applied activation or clear), but a busy lock is retried (Issue #2433).
-Only exit 6 is retried, with 100–290 ms jitter, each attempt waiting at most
-`CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT` seconds (default 1) for the lock, all inside
+`--status` does not take the state lock (Issue #2587). Each pause transition
+sets a per-scope generation odd before its first write and even after its last;
+status reads that generation around the state and marker snapshot, retries while
+it is odd or changing, and fails closed (`active`) if it never settles. A
+generation left odd by a crash is recovered once it is older than
+`CLAUDE_EXECUTION_PAUSE_SEQ_STALE_S` (default 30s) and the state lock is free,
+so a crashed transition cannot block launches forever. Exit 6 is still retried
+(Issue #2433), with 100–290 ms jitter, each attempt waiting at most
+`CLAUDE_PAUSE_GATE_ATTEMPT_TIMEOUT` seconds (default 1), all inside
 `CLAUDE_PAUSE_GATE_BUDGET_MS` (default 3500) — below the 5 s host timeout. The
 gate then reports one of three blocking outcomes, each exit 2:
 
@@ -162,7 +169,7 @@ non-zero with a critical diagnostic. `/end` and `/pause` treat either
 marker as an incomplete audit until runtime inspection proves no untracked task
 remains.
 
-**Tests:** `.claude/hooks/tests/pause-lifecycle-hooks.test.sh`
+**Tests:** `.claude/hooks/tests/pause-lifecycle-hooks.test.sh`, `.claude/scripts/tests/execution-pause-status.test.sh`
 
 ## skill-usage-tracker.sh + skill-command-tracker.sh
 
@@ -204,6 +211,30 @@ Each record carries `recorded_at`, `session_id`, `cwd`, `transcript_path`, a tru
 
 - `jq` must be installed — the hook exits 0 silently without it
 - Override the output directory with `CLAUDE_USAGE_LIMIT_DIR` (used by the tests)
+
+---
+
+## pre-compact-preserve.sh
+
+Gives every compaction, manual or automatic, a standing preservation list (issue #2605).
+
+Registered on **`PreCompact`** with no matcher and a 10 s timeout. A PreCompact hook's plain-text stdout becomes the instructions for the compaction summary, so the list is applied while the summary is written. PostCompact cannot edit that summary.
+
+**What it keeps.** Issue and PR numbers, branch and HEAD, reviewed commit, acceptance-check status, gate state, active monitors, active sub-agents, and the next command. Readable values come from the worktree and `session-state.json`. A missing value stays on its line as `unknown` so the slot cannot disappear; monitors and sub-agents use `none` when session-state was read and the live set is empty. Text the operator passed to `/compact` is appended.
+
+**Word cost.** The list is not in `CLAUDE.md` or `.claude/rules/`, so it costs no always-loaded rule words. It sets no percentage threshold. Clearing still happens at task boundaries; this is only the mid-task contract. Post-compaction recovery in `monitor-mode.md` is unchanged.
+
+**Tests:** `.claude/hooks/tests/pre-compact-preserve.test.sh`
+
+---
+
+## fresh-thread-nudge.sh
+
+After this thread's last issue has merged, one prompt that starts an unrelated issue produces one fresh-thread advisory (issue #2605).
+
+Registered on **`UserPromptSubmit`** with a 5 s timeout. It calls `thread-boundary.sh advise` and, when that prints a line, emits `additionalContext` telling the agent to print that line and continue. A prompt that opens with `/pm` or `/subagent` marks the thread as orchestration; that thread, and later prompts in it, get no line. The hook always exits 0.
+
+**Tests:** `.claude/hooks/tests/fresh-thread-nudge.test.sh`
 
 ---
 
@@ -301,6 +332,15 @@ Registered on **`SessionStart`** with a 5 s timeout and **`SessionEnd`** with a 
 **Tests:** `.claude/hooks/tests/spend-telemetry-tracker.test.sh`
 
 ---
+
+## pause-all-relay.sh
+
+Carries a machine-wide `/pause --all` to every other thread on this computer (Issue #2631).
+
+- **SessionStart:** registers the session in `~/.claude/pause-all/registry/` under the hook-native `session_id` (the id `pause-launch-gate.sh` matches on) and its working directory's origin repo. **SessionEnd** removes the entry.
+- **UserPromptSubmit / PostToolUse:** registers a session that predates the hook, then, only when the current pause-all order targets this session and its pause is not confirmed or resumed, tells the thread to run `pause-all.sh --apply`, its own `/pause` Steps 2–8, and `--confirm-stops` (every prompt while pending; once per order on PostToolUse).
+
+Silent when no order is pending; fails open on any missing helper or bad payload. A thread with no further turn and no tool call is not reached — it stays not confirmed, and the gate `--dispatch` armed still blocks its launches. Mechanism: `.claude/reference/pause-all.md`. Tests: `.claude/scripts/tests/pause-all.test.sh`.
 
 ## spend-subagent-tracker.sh
 
