@@ -97,8 +97,13 @@ If the owner requested a target launcher, mention the separate
 /go-on --resume-batch --target route as an option for verified /end stops.
 Do not run that route from this read-only list.
 
-Show its entries for the current registered Claude account: session ID, folder,
-account, summary, and manual resume options. Show each verified path in
+Show its entries for the current registered Claude account in the returned
+order (small threads first, a just-compacted thread with the small ones,
+unknown sizes last): session ID, folder, account, summary, `context_label`,
+and manual resume options. `context_label` is an approximate context size
+from the transcript tail, plus "just compacted" when `freshly_compacted` is
+true. It orders the list and nothing else: it never delays a launch or a
+resume. Show each verified path in
 `handoffs` once, including handoffs from parked PRs that share a worktree.
 When a handoff has `cwd_available: false`, show its path and say its worktree
 is unavailable. Show a `not portable` option with its handoff path and never
