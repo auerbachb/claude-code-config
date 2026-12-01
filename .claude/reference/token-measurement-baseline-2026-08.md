@@ -121,6 +121,8 @@ npm install -g ccusage
 | Claude-in-Chrome | `mcp__claude-in-chrome__*` | `safety.md` (logged-in-session browser rung) | **KEEP** — alternate browser rung |
 | Scheduled Tasks | `mcp__scheduled-tasks__*` | `scheduling-reliability.md` (not used — explicitly declined per #827) | **KEEP LISTED, NOT USED** — harness intentionally uses Monitor instead |
 
+**Note (2026-12-01, Issue #2346).** The CCD Session row names `spawn_task` because that was the chip tool this snapshot's harness text called. Chip instructions now say **live card tool**: `spawn_task` when the session still exposes it, otherwise `start_session` with `initiation: own_initiative`, otherwise whatever later name offers the card. The snapshot row above is unchanged.
+
 ### MCP Disable Paths
 
 **Path A — Global plugin opt-out** (for plugin-based servers like `graphite-mcp@claude-code-graphite`):

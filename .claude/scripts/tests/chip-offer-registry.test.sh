@@ -523,7 +523,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # 38. Every canonical emitter SKILL.md carries an EXPLICIT --reserve call site.
-#     chip-launching.md §Offer Registry requires every spawn_task emitter to
+#     chip-launching.md §Offer Registry requires every live card tool emitter to
 #     reserve first, but a requirement inherited purely by reference is not
 #     greppable: one emitter satisfied it that way for months and the census
 #     silently undercounted whenever it emitted (Issue #1388, found by the

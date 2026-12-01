@@ -8,7 +8,7 @@ Back to the [reference index](../README.md).
 
 - `task-model-routing.md` — cost-first worker routing, patient retries, task-local escalation and evidence/state integration
 
-- `chip-launching.md` — canonical mechanics for one-click coding-thread task chips; model-guard placement and guard preamble shared by all four canonical emitters (#731, #601)
+- `chip-launching.md` — canonical mechanics for one-click coding-thread task chips; the live card tool is whichever session tool offers the card, not one frozen name (#2346); model-guard placement and guard preamble shared by all four canonical emitters (#731, #601)
 - `cross-session-durability.md` — why `CronCreate` is not cross-session durable and why the durable `mcp__scheduled-tasks__*` primitive is not used here (#827)
 - `phase-decomposition.md` — phase split reference material
 - `pm-data-patterns.md` — PM skills data patterns and bot filters

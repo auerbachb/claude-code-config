@@ -1,14 +1,14 @@
-# Chip / spawn_task Model + Effort Contract
+# Chip / live card tool
 
-> **Always:** Run or queue discovered subagent-fit follow-ups inline before considering a chip. Open every chip `prompt` payload with the `**Model:**` and `**Effort:**` lines, followed immediately by the MODEL GUARD preamble. Repeat both lines, and the pre-click Fable warning below, in the visible short summary.
+> **Always:** Run or queue discovered subagent-fit follow-ups inline before considering a chip. Open every chip `prompt` payload with the `**Model:**` and `**Effort:**` lines, then the MODEL GUARD preamble. Repeat both lines, and the pre-click Fable warning below, in the visible short summary.
 > **Ask first:** Never — chip emission is autonomous.
-> **Never:** Emit an ad-hoc `spawn_task` chip from a thread that can execute, or any chip without following `chip-launching.md`. Omit the `**Model:**` or `**Effort:**` line. Use a version number instead of a bare family name. Skip the MODEL GUARD preamble.
+> **Never:** Emit an ad-hoc chip from a thread that can execute, or any chip without following `chip-launching.md`. Omit the `**Model:**` or `**Effort:**` line. Use a version number instead of a bare family name. Skip the MODEL GUARD preamble.
 
 ## Emission gate — may this chip exist?
 
 **Default: no.** In a thread that can execute, a discovered subagent-fit follow-up is **filed as an issue, then queued or launched inline** through this thread's own subagent pipeline under the ceiling and repo-wide cap, within `CLAUDE.md` "Thread scope".
 
-**Ad-hoc `spawn_task` chips are barred.** The legitimate cases are those `chip-launching.md` "PM-context inline gate" enumerates — a named `/subagent` Step 4 criterion-1/2 verdict, an explicit user request for a hand-off or prompt, the capture-mode offer (and its epic-parent `/pm epic` thread) — each via a canonical emitter below.
+**Ad-hoc chips are barred.** The legitimate cases are those `chip-launching.md` "PM-context inline gate" enumerates — a named `/subagent` Step 4 criterion-1/2 verdict, an explicit user request for a hand-off or prompt, the capture-mode offer (and its epic-parent `/pm epic` thread) — each via a canonical emitter below.
 
 **Monitor mode never justifies a chip.** Spawning or queueing subagents for discovered work **is** orchestration — permitted and expected in dedicated monitor mode (`monitor-mode.md`; refill per `/pm` Step 3.4). "I can't do substantive work here" routes work inline, never to a chip.
 
@@ -16,7 +16,7 @@
 
 ## Format contract
 
-Any offer to start a new coding thread via `mcp__ccd_session__spawn_task` or a click-to-launch **task chip** — ad-hoc agent suggestions included — MUST follow `.claude/reference/chip-launching.md`:
+Any offer to start a new coding thread via the **live card tool** or a click-to-launch **task chip** MUST follow `.claude/reference/chip-launching.md`. Schema parameters may be passed; neither preset is reliable.
 
 1. **`**Model:** {MODEL} — {REASON}`** as the **first line** of the chip `prompt` payload (and of any fallback/printed block). `{MODEL}` is a bare family name — `Opus`, `Sonnet`, `Haiku`, `Fable` — never a version number.
 2. **`**Effort:** {LEVEL} — {REASON}`** on the very next line. `{LEVEL}` is a picker label — **Low**, **Medium**, **High**, **Extra**, **Max** — never a bare API token.

@@ -27,7 +27,7 @@ This entry point is deliberately small. It routes the current operation and phas
 
 ## Chip invocation contract
 
-When `spawn_task` emits an on-request chip (or a fallback block is printed), the `prompt` MUST open with the `**Model:**` line from model selection, then `**Effort:**`, then the model-guard preamble from [chip-launching.md](../../reference/chip-launching.md), with no blank line between them. The short summary must repeat both lines. If the parent thread is on Fable, show the pre-click model-guard warning. The capture offer recommends a chip on its own in one case only: `create:epic-offer`'s `/pm epic #N` thread; every other chip is offered only on explicit request. Read chip-launching only when constructing a chip prompt.
+When the live card tool emits an on-request chip (or a fallback block is printed), the `prompt` MUST open with the `**Model:**` line from model selection, then `**Effort:**`, then the model-guard preamble from [chip-launching.md](../../reference/chip-launching.md), with no blank line between them. The short summary must repeat both lines. If the parent thread is on Fable, show the pre-click model-guard warning. The capture offer recommends a chip on its own in one case only: `create:epic-offer`'s `/pm epic #N` thread; every other chip is offered only on explicit request. Read chip-launching only when constructing a chip prompt.
 
 ## Dispatch
 

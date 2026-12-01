@@ -186,7 +186,7 @@ Both narrowings apply **only to entries attributed to this repo**. An entry carr
 
 ### Entries are not offers (#1247)
 
-`/issue-maker` emits **one** inline-run offer (or on-request chip) per capture session covering every issue it filed (`issue-maker/SKILL.md` Step 9c), so an N-issue session writes N log entries carrying a single `chip_task_id` value (offer token or spawn_task id). Counting entries let one 24-issue capture session report `ACTIVE=24` against a `CAP=6` board on `auerbachb/inventory` with no open PRs and no running pipelines — a false `FREE=0` that silently stalled every chip emitter on an idle repo.
+`/issue-maker` emits **one** inline-run offer (or on-request chip) per capture session covering every issue it filed (`issue-maker/SKILL.md` Step 9c), so an N-issue session writes N log entries carrying a single `chip_task_id` value (offer token or live card tool id). Counting entries let one 24-issue capture session report `ACTIVE=24` against a `CAP=6` board on `auerbachb/inventory` with no open PRs and no running pipelines — a false `FREE=0` that silently stalled every chip emitter on an idle repo.
 
 The count is therefore over **distinct `chip_task_id`s**, and the de-duplication runs **after** both narrowings above, never before. Applying it earlier would let one absorbed issue speak for its whole chip and weaken both filters.
 
