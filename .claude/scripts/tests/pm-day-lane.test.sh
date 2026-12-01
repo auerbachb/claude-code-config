@@ -248,6 +248,18 @@ check_eq "a stale lane leaves the fleet ordinary" "DAY_RESERVATION_STATE=ordinar
   "$(fleet_of '{"active":false}' "$(jq -cn --argjson stale "$stale" '{ "PM-B": $stale }')")"
 check_eq "a non-object lane map is unreadable" "DAY_RESERVATION_STATE=unreadable" \
   "$(fleet_of '{"active":false}' '[]')"
+settle=$(sed -n '/Then settle the race/,/Decision and rationale/p' \
+  "$REPO_ROOT/.claude/skills/pr-monitor-and-manage/SKILL.md")
+case "$settle" in
+  *'pm-day-lane.sh holds'*) ;;
+  *) FAIL=$((FAIL + 1)); echo "FAIL — the post-claim reread does not re-run the lane hold"; settle="" ;;
+esac
+case "$settle" in
+  *'re-read `.repos[<key>].day.active`'* )
+    FAIL=$((FAIL + 1)); echo "FAIL — the post-claim reread still looks only at day.active" ;;
+  "") ;;
+  *) PASS=$((PASS + 1)); echo "ok   — the fleet rechecks the lane hold after it claims" ;;
+esac
 
 # Quiet ticks write the lane object, not the repo-wide day.
 reset_state

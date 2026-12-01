@@ -325,7 +325,7 @@ a lane that still holds its PRs, including a live published lane (issue #2588).
 Report the existing day or lane ownership, or the read failure. Only
 `ordinary` continues the existing heartbeat and mutual-exclusion checks.
 
-**Then settle the race the same way `/pm day` does** — the two reads above and this skill's own `pmm_active` write are separate `session-state.sh` calls, so simultaneous starts could each read the other as clear. Mirror `/pm` Step 2D.1(c): publish `.pmm_active=true` **first**, then re-read `.repos[<key>].day.active`; if it is now live, the day loop won — roll `pmm_active` back to `false`, arm nothing, and stand down with the message above. Whoever writes second sees the other's claim, so two owners is unreachable; both standing down is possible, safe, and re-runnable.
+**Then settle the race the same way `/pm day` does** — the reservation read above and this skill's own `pmm_active` write are separate `session-state.sh` calls, so a lane can claim after `LANE_JSON` was read. Publish `.pmm_active=true` **first**, then run that same reservation check again: the day record and `pm-day-lane.sh holds`. `reserved` or `unreadable` means the other dispatcher won, or the reread failed — roll `pmm_active` back to `false`, arm nothing, and stand down with the message above. A lane claim writes `.day_lanes`, not `.day.active`, so a reread of `.day.active` alone leaves both dispatchers up. Whoever writes second sees the other's claim, so two owners is unreachable; both standing down is possible, safe, and re-runnable.
 
 Decision and rationale: `.claude/reference/pm-monitoring-decision.md` "The day-mode carve-out".
 
