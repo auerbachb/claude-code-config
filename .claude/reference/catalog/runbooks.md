@@ -89,3 +89,4 @@ Back to the [reference index](../README.md).
 - `greptile-setup.md` — Greptile dashboard setup notes
 - `greptile-reply-format.md` — reply conventions for Greptile threads
 - `aws-guidance.md` — full AWS new-experience guidance: terminology, Region/service constraints, spend-limit rules, service-availability check procedure, and help-level definitions; condensed summary in `CLAUDE.md` points here
+- `behaviour-tests.md` — how to run and read the rule-corpus behaviour tests, add a scenario, and grade a decision; the spend cap, the key variable, and the known gap that smaller-model sub-agent text is not tested directly (Issue #2595)

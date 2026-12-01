@@ -38,6 +38,7 @@ opt-in of issue #1544.
 | [background-task-registry.test.sh](../tests/background-task-registry.test.sh) | Tests exact-ID registration, terminal transitions, stale fail-closed behavior, and concurrent writes |
 | [backlog-health.test.sh](../tests/backlog-health.test.sh) | Tests for `backlog-health.sh` |
 | [backlog-staleness.test.sh](../tests/backlog-staleness.test.sh) | Tests for `backlog-staleness.sh` |
+| [behaviour-test.test.sh](../tests/behaviour-test.test.sh) | Offline tests for the behaviour-test runner, grader, and spend cap (no Claude API call) |
 | [bgwork-ceiling.test.sh](../tests/bgwork-ceiling.test.sh) | Tests for `bgwork-ceiling.sh` |
 | [board-actual-vs-plan.test.sh](../tests/board-actual-vs-plan.test.sh) | Fixture tests for the /board actual-against-plan cell and round roll-up: overrun-check.sh --actual-cell arithmetic, em dash for an unreadable start or bound, and the roll-up partition (under + over + unreadable = delivered) |
 | [board-model-cell.test.sh](../tests/board-model-cell.test.sh) | Fixture tests for the /board Model cell extracted from board/SKILL.md: malformed records stop the merged walk at an em dash, a PR-backed row never falls back to session state, and each row and retry reads its own routed model |

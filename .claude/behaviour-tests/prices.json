@@ -1,0 +1,15 @@
+{
+  "verified": "2026-11-09",
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "note": "Standard global Claude API list prices, USD per million tokens. The runner does not use the prompt cache or the batch API. Every call is priced as uncached base input plus the full max-output allowance, so the estimate is above a typical bill. Edit this file when the list price changes; the runner will not invent a rate for a model that is missing here.",
+  "models": {
+    "claude-opus-5": {
+      "input_usd_per_mtok": 5,
+      "output_usd_per_mtok": 25
+    },
+    "claude-fable-5": {
+      "input_usd_per_mtok": 10,
+      "output_usd_per_mtok": 50
+    }
+  }
+}
