@@ -51,6 +51,15 @@ notice=$(printf '%s' "$out" | ctx)
 out=$(prompt "implement issue #12" "$sid")
 [[ "$out" == "{}" ]] || fail "advisory repeated: $out"
 
+# A negation is not a new start, and it must not consume the one advisory.
+sid="coding-neg"
+"$BOUNDARY" note-merge --session "$sid" --issue 10 >/dev/null
+out=$(prompt "Do not start issue #11; continue reviewing issue #10" "$sid")
+[[ "$out" == "{}" ]] || fail "negated start advised: $out"
+out=$(prompt "start issue #11" "$sid")
+notice=$(printf '%s' "$out" | ctx)
+[[ "$notice" == *"A fresh thread would be cheaper"* ]] || fail "affirmative start missed: $notice"
+
 # Same issue is not a new start.
 sid="coding-2"
 "$BOUNDARY" note-merge --session "$sid" --issue 10 >/dev/null

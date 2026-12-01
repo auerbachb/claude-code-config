@@ -84,11 +84,11 @@ elif name == "start-issue":
         action = "new"
 else:
     patterned = re.search(
-        r"(?i)(?:^|\b)(?:implement|start(?:\s+work\s+on)?|fix|pick up|work on)\b"
+        r"(?i)(?<!n.t\s)(?:^|\b)(?:implement|start(?:\s+work\s+on)?|fix|pick up|work on)\b"
         r"[\s\S]{0,80}?\bissue\s*#?([1-9][0-9]*)\b",
         prompt,
     ) or re.search(
-        r"(?i)(?:^|\b)(?:implement|start|fix|pick up|work on)\s+#([1-9][0-9]*)\b",
+        r"(?i)(?<!n.t\s)(?:^|\b)(?:implement|start|fix|pick up|work on)\s+#([1-9][0-9]*)\b",
         prompt,
     )
     if patterned:

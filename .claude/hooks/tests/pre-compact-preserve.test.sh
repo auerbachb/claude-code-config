@@ -10,6 +10,7 @@ HOOK="$REPO_ROOT/.claude/hooks/pre-compact-preserve.sh"
 SETTINGS="$REPO_ROOT/global-settings.json"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+export CLAUDE_SESSION_STATE_FILE="$TMP/absent-session-state.json"
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
@@ -89,8 +90,10 @@ out=$(printf '%s' '' | bash "$HOOK")
 assert_labels "$out"
 
 # Concrete facts from a fixture worktree and session-state.
+# Point the hook at this fixture even when the caller exported another path.
 export HOME="$TMP/home"
 mkdir -p "$HOME/.claude"
+export CLAUDE_SESSION_STATE_FILE="$HOME/.claude/session-state.json"
 repo="$TMP/repo"
 mkdir -p "$repo"
 git -C "$repo" init -q
@@ -107,6 +110,10 @@ cat >"$HOME/.claude/session-state.json" <<'EOF'
       "gate_state": "missing CI",
       "next_command": "/wrap",
       "babysit": {"active": true, "monitor_task_id": "mon-1"}
+    },
+    "8": {
+      "issue": 42,
+      "babysit": {"active": false, "monitor_task_id": "mon-dead"}
     }
   },
   "active_agents": {
@@ -126,6 +133,7 @@ assert_labels "$out"
 [[ "$out" == *"Acceptance-check status: 3 of 4 checked"* ]] || fail "AC status not collected"
 [[ "$out" == *"Gate state: missing CI"* ]] || fail "gate not collected"
 [[ "$out" == *"Active monitors: PR 7"* ]] || fail "monitor not collected"
+[[ "$out" != *"PR 8"* ]] || fail "inactive monitor was listed: $out"
 [[ "$out" == *"phase-a-1 issue 42 phase A running"* ]] || fail "sub-agent not collected"
 [[ "$out" != *"phase-b-9"* ]] || fail "completed sub-agent must not be listed"
 [[ "$out" == *"Next command: /wrap"* ]] || fail "next command not collected"

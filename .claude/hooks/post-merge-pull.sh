@@ -61,6 +61,10 @@ record_merged_issue() {
     pr="${BASH_REMATCH[1]}"
   fi
   if [[ -n "$pr" ]]; then
+    # `gh pr merge N || true` exits 0 even when the merge failed. Record only
+    # a pull request GitHub reports as MERGED.
+    merged_state=$(gh pr view "$pr" --json state --jq .state 2>/dev/null || true)
+    [[ "$merged_state" == "MERGED" ]] || return 0
     "$boundary" note-merge --session "$session" --issue "$issue" --pr "$pr" >/dev/null 2>&1 || true
   else
     "$boundary" note-merge --session "$session" --issue "$issue" >/dev/null 2>&1 || true

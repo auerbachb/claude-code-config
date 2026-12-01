@@ -109,10 +109,16 @@ acquire() {
   lock="$root/.lock-$sid"
   i=0
   while ! mkdir "$lock" 2>/dev/null; do
+    owner=$(cat "$lock/pid" 2>/dev/null || true)
+    if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
+      rm -rf "$lock" 2>/dev/null || true
+      continue
+    fi
     i=$((i + 1))
     [[ "$i" -gt 40 ]] && return 1
     sleep 0.05
   done
+  printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
   printf '%s\n' "$root/$sid.json"
 }
 

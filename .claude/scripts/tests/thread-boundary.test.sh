@@ -98,4 +98,11 @@ grep -q 'thread-boundary.sh' "$start" || fail "start-issue does not call thread-
 grep -q 'note-orchestration' "$pm" || fail "pm does not mark orchestration"
 grep -q 'note-orchestration' "$sub" || fail "subagent does not mark orchestration"
 
+# A lock whose recorded owner is gone is recovered. A missing pid is not.
+sid="lock-dead"
+mkdir -p "$THREAD_BOUNDARY_DIR/.lock-$sid"
+printf '%s\n' 999999 >"$THREAD_BOUNDARY_DIR/.lock-$sid/pid"
+run note-merge --session "$sid" --issue 3 >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "dead lock was not recovered"
+
 printf '%s\n' "ok   — thread-boundary.sh"

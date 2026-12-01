@@ -89,7 +89,7 @@ if [[ -n "$state_file" && -f "$state_file" ]] && command -v jq >/dev/null 2>&1; 
         gate: ([pr_entries[].v | (.gate_state // .merge_gate // (if (.gate | type) == "string" then .gate else empty end) // empty | tostring)] | join_uniq),
         monitors: ([
           pr_entries[]
-          | select((.v.babysit.active // false) == true or ((.v.babysit.monitor_task_id // null) != null))
+          | select((.v.babysit.active // false) == true or (((.v.babysit.monitor_task_id // null) != null) and .v.babysit.active != false))
           | "PR " + .pr
         ] | join_uniq),
         agents: ([
@@ -158,9 +158,9 @@ agents=$(fill "$agents" "$state_read")
 
 # Cap each slot so a huge state file cannot blow the 10k instruction limit.
 clip() {
-  local text="$1"
+  local text="$1" mark=" (clipped)"
   if [[ ${#text} -gt 400 ]]; then
-    printf '%s\n' "${text:0:400}"
+    printf '%s\n' "${text:0:$((400 - ${#mark}))}$mark"
   else
     printf '%s\n' "$text"
   fi
@@ -175,7 +175,7 @@ agents=$(clip "$agents")
 next_cmd=$(clip "$next_cmd")
 
 cat <<EOF
-Standing preservation contract. Copy the PRESERVE block into the compaction summary verbatim, including every line. Fill a value of "unknown" from the transcript when the transcript has it. Do not drop a line. Do not add a percentage threshold. This is the mid-task contract; clear only at a task boundary.
+Standing preservation contract. Copy the PRESERVE block into the compaction summary verbatim, including every line. Fill a value of "unknown" from the transcript when the transcript has it. A value marked "(clipped)" is incomplete: recover the full list from the transcript or the saved snapshot, and do not treat the clipped text as the whole inventory. Do not drop a line. Do not add a percentage threshold. This is the mid-task contract; clear only at a task boundary.
 
 PRESERVE
 Issues: $issues

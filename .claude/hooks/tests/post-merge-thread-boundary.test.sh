@@ -17,6 +17,20 @@ unset CLAUDE_SESSION_ID || true
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
+BIN="$TMP/bin"
+mkdir -p "$BIN"
+cat >"$BIN/gh" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "pr" && "$2" == "view" && "$3" == "77" ]]; then
+  printf '%s\n' 'MERGED'
+  exit 0
+fi
+printf '%s\n' 'OPEN'
+exit 0
+EOF
+chmod +x "$BIN/gh"
+export PATH="$BIN:$PATH"
+
 repo="$TMP/repo"
 mkdir -p "$repo"
 git -C "$repo" init -q
@@ -69,5 +83,15 @@ printf '%s' "$payload" | bash "$HOOK" >/dev/null
 [[ -f "$THREAD_BOUNDARY_DIR/payload-session.json" ]] || fail "payload session was not recorded"
 [[ ! -f "$THREAD_BOUNDARY_DIR/env-session.json" ]] || fail "environment session was recorded instead"
 unset CLAUDE_SESSION_ID
+
+# A command that exits 0 without a merged pull request records nothing.
+payload=$(jq -n --arg cwd "$repo" --arg cmd "gh pr merge 88 --squash || true" '{
+  cwd: $cwd,
+  session_id: "unmerged-session",
+  tool_input: {command: $cmd},
+  tool_response: {exitCode: 0}
+}')
+printf '%s' "$payload" | bash "$HOOK" >/dev/null
+[[ ! -f "$THREAD_BOUNDARY_DIR/unmerged-session.json" ]] || fail "unmerged pull request was recorded"
 
 printf '%s\n' "ok   — post-merge thread boundary"
