@@ -323,6 +323,10 @@ merge_case nopy-quoted-sep "echo 'ignored ; gh pr merge 77 ; ignored'" "" ""
 merge_case nopy-quoted-sep-dq 'echo "ignored ; gh pr merge 77 ; ignored"' "" ""
 [[ ! -s "$GH_CALLS" ]] || fail "double-quoted semicolon called gh: $(cat "$GH_CALLS")"
 merge_case nopy-unquoted-semi "echo skipped; gh pr merge 77" 2700 77
+merge_case nopy-newline $'echo skipped\ngh pr merge 77' 2700 77
+: >"$GH_CALLS"
+merge_case nopy-escaped-semi 'echo \; gh pr merge 77' "" ""
+[[ ! -s "$GH_CALLS" ]] || fail "escaped semicolon called gh: $(cat "$GH_CALLS")"
 : >"$GH_CALLS"
 merge_case nopy-quoted-semi "printf '%s\n' ';' gh pr merge 77" "" ""
 [[ ! -s "$GH_CALLS" ]] || fail "nopy printf called gh: $(cat "$GH_CALLS")"

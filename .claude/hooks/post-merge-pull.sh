@@ -53,6 +53,7 @@ _nopy_take() {
   local c="$1" i=0 n ch nxt tok="" in_s=0 in_d=0
   c=$(_nopy_ltrim_blank "$c")
   nopy_here="$c"
+  nopy_literal=0
   n=${#c}
   if [[ "$n" -eq 0 ]]; then
     nopy_tok=""
@@ -77,6 +78,7 @@ _nopy_take() {
   while [[ "$i" -lt "$n" ]]; do
     ch="${c:i:1}"
     if [[ "$in_s" -eq 1 ]]; then
+      nopy_literal=1
       tok+="$ch"
       if [[ "$ch" == "'" ]]; then
         in_s=0
@@ -85,6 +87,7 @@ _nopy_take() {
       continue
     fi
     if [[ "$in_d" -eq 1 ]]; then
+      nopy_literal=1
       if [[ "$ch" == "\\" ]] && [[ $((i + 1)) -lt "$n" ]]; then
         nxt="${c:$((i + 1)):1}"
         tok+="$ch$nxt"
@@ -101,15 +104,18 @@ _nopy_take() {
     case "$ch" in
       "'")
         in_s=1
+        nopy_literal=1
         tok+="$ch"
         i=$((i + 1))
         ;;
       '"')
         in_d=1
+        nopy_literal=1
         tok+="$ch"
         i=$((i + 1))
         ;;
       "\\")
+        nopy_literal=1
         if [[ $((i + 1)) -lt "$n" ]]; then
           nxt="${c:$((i + 1)):1}"
           if [[ "$nxt" == $'\n' ]]; then
@@ -137,6 +143,8 @@ _nopy_take() {
 }
 
 _nopy_is_sep() {
+  # A quoted or escaped ';' is an argument. echo \; gh pr merge 77 does not merge.
+  [[ "${nopy_literal:-0}" == 1 ]] && return 1
   case "$1" in
     "||"|"&&"|";"|"|"|"&"|$'\n') return 0 ;;
     *) return 1 ;;
