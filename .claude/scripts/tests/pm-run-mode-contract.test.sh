@@ -214,11 +214,11 @@ check_contract() {
   has "$ref" paragraph "$ref_anchor" 'resume' 'leading mode-word rule missing' || fail=1
   has "$skill" bullet "$skill_anchor" 'An unknown bare word stays business goal text' 'unknown bare word rule missing' || fail=1
   has "$ref" paragraph "$ref_anchor" 'Unknown bare words remain business goal text' 'unknown bare word rule missing' || fail=1
-  has "$skill" bullet "$skill_anchor" 'switch to <mode> mode' 'mode phrase missing: switch to <mode> mode' || fail=1
-  has "$skill" bullet "$skill_anchor" '<mode> mode' 'mode phrase missing: <mode> mode' || fail=1
+  has "$skill" bullet "$skill_anchor" '`switch to <mode> mode`' 'mode phrase missing: switch to <mode> mode' || fail=1
+  has "$skill" bullet "$skill_anchor" '`<mode> mode`' 'mode phrase missing: <mode> mode' || fail=1
   has "$skill" bullet "$skill_anchor" 'back to <mode>' 'mode phrase missing: back to <mode>' || fail=1
-  has "$ref" paragraph "$ref_anchor" 'switch to <mode> mode' 'mode phrase missing: switch to <mode> mode' || fail=1
-  has "$ref" paragraph "$ref_anchor" '<mode> mode' 'mode phrase missing: <mode> mode' || fail=1
+  has "$ref" paragraph "$ref_anchor" '`switch to <mode> mode`' 'mode phrase missing: switch to <mode> mode' || fail=1
+  has "$ref" paragraph "$ref_anchor" '`<mode> mode`' 'mode phrase missing: <mode> mode' || fail=1
   has "$ref" paragraph "$ref_anchor" 'back to <mode>' 'mode phrase missing: back to <mode>' || fail=1
   has "$skill" bullet "$skill_anchor" "$GOAL_TRADEOFF" 'mode-word goal trade-off missing' || fail=1
   has "$ref" paragraph "$ref_anchor" "$GOAL_TRADEOFF" 'mode-word goal trade-off missing' || fail=1
