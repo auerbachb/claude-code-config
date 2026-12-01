@@ -190,6 +190,32 @@ HOME="$SCHED_HOME" "$SCRIPT" --repo org/repo --author alice --generation gen-s -
   --idle-pause-after 99 --fixture "$TMP/base.json" > "$TMP/scheduler-9.out"
 check "ninth stable tick emits one lifecycle event to pause" '[[ "$(event_from "$TMP/scheduler-9.out" "$SCHED_HOME" | jq -r ".reasons|index(\"stable_freeze_due\") != null")" == true ]]'
 
+# Pull-back starts at 60 minutes. 51/54/57 keep the computed cadence.
+BAND_HOME="$TMP/cadence-band-home"
+mkdir -p "$BAND_HOME/.claude"
+printf '{}\n' > "$BAND_HOME/.claude/session-state.json"
+HOME="$BAND_HOME" "$SCRIPT" --repo org/repo --author alice --generation gen-b --base-cadence-min 5 \
+  --idle-pause-after 99 --fixture "$TMP/base.json" > "$TMP/band-initial.out"
+BAND_EVENT="$(event_from "$TMP/band-initial.out" "$BAND_HOME")"
+HOME="$BAND_HOME" "$SCRIPT" --ack "$(jq -r .event_id <<<"$BAND_EVENT")"
+BAND_TUPLE="$(jq -cS '[.prs[] | [.number,.gate.head_sha,.gate.merge_state,.gate.review_decision,.gate.ci_status.failing,.gate.unresolved_thread_count]] | sort_by(.[0])' "$TMP/base.json")"
+BAND_DIGEST="$(printf '%s' "$BAND_TUPLE" | shasum -a 256 | awk '{print $1}')"
+expect_wide() {
+  local base="$1" wide="$2"
+  HOME="$BAND_HOME" "$STATE" --set ".pmm_digest=\"$BAND_DIGEST\"" --set '.pmm_digest_streak=2' \
+    --set '.pmm_idle_streak=0' --set ".pmm_cadence=\"${base}m\"" >/dev/null
+  HOME="$BAND_HOME" "$SCRIPT" --repo org/repo --author alice --generation gen-b --base-cadence-min "$base" \
+    --idle-pause-after 99 --fixture "$TMP/base.json" > "$TMP/band-tick.out"
+  [[ ! -s "$TMP/band-tick.out" && "$(jq -r .pmm_cadence "$BAND_HOME/.claude/session-state.json")" == "${wide}m" ]]
+}
+check "scheduler base 5 widens to 15" 'expect_wide 5 15'
+check "scheduler base 17 widens to 51" 'expect_wide 17 51'
+check "scheduler base 18 widens to 54" 'expect_wide 18 54'
+check "scheduler base 19 widens to 57" 'expect_wide 19 57'
+check "scheduler base 20 widens to 45" 'expect_wide 20 45'
+check "scheduler base 25 widens to 45" 'expect_wide 25 45'
+check "scheduler base 26 widens to 78" 'expect_wide 26 78'
+
 IDLE_HOME="$TMP/idle-home"
 mkdir -p "$IDLE_HOME/.claude"
 printf '{}\n' > "$IDLE_HOME/.claude/session-state.json"

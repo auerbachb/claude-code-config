@@ -228,6 +228,8 @@ a_week() { row claude "$CLAUDE_A" 'Claude A' "$CLAUDE_A" 7-day "${2:-ok}" "$1"; 
 b_week() { row claude "$CLAUDE_B" 'Claude B' "$CLAUDE_B" 7-day "${2:-ok}" "$1"; }
 d_week() { row claude "$CLAUDE_D" 'Claude D' "$CLAUDE_D" 7-day "${2:-ok}" "$1"; }
 notices() { if [[ -f "$NOTIFY_LOG" ]]; then wc -l < "$NOTIFY_LOG" | tr -d ' '; else echo 0; fi; }
+# An explicit successful park read, so the empty sentence is a real empty roster.
+printf '%s\n' '{"schema_version":2,"repos":{}}' > "$HOME/.claude/session-state.json"
 rows "$(a_week 90)" "$(b_week 25)" "$(d_week 45)"
 "$SCRIPT" --refresh --force
 rows "$(a_week 96)" "$(b_week 25)" "$(d_week 45)"
@@ -236,7 +238,7 @@ check_eq "$(notices)" 1 "the suggestion is part of the single crossing notice"
 check_contains "$(cat "$NOTIFY_LOG")" "/go-on --resume-options --target claude-b" "the exact best alternate is passed to the manual list"
 # This sandbox records no stopped threads, so the notice carries the empty-roster sentence; sizes reaching
 # the notice are proved in tests/test_quota_resume_roster.py (format_move_notice).
-check_contains "$(cat "$NOTIFY_LOG")" "No stopped threads are recorded, so a move has no transcript to re-read at full price" "an empty stopped-thread list is stated, not hidden"
+check_contains "$(cat "$NOTIFY_LOG")" "No stopped threads are recorded, so a move has no transcript context to rebuild" "an empty stopped-thread list is stated, not hidden"
 check_eq "$(reader_calls)" 2 "the suggestion makes no extra quota read"
 session_as "$CLAUDE_A"
 decide "$(payload Agent)" >/dev/null
@@ -285,6 +287,25 @@ rows "$(a_week 98)" "$(b_week 25)" "$(d_week 45)"
 render_failure=$(PATH="$TMP/render-failure:$PATH" "$SCRIPT" --refresh --force 2>&1)
 check_contains "$render_failure" "could not prepare the reserve crossing notification" "notification renderer failure is visible"
 check_eq "$(state_of "$CLAUDE_A")" reserve "renderer failure does not discard the new guard state"
+
+# Unavailable park lookup: same alternate recommendation, unknown roster, no extra quota read.
+reset_state
+export QUOTA_RESERVE_NOW=2100000
+rm -f "$HOME/.claude/session-state.json"
+rows "$(a_week 90)" "$(b_week 25)" "$(d_week 45)"
+"$SCRIPT" --refresh --force
+before_reads="$(reader_calls)"
+rows "$(a_week 96)" "$(b_week 25)" "$(d_week 45)"
+"$SCRIPT" --refresh --force
+check_contains "$(cat "$NOTIFY_LOG")" "/go-on --resume-options --target claude-b" "an unavailable roster keeps the alternate-account recommendation"
+check_contains "$(cat "$NOTIFY_LOG")" "The stopped-thread roster is unknown" "an unavailable park lookup is not an empty roster"
+check_contains "$(cat "$NOTIFY_LOG")" "park lookup is unavailable" "the notice names the missing park evidence"
+if [[ "$(cat "$NOTIFY_LOG")" == *"No stopped threads are recorded"* ]]; then
+  fail "unavailable lookup must not claim an empty roster"
+else
+  ok "unavailable lookup does not claim an empty roster"
+fi
+check_eq "$(reader_calls)" "$((before_reads + 1))" "the roster lookup does not trigger an extra quota read"
 
 # ------------------------------------------------------------------------------
 # 4. --decide
