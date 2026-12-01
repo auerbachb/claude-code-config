@@ -26,6 +26,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [reference-catalog-lint.sh](../reference-catalog-lint.sh) | Lint the `.claude/reference/` catalog against the directory contents (index/disk parity, no phantoms, no duplicates) |
 | [report-path.sh](../report-path.sh) | Return a collision-free monthly report path for `/review-stack-audit`, so a second same-month audit cannot overwrite the first |
 | [stoppage-note.sh](../../../desk/bin/stoppage-note.sh) | Records the stoppage causes only an orchestrator knows (`out_of_work`, `blocked_by_error`) in the desk's private database (`desk/bin/stoppage-note.sh`) |
+| [thread-boundary.sh](../thread-boundary.sh) | Record a verified merge and print the one-time idle close hint or fresh-thread advisory |
 | [verify-exit-report-block.sh](../verify-exit-report-block.sh) | Verify stdin contains a parseable EXIT_REPORT with all required fields |
 | [wake-target.sh](../../../desk/bin/wake-target.sh) | Human-queue wake-up address (`desk/bin/wake-target.sh`): maps a Decision's return address to the running session's messaging address; read-only |
 <!-- catalog:rows:end -->

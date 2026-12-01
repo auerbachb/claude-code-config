@@ -58,6 +58,20 @@ Parse `$ARGUMENTS`:
 - **Non-empty string** (e.g. `"Add dark mode toggle"`): this is a new issue to create. Go to Step 1a.
 - **Empty**: stop and ask the user: "What issue should I start? Provide an issue number (e.g. `/start-issue 42`) or a description (e.g. `/start-issue \"Add dark mode toggle\"`)."
 
+**Fresh-thread advisory (issue #2605).** This skill is not an orchestration thread. After the issue number is known, or when the argument is a new description, run `thread-boundary.sh` (resolved with `resolve_script` from Step 0). Skip silently when the script or `CLAUDE_SESSION_ID` is missing. For a numbered issue pass `--issue`; for a description pass `--new-work`. If the script prints a line, print that line exactly, then continue. Do not ask and do not stop.
+
+```bash
+THREAD_BOUNDARY=$(resolve_script thread-boundary.sh || true)
+if [[ -n "$THREAD_BOUNDARY" && -n "${CLAUDE_SESSION_ID:-}" ]]; then
+  if [[ -n "${ISSUE_NUMBER:-}" ]]; then
+    FRESH=$("$THREAD_BOUNDARY" advise --session "$CLAUDE_SESSION_ID" --issue "$ISSUE_NUMBER" || true)
+  else
+    FRESH=$("$THREAD_BOUNDARY" advise --session "$CLAUDE_SESSION_ID" --new-work || true)
+  fi
+  [[ -n "${FRESH:-}" ]] && printf '%s\n' "$FRESH"
+fi
+```
+
 ### Step 1a: Draft and create new issue
 
 Only when a description was provided.

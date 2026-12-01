@@ -155,7 +155,10 @@ PM_STANDING_QUEUE_SH=$(resolve_script pm-standing-queue.sh || true)
 PM_RECEIPT_SH=$(resolve_script pm-run-receipt.sh || true)
 PRESENCE_SH=$(resolve_script presence.sh || true)
 PM_HUMAN_TASKS_SH=$(resolve_script pm-human-tasks.sh || true)
+THREAD_BOUNDARY=$(resolve_script thread-boundary.sh || true)
 ```
+
+**Orchestration thread (issue #2605).** `/pm` is exempt from the idle close hint and the fresh-thread advisory. When both the script and `CLAUDE_SESSION_ID` are set, run `"$THREAD_BOUNDARY" note-orchestration --session "$CLAUDE_SESSION_ID"` now. A missing script or session id is a skip with no warning. Do not print either line.
 
 
 Start the receipt before checking the remaining dependencies. Bind `PM_ENTRY_MODE`

@@ -21,6 +21,69 @@ input=$(cat)
 command=$(echo "$input" | jq -r '.tool_input.command')
 exit_code=$(echo "$input" | jq -r '.tool_response.exitCode // 1' 2>/dev/null)
 
+# Issue #2605 — remember a verified merge for the one-time close hint and the
+# fresh-thread advisory. Stdout is discarded: this hook's only stdout is the
+# warning JSON below, and a second object would make that warning unreadable.
+record_merged_issue() {
+  local boundary="" candidate script_dir session issue pr branch sid
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for candidate in \
+    "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/thread-boundary.sh}" \
+    "${HOME:+$HOME/.claude/scripts/thread-boundary.sh}" \
+    "$script_dir/../scripts/thread-boundary.sh"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    boundary="$candidate"
+    break
+  done
+  [[ -n "$boundary" ]] || return 0
+  # Same precedence as fresh-thread-nudge.sh: the payload session wins, so a
+  # merge and the later advisory read the same state file.
+  session=""
+  sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)
+  if [[ -n "$sid" && "$sid" != "null" ]]; then
+    session="$sid"
+  else
+    session="${CLAUDE_SESSION_ID:-}"
+  fi
+  [[ -n "$session" ]] || return 0
+  issue=""
+  pr=""
+  if [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+) ]]; then
+    pr="${BASH_REMATCH[1]}"
+  elif [[ "$command" =~ /pull/([0-9]+) ]]; then
+    pr="${BASH_REMATCH[1]}"
+  fi
+  if [[ -n "$pr" ]]; then
+    # `gh pr merge N || true` exits 0 even when the merge failed. Record only
+    # a pull request GitHub reports as MERGED. The issue comes from that pull
+    # request (closing reference, else its head branch), never from the cwd
+    # branch — a thread can merge a PR other than the one it has checked out.
+    local pr_json merged_state branch_ref
+    pr_json=$(gh pr view "$pr" --json state,headRefName,closingIssuesReferences 2>/dev/null || true)
+    merged_state=$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null || true)
+    [[ "$merged_state" == "MERGED" ]] || return 0
+    issue=$(jq -r '[.closingIssuesReferences[]?.number] | first // empty' <<<"$pr_json" 2>/dev/null || true)
+    if [[ ! "$issue" =~ ^[0-9]+$ ]]; then
+      issue=""
+      branch_ref=$(jq -r '.headRefName // empty' <<<"$pr_json" 2>/dev/null || true)
+      [[ "$branch_ref" =~ issue-([0-9]+) ]] && issue="${BASH_REMATCH[1]}"
+    fi
+    [[ -n "$issue" ]] || return 0
+    "$boundary" note-merge --session "$session" --issue "$issue" --pr "$pr" >/dev/null 2>&1 || true
+  else
+    # No PR number: `gh pr merge` acted on the cwd branch's own pull request.
+    if [[ -n "${cwd:-}" && "$cwd" != "null" && -d "$cwd" ]]; then
+      branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+      if [[ "$branch" =~ issue-([0-9]+) ]]; then
+        issue="${BASH_REMATCH[1]}"
+      fi
+    fi
+    [[ -n "$issue" ]] || return 0
+    "$boundary" note-merge --session "$session" --issue "$issue" >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 # Only act on successful gh pr merge commands
 if [[ "$command" == *"gh pr merge"* ]] && [[ "$exit_code" == "0" ]]; then
 
@@ -28,6 +91,7 @@ if [[ "$command" == *"gh pr merge"* ]] && [[ "$exit_code" == "0" ]]; then
 
   # Strategy 1: Use $cwd to find root repo via git worktree list
   cwd=$(echo "$input" | jq -r '.cwd')
+  record_merged_issue || true
   if [[ -n "$cwd" && -d "$cwd" ]]; then
     root_repo=$(git -C "$cwd" worktree list --porcelain 2>/dev/null \
       | sed -n 's/^worktree //p' \
