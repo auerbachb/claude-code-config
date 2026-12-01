@@ -65,6 +65,7 @@ def main():
     scripts = stable if all((stable / p).is_file() for p in
                             ("workspace-sweep.sh", "lib/workspace_sweep.py",
                              "stale-cleanup.sh", "lib/stale-cleanup-finished.py", "lib/workspace_artifacts.py",
+                             "dev-server-sweep.sh",
                              "handoff-state.sh", "state-lock.sh")) else local
     runner = scripts / "workspace-sweep.sh"
     if not runner.is_file():

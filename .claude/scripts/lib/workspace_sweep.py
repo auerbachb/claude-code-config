@@ -272,12 +272,16 @@ def sweep(base, path, args, now):
             # merge or a later stop.
             row["dev_server_sweep"] = "failed"
             sweep_helper = os.environ.get("DEV_SERVER_SWEEP_SH") or str(Path(__file__).resolve().parents[1] / "dev-server-sweep.sh")
-            try:
-                sweep_rc, _sweep_raw = command(["/bin/bash", sweep_helper, "--stop", "--json"],
-                                               cwd=root, timeout=20, evidence=base)
-                row["dev_server_sweep"] = "ok" if sweep_rc == 0 else "failed"
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                row["dev_server_sweep"] = "failed"
+            # A missing helper is a failed stop, never a successful one. The
+            # artifact pass still runs; this must not block a merge.
+            if os.path.isfile(sweep_helper):
+                try:
+                    sweep_rc, _sweep_raw = command(["/bin/bash", sweep_helper, "--stop", "--json"],
+                                                   cwd=root, timeout=20, evidence=base)
+                    if sweep_rc == 0:
+                        row["dev_server_sweep"] = "ok"
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    row["dev_server_sweep"] = "failed"
             artifact_helper = os.environ.get("WORKSPACE_SWEEP_ARTIFACTS_PY") or str(Path(__file__).with_name("workspace_artifacts.py"))
             cursor = previous.get("artifact_cursor", 0) if isinstance(previous, dict) else 0
             if type(cursor) is not int or cursor < 0:

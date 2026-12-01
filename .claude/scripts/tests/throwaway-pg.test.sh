@@ -348,28 +348,53 @@ do
 done
 ok "phase agents and /subagent guardrails require the wrapper"
 
-# --- scratch skip ignores an ownerless stray the sweep classified -----------
+# --- scratch skip ignores an ownerless stray only after it is gone ----------
 python3 - "$ROOT" "$SCRATCH_DB" "$TMP/claude-9/$SID/scratchpad" <<'PY' || fail "ownerless stray still pins the scratch directory"
-import importlib.util, os, sys
+import importlib.util, json, os, subprocess, sys
 from pathlib import Path
 root, data, scratch = sys.argv[1:]
-os.environ["DEV_SERVER_SWEEP_PROCESSES_JSON"] = os.environ["DEV_SERVER_SWEEP_PROCESSES_JSON"]
-path = Path(root) / ".claude/scripts/lib/workspace_artifacts.py"
-spec = importlib.util.spec_from_file_location("workspace_artifacts", path)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-pids = module.ownerless_server_pids(root)
-if 4101 not in pids or 4102 in pids or 4109 in pids:
-    raise SystemExit(f"classified pids {sorted(pids)}")
-if module.cwd_pins_directory([(4101, data)], scratch, pids):
-    raise SystemExit("ownerless server cwd still pins the scratch directory")
-if not module.cwd_pins_directory([(4101, data), (4999, scratch)], scratch, pids):
-    raise SystemExit("a real process inside the scratch directory was ignored")
-source = (Path(root) / ".claude/scripts/lib/workspace_artifacts.py").read_text()
-if "cwd_pins_directory" not in source or "ownerless_test_server_pids" not in source:
-    raise SystemExit("scratch cleanup does not consult the sweep classification")
+live = subprocess.Popen(["sleep", "120"])
+try:
+    dead = None
+    for candidate in range(1 << 22, (1 << 22) + 1000):
+        try:
+            os.kill(candidate, 0)
+        except ProcessLookupError:
+            dead = candidate
+            break
+        except OSError:
+            continue
+    if dead is None:
+        raise SystemExit("no unused pid for the gone-server case")
+    os.environ["DEV_SERVER_SWEEP_PROCESSES_JSON"] = json.dumps([
+        {"pid": dead, "ppid": 1, "args": f"postgres -D {data} -p 55001", "clients": 0, "age_s": 20000},
+        {"pid": live.pid, "ppid": 1, "args": f"postgres -D {data} -p 55011", "clients": 0, "age_s": 20000},
+        {"pid": 4102, "ppid": 1, "args": f"postgres -D {data} -p 55002", "clients": 1, "age_s": 30},
+        {"pid": 4109, "ppid": 1, "args": "postgres -D /opt/homebrew/var/postgresql@17 -p 5432", "clients": 0},
+    ])
+    path = Path(root) / ".claude/scripts/lib/workspace_artifacts.py"
+    spec = importlib.util.spec_from_file_location("workspace_artifacts", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pids = module.ownerless_server_pids(root)
+    if dead not in pids or live.pid in pids or 4102 in pids or 4109 in pids:
+        raise SystemExit(f"classified pids {sorted(pids)} dead={dead} live={live.pid}")
+    if module.cwd_pins_directory([(dead, data)], scratch, pids):
+        raise SystemExit("a gone ownerless server still pins the scratch directory")
+    if not module.cwd_pins_directory([(live.pid, data)], scratch, pids):
+        raise SystemExit("a still-live classify-eligible server did not pin the scratch directory")
+    if not module.cwd_pins_directory([(dead, data), (4999, scratch)], scratch, pids):
+        raise SystemExit("a real process inside the scratch directory was ignored")
+    source = (Path(root) / ".claude/scripts/lib/workspace_artifacts.py").read_text()
+    if "cwd_pins_directory" not in source or "ownerless_test_server_pids" not in source:
+        raise SystemExit("scratch cleanup does not consult the sweep classification")
+    if 'raise finished.Skip("live_process")' not in source:
+        raise SystemExit("a still-live server does not keep the directory as live_process")
+finally:
+    live.kill()
+    live.wait()
 PY
-ok "scratch skip does not count an ownerless stray the sweep classified"
+ok "scratch skip ignores an ownerless stray only after that process is gone"
 
 # --- a failing sweep does not fail the workspace sweep ----------------------
 REPO="$TMP/repo-sweep"
@@ -408,6 +433,18 @@ rc=$?
 [[ $(cat "$TMP/order") == $'fail\nartifact' ]] || fail "sweep order was $(cat "$TMP/order" | tr '\n' ' ')"
 HOME="$TMP/home" python3 -c 'import json,os,pathlib; home=pathlib.Path(os.environ["HOME"]); text=(home/".claude/workspace-sweep/runs.jsonl").read_text().strip().splitlines()[-1]; row=json.loads(text); assert row.get("dev_server_sweep")=="failed", row; assert not row.get("action"), row' \
   || fail "a dev-server sweep failure became an actionable workspace-sweep error"
+: >"$TMP/order"
+HOME="$TMP/home" \
+  WORKSPACE_SWEEP_CLEANUP_SH="$TMP/cleanup.sh" \
+  WORKSPACE_SWEEP_ARTIFACTS_PY="$TMP/artifacts.py" \
+  DEV_SERVER_SWEEP_SH="$TMP/does-not-exist-sweep.sh" \
+  SWEEP_ORDER="$TMP/order" \
+  bash "$ROOT/.claude/scripts/workspace-sweep.sh" --trigger post-merge --repo-dir "$REPO" >"$TMP/sweep.out" 2>"$TMP/sweep.err"
+rc=$?
+[[ $rc -eq 0 ]] || fail "workspace sweep exited $rc when the dev-server helper was missing ($(cat "$TMP/sweep.err"))"
+[[ $(cat "$TMP/order") == "artifact" ]] || fail "a missing helper skipped artifact cleanup: $(cat "$TMP/order" | tr '\n' ' ')"
+HOME="$TMP/home" python3 -c 'import json,os,pathlib; home=pathlib.Path(os.environ["HOME"]); text=(home/".claude/workspace-sweep/runs.jsonl").read_text().strip().splitlines()[-1]; row=json.loads(text); assert row.get("dev_server_sweep")=="failed", row; assert row.get("dev_server_sweep")!="ok"; assert not row.get("action"), row' \
+  || fail "a missing dev-server helper was reported as a successful stop"
 ok "a dev-server sweep failure does not block the workspace sweep"
 
 if [[ $FAIL -ne 0 ]]; then
