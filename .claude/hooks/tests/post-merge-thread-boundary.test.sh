@@ -56,4 +56,18 @@ payload=$(jq -n --arg cwd "$repo" --arg cmd "gh pr merge 77 --squash" '{
 printf '%s' "$payload" | bash "$HOOK" >/dev/null
 [[ ! -f "$state" ]] || fail "failed merge was recorded"
 
+# The payload session_id wins over a different environment id, matching
+# fresh-thread-nudge.sh. Otherwise the merge and the advisory use two files.
+export CLAUDE_SESSION_ID="env-session"
+payload=$(jq -n --arg cwd "$repo" --arg cmd "gh pr merge 77 --squash" '{
+  cwd: $cwd,
+  session_id: "payload-session",
+  tool_input: {command: $cmd},
+  tool_response: {exitCode: 0}
+}')
+printf '%s' "$payload" | bash "$HOOK" >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/payload-session.json" ]] || fail "payload session was not recorded"
+[[ ! -f "$THREAD_BOUNDARY_DIR/env-session.json" ]] || fail "environment session was recorded instead"
+unset CLAUDE_SESSION_ID
+
 printf '%s\n' "ok   — post-merge thread boundary"

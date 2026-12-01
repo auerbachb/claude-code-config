@@ -36,10 +36,14 @@ record_merged_issue() {
     break
   done
   [[ -n "$boundary" ]] || return 0
-  session="${CLAUDE_SESSION_ID:-}"
+  # Same precedence as fresh-thread-nudge.sh: the payload session wins, so a
+  # merge and the later advisory read the same state file.
+  session=""
   sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)
-  if [[ -z "$session" && -n "$sid" && "$sid" != "null" ]]; then
+  if [[ -n "$sid" && "$sid" != "null" ]]; then
     session="$sid"
+  else
+    session="${CLAUDE_SESSION_ID:-}"
   fi
   [[ -n "$session" ]] || return 0
   issue=""

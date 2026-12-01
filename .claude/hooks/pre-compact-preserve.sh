@@ -118,7 +118,9 @@ if [[ -n "$state_file" && -f "$state_file" ]] && command -v jq >/dev/null 2>&1; 
 fi
 
 if [[ -n "$branch_issue" ]]; then
-  case ",$issues," in
+  # join_uniq separates with ", ", so strip spaces before the membership test.
+  compact_issues="${issues// /}"
+  case ",$compact_issues," in
     *,"$branch_issue",*) ;;
     *)
       if [[ -n "$issues" ]]; then

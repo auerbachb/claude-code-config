@@ -130,6 +130,21 @@ assert_labels "$out"
 [[ "$out" != *"phase-b-9"* ]] || fail "completed sub-agent must not be listed"
 [[ "$out" == *"Next command: /wrap"* ]] || fail "next command not collected"
 
+# A branch issue already listed after another issue is not appended again.
+# join_uniq emits "42, 99"; a space-sensitive match would produce "42, 99, 99".
+cat >"$HOME/.claude/session-state.json" <<'EOF'
+{
+  "prs": {
+    "7": {"issue": 42},
+    "8": {"issue": 99}
+  }
+}
+EOF
+git -C "$repo" checkout -q -b issue-99-widget
+out=$(printf '%s' "$payload" | bash "$HOOK")
+[[ "$out" == *"Issues: 42, 99"* ]] || fail "second issue not listed once: $out"
+[[ "$out" != *"99, 99"* ]] || fail "branch issue duplicated: $out"
+
 # The list itself is not an always-loaded rule.
 if grep -q 'Standing preservation contract' "$REPO_ROOT/CLAUDE.md"; then
   fail "preservation contract was added to CLAUDE.md"
