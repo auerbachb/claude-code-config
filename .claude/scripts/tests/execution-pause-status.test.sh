@@ -620,5 +620,48 @@ T1="$(now_ms)"
 if [[ "$BIG" == "0|inactive" ]]; then pass; else fail "status on a realistic file: got [$BIG]"; fi
 if (( T1 - T0 < 2000 )); then pass; else fail "status on a ${BYTES}-byte file took $((T1 - T0))ms"; fi
 
+# --- broken millisecond clock fails closed (BSD `date +%s%3N`) -------------
+reset
+write_state '{}'
+expect_status "working clock on an empty state" 0 "0|inactive"
+for CLOCK in '17961517363N' 'garbage' '99999999999999999999'; do
+  GOT="$(CLAUDE_EXECUTION_PAUSE_TEST_CLOCK="$CLOCK" run_status 1)"
+  if [[ "$GOT" == "0|active" ]]; then pass; else fail "clock [$CLOCK]: got [$GOT], expected [0|active]"; fi
+done
+
+# --- overlapping activations keep separate intent files ---------------------
+reset
+mkdir -p "$SEQ_DIR"
+printf '%s\n%s\n' "$SID" "$(date +%s)" > "$SEQ_DIR/claude-execution-pause-intent-$(scope_hash "$SID").424242"
+write_state '{}'
+expect_status "another activation's fresh intent is pending" 0 "0|active"
+printf '%s\n%s\n' "$SID" "1" > "$SEQ_DIR/claude-execution-pause-intent-$(scope_hash "$SID").424242"
+expect_status "a stale per-activation intent is ignored" 0 "0|inactive"
+
+# --- launch gate: a helper that crashes or prints no verdict ---------------
+FAKE="$TMP/fake-root"
+mkdir -p "$FAKE/.claude/hooks" "$FAKE/.claude/scripts"
+cp "$HOOK" "$FAKE/.claude/hooks/pause-launch-gate.sh"
+gate_with_stub() { # stub-body marker(0/1) -> hook exit code
+  local body="$1" with_marker="$2" rc=0
+  printf '#!/usr/bin/env bash\n%s\n' "$body" > "$FAKE/.claude/scripts/execution-pause.sh"
+  chmod +x "$FAKE/.claude/scripts/execution-pause.sh"
+  reset
+  [[ "$with_marker" == 1 ]] && : > "$(marker_of "$SID")"
+  jq -nc --arg sid "$SID" '{session_id:$sid,tool_name:"Agent",tool_input:{}}' |
+    CLAUDE_SESSION_REPO="$REPO" "$FAKE/.claude/hooks/pause-launch-gate.sh" >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+expect_gate() { # name stub marker expected
+  local got
+  got="$(gate_with_stub "$2" "$3")"
+  if [[ "$got" == "$4" ]]; then pass; else fail "$1: hook exit [$got], expected [$4]"; fi
+}
+expect_gate "crashing status with a marker blocks" 'exit 1' 1 2
+expect_gate "crashing status without a marker stays open" 'exit 1' 0 0
+expect_gate "silent status with a marker blocks" 'exit 0' 1 2
+expect_gate "inactive status with a marker is trusted" 'echo inactive' 1 0
+expect_gate "active status blocks" 'echo active' 0 2
+
 echo "execution-pause-status: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

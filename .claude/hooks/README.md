@@ -137,9 +137,11 @@ These hooks make `/end` and `/pause` cost-quiescent (Issue #1308).
 - **`background-task-complete.sh`** (SubagentStop): marks the exact agent runtime
   ID done, failed, or stopped. Logical agent names are never used for TaskStop.
 
-An active marker makes the launch gate fail closed if session state becomes
-unreadable after activation. Other hook/dependency failures stay fail-open so a
-malformed payload cannot brick all tool use.
+`--status` itself fails closed (`active`) when the snapshot is torn, missing,
+or invalid, when the generation never settles, or when its millisecond clock
+fails. If the helper is missing, crashes, or prints no verdict, the gate blocks
+whenever this repo/session's pause marker exists. Other hook/dependency
+failures stay fail-open so a malformed payload cannot brick all tool use.
 
 `--status` does not take the state lock (Issue #2587). Each pause transition
 sets a per-scope generation odd before its first write and even after its last;

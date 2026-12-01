@@ -136,7 +136,10 @@ SEQ_FILE="$SEQ_DIR/claude-execution-pause-seq-$SCOPE_HASH"
 # a pending activation, so the pre-odd window is not inactive. Clear does not
 # remove it. A stale file is ignored, the same window as an abandoned odd
 # generation, so a killed activate cannot block launches forever.
-INTENT_FILE="$SEQ_DIR/claude-execution-pause-intent-$SCOPE_HASH"
+# Each activation owns its own file (`.<pid>` suffix), so one activation
+# finishing cannot erase an overlapping activation's still-pending intent.
+INTENT_PREFIX="$SEQ_DIR/claude-execution-pause-intent-$SCOPE_HASH"
+INTENT_FILE="$INTENT_PREFIX.$$"
 PAUSE_TRANSITION_OPEN=0
 PAUSE_INTENT_OWNED=0
 
@@ -219,7 +222,26 @@ sync_point() {
   IFS= read -r _ < "$go" || true
   rm -f "$reached" "$go" 2>/dev/null || true
 }
-status_now_ms() { date +%s%3N; }
+# Portable millisecond clock. BSD/macOS `date` has no `%3N` (it prints a
+# literal `N`), so prefer bash's EPOCHREALTIME, then perl, then whole seconds.
+# CLAUDE_EXECUTION_PAUSE_TEST_CLOCK replaces the clock in tests only. Callers
+# validate the result; a non-numeric value makes status fail closed.
+status_now_ms() {
+  local t
+  if [[ -n "${CLAUDE_EXECUTION_PAUSE_TEST_CLOCK:-}" ]]; then
+    printf '%s' "$CLAUDE_EXECUTION_PAUSE_TEST_CLOCK"
+  elif [[ -n "${EPOCHREALTIME:-}" ]]; then
+    t="${EPOCHREALTIME/[.,]/}"
+    [[ "$t" =~ ^[0-9]{4,}$ ]] || return 1
+    printf '%s' "$(( 10#${t:0:${#t}-3} ))"
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MTime::HiRes=time -e 'printf "%d", time()*1000'
+  else
+    t="$(date +%s)" || return 1
+    [[ "$t" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$(( 10#$t * 1000 ))"
+  fi
+}
 # Returns 1 when another sleep would run past the status deadline. The launch
 # hook's host timeout is 5s; a 9999ms override must not outlive that budget.
 seq_retry_sleep() {
@@ -252,6 +274,9 @@ seq_odd_is_stale() {
   (( 10#$now - 10#$epoch >= 10#$stale ))
 }
 # Returns 0 when this call moved a stale odd generation to even.
+# Never call this from inside a state-lock holder's process tree: the lock is
+# re-entrant there (CLAUDE_STATE_LOCK_HELD), so it would "win" the lock its own
+# ancestor holds and bump a generation that ancestor is still writing.
 recover_stale_odd() {
   local expect="$1" cur seq epoch
   state_lock_acquire "$STATE_FILE" 0 2>/dev/null || return 1
@@ -291,15 +316,23 @@ clear_pause_intent() {
   rm -f "$INTENT_FILE" 2>/dev/null || true
   PAUSE_INTENT_OWNED=0
 }
-# 0 when a fresh intent file is present. A missing file is not pending. An
-# unreadable epoch fails closed (pending). A stale epoch is not pending.
+# 0 when any activation in this scope has a fresh intent file. A missing
+# file is not pending. An unreadable epoch fails closed (pending). A stale
+# epoch is not pending.
 intent_is_pending() {
-  local sid="" epoch="" now stale
-  [[ -f "$INTENT_FILE" && ! -L "$INTENT_FILE" ]] || return 1
+  local f
+  for f in "$INTENT_PREFIX" "$INTENT_PREFIX".*; do
+    intent_file_is_pending "$f" && return 0
+  done
+  return 1
+}
+intent_file_is_pending() {
+  local file="$1" sid="" epoch="" now stale
+  [[ -f "$file" && ! -L "$file" ]] || return 1
   {
     IFS= read -r sid || return 0
     IFS= read -r epoch || return 0
-  } < "$INTENT_FILE" || return 0
+  } < "$file" || return 0
   [[ "$sid" == "$SESSION_ID" && "$epoch" =~ ^[0-9]+$ ]] || return 0
   stale="${CLAUDE_EXECUTION_PAUSE_SEQ_STALE_S:-30}"
   [[ "$stale" =~ ^[0-9]+$ ]] || stale=30
@@ -560,7 +593,14 @@ case "$MODE" in
     if [[ "${CLAUDE_STATE_LOCK_TIMEOUT:-}" =~ ^[1-4]$ ]]; then
       STATUS_BUDGET_MS=$((10#$CLAUDE_STATE_LOCK_TIMEOUT * 1000))
     fi
-    STATUS_DEADLINE_MS=$(( $(status_now_ms) + STATUS_BUDGET_MS ))
+    # A clock that fails or prints garbage must not abort status with no
+    # verdict: the launch gate would read that as "not paused".
+    if ! STATUS_NOW_MS="$(status_now_ms)" || [[ ! "$STATUS_NOW_MS" =~ ^[0-9]{1,15}$ ]]; then
+      echo "execution-pause.sh: millisecond clock unavailable; failing closed" >&2
+      printf 'active\n'
+      exit 0
+    fi
+    STATUS_DEADLINE_MS=$(( 10#$STATUS_NOW_MS + STATUS_BUDGET_MS ))
     STATUS_ATTEMPT=0
     while (( STATUS_ATTEMPT < STATUS_RETRIES )); do
       STATUS_ATTEMPT=$((STATUS_ATTEMPT + 1))

@@ -67,18 +67,18 @@ resolve_payload_repo() {
   printf '%s' "$key" | tr '[:upper:]' '[:lower:]'
 }
 REPO_KEY="$(resolve_payload_repo)"
+MARKER_DIR="${CLAUDE_EXECUTION_PAUSE_MARKER_DIR:-$HOME/.claude/execution-pause-markers}"
+scope_hash() {
+  local digest=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | sha256sum | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | shasum -a 256 | awk '{print $1}')"
+  fi
+  [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
+  printf '%s' "$digest" | tr '[:upper:]' '[:lower:]'
+}
 if [[ ! -x "$PAUSE_SH" ]]; then
-  MARKER_DIR="${CLAUDE_EXECUTION_PAUSE_MARKER_DIR:-$HOME/.claude/execution-pause-markers}"
-  scope_hash() {
-    local digest=""
-    if command -v sha256sum >/dev/null 2>&1; then
-      digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | sha256sum | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then
-      digest="$(printf '%s\0%s' "$REPO_KEY" "$SESSION_ID" | shasum -a 256 | awk '{print $1}')"
-    fi
-    [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
-    printf '%s' "$digest" | tr '[:upper:]' '[:lower:]'
-  }
   SCOPE_HASH="$(scope_hash)" || {
     echo "BLOCKED: execution-pause helper is unavailable and marker scope cannot be resolved; refusing to start $TOOL_NAME." >&2
     exit 2
@@ -159,5 +159,19 @@ if [[ "$RC" -eq 6 ]]; then
     echo "BLOCKED: pause status could not be verified (${LAST_DIAG:-no lock diagnostic}) after $ATTEMPTS attempt(s); this is not lock contention. Refusing to start $TOOL_NAME." >&2
   fi
   exit 2
+fi
+if [[ "$RC" -ne 0 || "$STATUS" != inactive ]]; then
+  # The helper crashed, exited unexpectedly, or printed no verdict. Same
+  # rule as the missing-helper branch: an active marker for this exact
+  # repo/session blocks; with no marker, stay fail-open.
+  SCOPE_HASH="$(scope_hash)" || {
+    echo "BLOCKED: pause status failed (exit $RC) and marker scope cannot be resolved; refusing to start $TOOL_NAME." >&2
+    exit 2
+  }
+  if [[ -f "$MARKER_DIR/claude-execution-pause-v2-$SCOPE_HASH" ]]; then
+    echo "BLOCKED: pause status failed (exit $RC) while an active repo/session marker exists; refusing to start $TOOL_NAME." >&2
+    exit 2
+  fi
+  echo "pause-launch-gate.sh: pause status failed (exit $RC); no active marker found" >&2
 fi
 exit 0
