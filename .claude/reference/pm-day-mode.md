@@ -21,6 +21,10 @@ What none of them supplied is **a reason for the thread to still be running in t
 
 Day mode adds exactly two things: **between-turn persistence**, and **a contract for when to stop**. It is a composition layer, not new capability. Every gate that governed a `/pm` turn governs a day tick unchanged — claims, overlap chains, the 3–4 pipeline ceiling, the repo-wide cap, the too-big partition, #1193 decomposition, and the human refill pause.
 
+### Epic scope on a tick
+
+A tick runs in the session that armed the loop and restores through `shared:epic`'s Restore block, the same read refill uses. That restores this session's slot (`.repos[<key>].epics[<session>]`), including after compaction, when the session id is unchanged. A tick with no usable session id follows the `no-session-id` rule: it pauses when any epic is bound and otherwise has no epic. It never widens to the whole backlog to get past a binding it cannot read. `refill.scope` stays per repository. The tick intersects it with this session's open children; it does not keep a second copy of the epic.
+
 ## The tick, and why it borrows rather than invents
 
 A day tick is `monitor-mode.md`'s existing per-cycle checklist wrapped in a `Monitor`. D1 (reconcile and transition) is items 1–3 of that checklist verbatim; D2 (refill) is `/pm` Step 3.4 verbatim. Only D0, D3, D4, and D5 are new, and three of those are bookkeeping.

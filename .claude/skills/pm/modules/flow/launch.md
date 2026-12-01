@@ -41,7 +41,42 @@ start no new pipeline from this batch. Keep the ranked plan and finish
 already-running work.
 <!-- pm-routing:end -->
 
-On cold start, only surviving `BATCH_ISSUES` are eligible for immediate inline launch. Keep ranked overflow in the unclaimed standing queue for 3.4. The surviving batch itself, including whatever `/subagent` queues past the ceiling, is the round this thread intends to run, so `/subagent` Step 6.0 claims all of it together in one batch call before the first launch (#2286); `claimed` and `unknown` issues drop out of the round with the holder named, and a standing-queue pick is claimed when it joins a round. Before an overflow pick can launch, 3.4 revalidates it, including the ownership sweep and current gates. Apply the existing thread-prompt and decomposition paths to the separately routed picks.
+Before each launch, re-read this session's epic and set `EPIC_LAUNCH_ISSUES` to the space-separated issue numbers about to start. Rank and launch can sit on different sides of a claim change, including a child leaving the epic while it stays open. This check is extracted-block coverage of that window, not an end-to-end agent run.
+
+<!-- test-anchor: pm-epic-launch-recheck -->
+```bash
+if [[ -n "${EPIC_NUMBER:-}" ]]; then
+  EPIC_LAUNCH_RC=0
+  EPIC_LAUNCH_STATUS=$("$PM_EPIC_SH" binding 2>/dev/null) || EPIC_LAUNCH_RC=$?
+  case "$EPIC_LAUNCH_STATUS" in
+    "active $EPIC_NUMBER")
+      if [[ -n "${EPIC_LAUNCH_ISSUES:-}" ]]; then
+        EPIC_CHILD_RC=0
+        EPIC_CHILD_JSON=$("$PM_EPIC_SH" children "${REPO_KEY:-}" "$EPIC_NUMBER" 2>/dev/null) || EPIC_CHILD_RC=$?
+        if [[ "$EPIC_CHILD_RC" -ne 0 || -z "$EPIC_CHILD_JSON" ]]; then
+          echo "paused (epic #$EPIC_NUMBER children unreadable before launch)"
+          EPIC_LAUNCH_HOLD=true
+        else
+          EPIC_LAUNCH_ISSUES=$(jq -nr --argjson doc "$EPIC_CHILD_JSON" --arg issues "$EPIC_LAUNCH_ISSUES" '
+            ($issues | split(" ") | map(select(test("^[1-9][0-9]*$")) | tonumber)) as $want
+            | [($doc.children // [])[] | .number] as $have
+            | [$want[] | select(. as $n | $have | index($n))] | join(" ")
+          ' 2>/dev/null) || EPIC_LAUNCH_ISSUES=""
+          if [[ -z "$EPIC_LAUNCH_ISSUES" ]]; then
+            echo "paused (epic #$EPIC_NUMBER no longer includes the ranked issues)"
+            EPIC_LAUNCH_HOLD=true
+          fi
+        fi
+      fi
+      ;;
+    *)
+      echo "paused (epic #$EPIC_NUMBER changed before launch — ${EPIC_LAUNCH_STATUS:-unreadable})"
+      EPIC_LAUNCH_HOLD=true ;;
+  esac
+fi
+```
+
+On `EPIC_LAUNCH_HOLD=true`, skip the launch. On cold start, only surviving `BATCH_ISSUES` are eligible for immediate inline launch. Keep ranked overflow in the unclaimed standing queue for 3.4. The surviving batch itself, including whatever `/subagent` queues past the ceiling, is the round this thread intends to run, so `/subagent` Step 6.0 claims all of it together in one batch call before the first launch (#2286); `claimed` and `unknown` issues drop out of the round with the holder named, and a standing-queue pick is claimed when it joins a round. Before an overflow pick can launch, 3.4 revalidates it, including the ownership sweep and current gates. Apply the existing thread-prompt and decomposition paths to the separately routed picks.
 
 **The selection arrives already made.** 1B.5 hands over the top-ranked batch by default, 1A.4/3.4 hand over refill picks the same way, and an `adjust` from the user replaces the set — there is no separate "which of these?" turn to wait for. **Partition the batch** with the "too big for any subagent" test from `/subagent` Step 4 — the implementation can't be carried across sequential subagent turns, needs interactive human judgment mid-build, or should be split into multiple PRs. This is a judgment call about *resumability and interactivity*, not tier, and not file/AC/dependency counts. Neither sheer size, nor touching `.claude/rules` / `CLAUDE.md` / `.claude/skills`, nor a full inline pipeline makes an issue too big — past-ceiling work queues inline (#776). **The partition is three-way, not two:** the third criterion decomposes rather than routing out (#1193), so only criteria 1 and 2 produce a thread. Then:
 

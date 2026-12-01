@@ -4,6 +4,18 @@ Expanded mechanism and rationale for `~/.claude/session-state.json` and `~/.clau
 
 Canonical contracts are the script headers themselves — `session-state.sh --help`, `handoff-state.sh --help`, `state-lock.sh` header. When this file and a script header disagree, the header wins.
 
+## Epic binding (issue #2584)
+
+`/pm epic #N` stores one slot per session at `.repos["<owner>/<name>"].epics["<session>"]`. The session id is `CLAUDE_SESSION_ID`, else `CLAUDE_CODE_SESSION_ID`. Empty, `default`, `null`, a character outside `[A-Za-z0-9_.:-]`, or both variables set to different values is no usable id, and that call writes nothing.
+
+Writers use `session-state.sh --cas` on the slot plus `--expect-at` on the `epics` map and on the legacy `.epic` value, so a lost race retries the read and never overwrites a slot it did not observe. A compare-and-set that still loses after the retries is exit 7. A second session that already holds the same number is exit 8, before any parent-body edit.
+
+`unbind` writes `{number:null, cleared_at}`. `takeover` writes `{number:null, released_at, released_to}` on the foreign slot and the active slot on the caller, in one compare-and-set of the exact JSON the operator was shown. Age never authorizes a takeover. If that JSON is no longer the live slot, the call writes nothing.
+
+The legacy `.epic` value is read-only evidence. A claim of the same number migrates it in that same compare-and-set (`migrated_from:"legacy"`, legacy set to null). Any other claim leaves the bytes as they were. A continuation path with no slot of its own pauses on an active legacy value (`legacy-pending`) instead of widening to the backlog.
+
+`refill.scope` stays per repository. It is a human narrowing and is intersected with each session's own open children.
+
 ## Repo scoping (issue #638)
 
 Session state lives at `.repos["<owner>/<name>"].prs["<N>"]` rather than a flat `prs` map. For the full resolution-priority narrative and migration behavior, see the `session-state.sh --help` header (REPO SCOPING section). The short form:
