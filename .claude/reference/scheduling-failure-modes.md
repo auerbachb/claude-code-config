@@ -16,7 +16,7 @@ The common thread: **between-turn scheduling has no in-turn observer.** Once the
 
 **Symptom.** Polling with an interval >5 minutes (especially >10–30 min) exhibits flakier tick behavior than short-interval polling in the same session — partial completion, missed state updates, or skipped re-arms.
 
-**Root cause.** The Anthropic prompt-cache TTL is ~5 minutes. Any tick that fires after the TTL elapses is a cold-cache turn. Cold turns are more vulnerable to:
+**Root cause.** A tick that fires after the prompt-cache TTL elapses is a cold-cache turn. The five-minute figure is the expiry for subagents and for a main conversation on usage credits. An in-plan main conversation on a Claude subscription keeps the cache for one hour; the comparison with stable-state gaps is `prompt-cache-expiry.md`. Cold turns are more vulnerable to:
 - Losing in-memory context that the re-arm logic depended on
 - Partial completion if the model is under pressure on the cold turn
 - Subtle drift in what "the last watermark" meant

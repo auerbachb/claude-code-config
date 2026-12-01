@@ -171,7 +171,14 @@ next_account_notice() {
     suggested)
       launcher="$(jq -r '.launcher // ""' <<<"$result" 2>/dev/null)"
       if [[ "$launcher" =~ ^claude-[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-        printf ' Next account: %s. From the stopped account, use /go-on --resume-options --target %s.' "$launcher" "$launcher"
+        # Sizes are display only. A helper failure leaves the account sentence unchanged.
+        extra=""
+        if extra="$("$helper" threads --source "$source" 2>/dev/null)"; then
+          extra="${extra//$'\n'/}"
+        else
+          extra=""
+        fi
+        printf ' Next account: %s. From the stopped account, use /go-on --resume-options --target %s.%s' "$launcher" "$launcher" "$extra"
       else
         printf ' Next account unknown.'
       fi ;;

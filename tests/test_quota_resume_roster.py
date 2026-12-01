@@ -411,3 +411,58 @@ class QuotaResumeRosterTests(unittest.TestCase):
         self.root.symlink_to(self.wt, target_is_directory=True)
         with self.assertRaises(ValueError):
             roster.roster_path(self.home)
+
+    def write_usage(self, sid, tokens=None, compact=None, secret="SECRET_TRANSCRIPT_TEXT"):
+        project = self.projects / "project-key"
+        project.mkdir(exist_ok=True)
+        lines = []
+        if compact == "before":
+            lines.append({"type": "system", "subtype": "compact_boundary", "content": secret})
+        if tokens is not None:
+            third = tokens // 3
+            usage = {"input_tokens": third, "cache_read_input_tokens": third,
+                     "cache_creation_input_tokens": tokens - 2 * third}
+            lines.append({"type": "assistant", "message": {"role": "assistant", "content": secret, "usage": usage}})
+        if compact == "after":
+            lines.append({"type": "system", "subtype": "compact_boundary", "content": secret})
+        (project / (sid + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in lines))
+
+    def test_resume_list_orders_small_and_compacted_threads_and_shows_sizes(self):
+        big = "11111111-aaaa-4aaa-8aaa-111111111111"
+        small = "22222222-bbbb-4bbb-8bbb-222222222222"
+        mid = "33333333-cccc-4ccc-8ccc-333333333333"
+        same = "44444444-dddd-4ddd-8ddd-444444444444"
+        fresh = "55555555-eeee-4eee-8eee-555555555555"
+        for sid, cwd in ((big, self.wt), (small, self.home / "small"), (mid, self.home / "mid"),
+                         (same, self.home / "same"), (fresh, self.home / "fresh")):
+            cwd.mkdir(exist_ok=True)
+            self.record(sid, cwd)
+        self.write_usage(big, 90000)
+        self.write_usage(small, 3000)
+        self.write_usage(mid, 12000)
+        self.write_usage(same, 12000, compact="before")
+        self.write_usage(fresh, 80000, compact="after")
+        value = roster.list_records(self.root, self.accounts, self.label, self.source)
+        order = [(entry["session_id"], entry["context_tokens"], entry["freshly_compacted"]) for entry in value["entries"]]
+        self.assertEqual(order, [
+            (fresh, None, True),
+            (small, 3000, False),
+            (same, 12000, True),
+            (mid, 12000, False),
+            (big, 90000, False),
+        ])
+        labels = {entry["session_id"]: entry["context_label"] for entry in value["entries"]}
+        self.assertEqual(labels[small], "about 3k tokens")
+        self.assertEqual(labels[mid], "about 12k tokens")
+        self.assertEqual(labels[same], "about 12k tokens, just compacted")
+        self.assertEqual(labels[fresh], "size unknown, just compacted")
+        self.assertNotIn("SECRET_TRANSCRIPT_TEXT", json.dumps(value))
+        notice = roster.format_move_notice(value["entries"])
+        self.assertTrue(notice.startswith(" Stopped threads, small or just compacted first: 55555555"))
+        self.assertIn("22222222 about 3k tokens", notice)
+        self.assertIn("33333333 about 12k tokens", notice)
+        self.assertLess(notice.index("22222222"), notice.index("33333333"))
+        self.assertLess(notice.index("33333333"), notice.index("11111111"))
+        self.assertIn("at full price", notice)
+        self.assertNotIn("SECRET_TRANSCRIPT_TEXT", notice)
+        self.assertIn("full price", roster.format_move_notice([]))

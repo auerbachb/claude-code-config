@@ -234,6 +234,7 @@ rows "$(a_week 96)" "$(b_week 25)" "$(d_week 45)"
 "$SCRIPT" --refresh --force
 check_eq "$(notices)" 1 "the suggestion is part of the single crossing notice"
 check_contains "$(cat "$NOTIFY_LOG")" "/go-on --resume-options --target claude-b" "the exact best alternate is passed to the manual list"
+check_contains "$(cat "$NOTIFY_LOG")" "full price" "the suggestion prices a move as a full-price re-read and does not hide an empty list"
 check_eq "$(reader_calls)" 2 "the suggestion makes no extra quota read"
 session_as "$CLAUDE_A"
 decide "$(payload Agent)" >/dev/null
