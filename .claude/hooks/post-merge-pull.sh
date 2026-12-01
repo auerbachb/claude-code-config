@@ -47,56 +47,142 @@ _nopy_ltrim_blank() {
 nopy_repo=""
 nopy_repo_skip=0
 
+# One shell token. Quotes stay part of the token, so a ';' inside them is
+# not a command separator. nopy_here is the text from this token forward.
+_nopy_take() {
+  local c="$1" i=0 n ch nxt tok="" in_s=0 in_d=0
+  c=$(_nopy_ltrim_blank "$c")
+  nopy_here="$c"
+  n=${#c}
+  if [[ "$n" -eq 0 ]]; then
+    nopy_tok=""
+    nopy_after=""
+    return 0
+  fi
+  case "$c" in
+    "||"*|"&&"*)
+      nopy_tok="${c:0:2}"
+      nopy_after="${c:2}"
+      return 0
+      ;;
+  esac
+  ch="${c:0:1}"
+  case "$ch" in
+    ";"|"|"|"&"|$'\n')
+      nopy_tok="$ch"
+      nopy_after="${c:1}"
+      return 0
+      ;;
+  esac
+  while [[ "$i" -lt "$n" ]]; do
+    ch="${c:i:1}"
+    if [[ "$in_s" -eq 1 ]]; then
+      tok+="$ch"
+      if [[ "$ch" == "'" ]]; then
+        in_s=0
+      fi
+      i=$((i + 1))
+      continue
+    fi
+    if [[ "$in_d" -eq 1 ]]; then
+      if [[ "$ch" == "\\" ]] && [[ $((i + 1)) -lt "$n" ]]; then
+        nxt="${c:$((i + 1)):1}"
+        tok+="$ch$nxt"
+        i=$((i + 2))
+        continue
+      fi
+      tok+="$ch"
+      if [[ "$ch" == '"' ]]; then
+        in_d=0
+      fi
+      i=$((i + 1))
+      continue
+    fi
+    case "$ch" in
+      "'")
+        in_s=1
+        tok+="$ch"
+        i=$((i + 1))
+        ;;
+      '"')
+        in_d=1
+        tok+="$ch"
+        i=$((i + 1))
+        ;;
+      "\\")
+        if [[ $((i + 1)) -lt "$n" ]]; then
+          nxt="${c:$((i + 1)):1}"
+          if [[ "$nxt" == $'\n' ]]; then
+            i=$((i + 2))
+          else
+            tok+="$nxt"
+            i=$((i + 2))
+          fi
+        else
+          tok+="$ch"
+          i=$((i + 1))
+        fi
+        ;;
+      " "|"	"|$'\n'|"|"|"&"|";")
+        break
+        ;;
+      *)
+        tok+="$ch"
+        i=$((i + 1))
+        ;;
+    esac
+  done
+  nopy_tok="$tok"
+  nopy_after="${c:i}"
+}
+
+_nopy_is_sep() {
+  case "$1" in
+    "||"|"&&"|";"|"|"|"&"|$'\n') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 _nopy_command_start() {
-  local c="$1" word name val
+  local c="$1" name val
   nopy_repo=""
   nopy_repo_skip=0
   while [[ -n "$c" ]]; do
-    c=$(_nopy_ltrim_blank "$c")
-    [[ -n "$c" ]] || break
-    case "$c" in
-      "||"*) c="${c#"||"}"; continue ;;
-      "&&"*) c="${c#"&&"}"; continue ;;
-      $'\n'*) c="${c#"$'\n'"}"; continue ;;
-      ";"*) c="${c#;}"; continue ;;
-      "|"*) c="${c#|}"; continue ;;
-      "&"*) c="${c#&}"; continue ;;
-      "if "*|"then "*|"elif "*|"else "*|"while "*|"until "*|"do "*|"time "*)
-        word="${c%%[[:space:]]*}"
-        c="${c#"$word"}"
+    _nopy_take "$c"
+    [[ -n "$nopy_tok" ]] || break
+    c="$nopy_after"
+    if _nopy_is_sep "$nopy_tok"; then
+      continue
+    fi
+    case "$nopy_tok" in
+      if|then|elif|else|while|until|do|time|"!")
         continue
         ;;
-      "!"*) c="${c#!}"; continue ;;
     esac
-    word="${c%%[[:space:]]*}"
-    if [[ "$word" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-      name="${word%%=*}"
-      val="${word#*=}"
+    if [[ "$nopy_tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+      name="${nopy_tok%%=*}"
+      val="${nopy_tok#*=}"
       if [[ "$name" == "GH_REPO" ]]; then
-        if [[ "$val" == *'$'* || "$val" == *'`'* || ! "$val" =~ ^([A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        if [[ "$val" == *'$'* || "$val" == *'`'* || "$val" == *"'"* || "$val" == *'"'* || ! "$val" =~ ^([A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
           nopy_repo=""
           nopy_repo_skip=1
         else
           nopy_repo="$val"
         fi
       fi
-      c="${c#"$word"}"
       continue
     fi
-    if [[ "$word" == "gh" || "$word" == */gh ]]; then
-      printf 'skip=%s\trepo=%s\n%s\n' "$nopy_repo_skip" "$nopy_repo" "$c"
+    if [[ "$nopy_tok" == "gh" || "$nopy_tok" == */gh ]]; then
+      printf 'skip=%s\trepo=%s\n%s\n' "$nopy_repo_skip" "$nopy_repo" "$nopy_here"
       return 0
     fi
-    c="${c#"$word"}"
     while [[ -n "$c" ]]; do
-      c=$(_nopy_ltrim_blank "$c")
-      case "$c" in
-        "||"*|"&&"*|";"*|"|"*|"&"*|$'\n'*|"") break ;;
-        *)
-          word="${c%%[[:space:]]*}"
-          c="${c#"$word"}"
-          ;;
-      esac
+      _nopy_take "$c"
+      if [[ -z "$nopy_tok" ]] || _nopy_is_sep "$nopy_tok"; then
+        c="$nopy_here"
+        break
+      fi
+      c="$nopy_after"
     done
   done
   printf 'skip=%s\trepo=%s\n\n' "$nopy_repo_skip" "$nopy_repo"
