@@ -18,7 +18,7 @@ triggers:
   - export my AI accounts
   - import my AI accounts on this machine
   - set up my quota accounts on a new computer
-argument-hint: "[list [--json] | add <claude|codex|cursor|antigravity> <label> [--nick <name>] [--no-login] | nick <label> <name> [provider] | plan <label> <tier> [usd_per_month] [provider] | report <label> <window> <used_pct> [reset] [provider] | remove <label> [provider] | relogin <label> [provider] | schedule <install|remove|status> [--hour N] | launchers | share-config <label> [provider] | export [--out FILE] | import FILE [--no-login]]"
+argument-hint: "[list [--json] | add <claude|codex|cursor|antigravity> <label> [--nick <name>] [--no-login] [--adopt <folder>] | nick <label> <name> [provider] | plan <label> <tier> [usd_per_month] [provider] | report <label> <window> <used_pct> [reset] [provider] | remove <label> [provider] | relogin <label> [provider] | schedule <install|remove|status> [--hour N] | launchers | share-config <label> [provider] | export [--out FILE] | import FILE [--no-login]]"
 model: sonnet
 allowed-tools:
   - Read
@@ -82,6 +82,7 @@ profile directories drift apart.
 | "repair-layout \<provider\>" | Complete [Layout mismatch recovery](#layout-mismatch-recovery), including profile-location and quiescence checks, before `"$AI_QUOTAS_SETUP_SH" repair-layout <provider>`. |
 | nothing, "list", "which accounts" | `"$AI_QUOTAS_SETUP_SH" list` |
 | "add \<provider\> \<label\>" | `"$AI_QUOTAS_SETUP_SH" add <provider> <label>` |
+| "use the folder that is already signed in", "adopt \<folder\>" | `"$AI_QUOTAS_SETUP_SH" add <claude\|codex> <label> --adopt <folder>` |
 | "register it now, I'll log in later" | `"$AI_QUOTAS_SETUP_SH" add <provider> <label> --no-login` |
 | "call it \<name\>", "nickname this account" | `"$AI_QUOTAS_SETUP_SH" nick <label> "<name>" [<provider>]` |
 | "this account is on the Max 20x plan, $200 a month", "set the plan for \<label\>", "I get a discount" | `"$AI_QUOTAS_SETUP_SH" plan <label> "<tier>" [<usd_per_month>] [<provider>]` — a manual override shown with `*` in the TIER and $/MO columns of `/quotas`; an empty tier clears it. Display only |
@@ -113,9 +114,19 @@ later.
 ## Step 3 — Adding an account
 
 `add` creates the isolated profile directory, launches that provider's own login
-against it, verifies a credential appeared, and only then records the account. One case
-records without a login: `--no-login` reserves the slot without running the provider
-login. Its status still reflects the credential the helper can see.
+against it, verifies a credential appeared, and only then records the account. Two cases
+record without opening a sign-in. `--no-login` reserves the slot without running the
+provider login. `--adopt <folder>` (claude and codex only) records a folder that is
+already signed in as the account's profile. The helper checks that a credential is
+present and refuses a folder that has none; it never reads, prints, or stores the
+credential, and it never creates, moves, or deletes that folder. On a terminal, `add`
+without either flag asks for such a folder and opens a sign-in only if you press Enter.
+An account already registered with an empty `--no-login` placeholder is pointed at a
+folder by the same `--adopt` command — do not `remove` and `add` it. `share-config`
+refuses an adopted folder that sits outside the profile root and leaves the folder
+untouched. When the adopted login lapses, `/quotas` names the account and prints
+`/quotas-setup relogin <label> <provider>`; relay that command and do not type a
+credential. Full behavior: `.claude/reference/ai-quotas-setup.md`.
 
 - **`claude`** — a per-account `CLAUDE_CONFIG_DIR` under
   `~/.claude/ai-quotas/profiles/<label>/claude`, then `claude` run against it. A bare
