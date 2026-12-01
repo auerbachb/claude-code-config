@@ -397,4 +397,37 @@ jq -e '.last_merged_issue == 29 or .last_merged_issue == 30' "$THREAD_BOUNDARY_D
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" != "999999" ]] \
   || fail "competing dead-claim recovery left the stale lock"
 
+# The lock directory is vacant after it is moved aside and before the pid
+# check. A second acquire in that window must not create another owner.
+sid="reclaim-aside-hold"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_LOCK_ASIDE_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 31 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.aside-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.aside-holding" ]] || fail "reclaimer did not pause after moving the lock aside"
+aside=$(printf '%s\n' "$lockdir".aside.* | head -n 1)
+[[ -d "$aside" ]] || fail "moved lock was not kept aside"
+printf '%s\n' "$$" >"$aside/pid"
+"$SCRIPT" note-merge --session "$sid" --issue 32 >/dev/null &
+second=$!
+sleep 0.4
+if [[ -d "$lockdir" ]]; then
+  [[ -z "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" ]] \
+    || fail "a second acquire wrote a pid while the lock was aside"
+fi
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a second acquire recorded a merge while the lock was aside"
+sleep 2.2
+[[ -d "$lockdir" ]] || fail "live lock was not restored"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "restored lock pid was not the owner that resumed"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "aside window recorded a merge"
+kill "$first" "$second" 2>/dev/null || true
+wait "$first" 2>/dev/null || true
+wait "$second" 2>/dev/null || true
+
 printf '%s\n' "ok   — thread-boundary.sh"

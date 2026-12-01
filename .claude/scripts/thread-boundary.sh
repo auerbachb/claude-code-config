@@ -256,22 +256,41 @@ except OSError:
   return 0
 }
 
+# A live reclaim gate means the lock path may be empty only while its directory
+# is held aside for the pid check. Another acquire must not keep a lock it
+# creates in that gap.
+_gate_blocks_acquire() {
+  local gate="$1"
+  [[ -d "$gate" ]] || return 1
+  if lock_is_stale "$gate"; then
+    return 1
+  fi
+  _gate_is_ours "$gate" && return 1
+  return 0
+}
+
 # Remove a directory only when the moved inode is still the snapshot we
-# checked. A rename is not tied to that check: another waiter can publish a
-# replacement at the same path before mv runs. If the moved directory is a
-# replacement, put it back and leave it in place when the path is taken.
+# checked. The path is vacant between the rename and the check; acquire
+# refuses a new lock while the reclaim gate is live, then this puts the
+# directory back.
 _retire_if_same() {
-  local dir="$1" snap="$2" aside now
+  local dir="$1" snap="$2" aside now tries
   aside="${dir}.aside.$$-$RANDOM"
   if ! _rename_onto "$dir" "$aside"; then
     return 1
   fi
+  _test_hold "${THREAD_BOUNDARY_LOCK_ASIDE_HOLD_SEC:-}" "${dir}.aside-holding"
   now=$(cat "$aside/pid" 2>/dev/null || true)
   if [[ "$now" == "$snap" ]] && lock_is_stale "$aside"; then
     rm -rf "$aside" 2>/dev/null || true
     return 0
   fi
-  _rename_onto "$aside" "$dir" || true
+  tries=0
+  while ! _rename_onto "$aside" "$dir"; do
+    tries=$((tries + 1))
+    [[ "$tries" -gt 40 ]] && return 1
+    sleep 0.05
+  done
   return 1
 }
 
@@ -394,8 +413,16 @@ acquire() {
   # to steal the lock if it happens while the lock is already held.
   start=$(proc_start_epoch "$$" || true)
   i=0
-  while ! mkdir "$lock" 2>/dev/null; do
-    if lock_is_stale "$lock"; then
+  while true; do
+    if mkdir "$lock" 2>/dev/null; then
+      # The previous directory may be aside for its pid check. Keeping this
+      # one would let two owners update the session.
+      if _gate_blocks_acquire "$lock.reclaim"; then
+        rm -rf "$lock" 2>/dev/null || true
+      else
+        break
+      fi
+    elif lock_is_stale "$lock"; then
       reclaim_stale "$lock" || true
       if [[ ! -d "$lock" ]]; then
         continue
