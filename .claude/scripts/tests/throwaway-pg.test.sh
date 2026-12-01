@@ -193,6 +193,15 @@ wait_for() {
   return 1
 }
 
+# macOS realpath rewrites /tmp to /private/tmp. The sweep stops the resolved
+# directory, so a log line may use either spelling.
+logged_db() {
+  local log=$1 dir=$2 resolved
+  printf '%s\n' "$log" | grep -F -- "-D $dir" >/dev/null && return 0
+  resolved=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$dir")
+  [[ "$resolved" != "$dir" ]] && printf '%s\n' "$log" | grep -F -- "-D $resolved" >/dev/null
+}
+
 # --- wrapper: the server is a child, and success removes it -----------------
 SCRATCH="$TMP/pad-ok"
 mkdir -p "$SCRATCH"
@@ -505,30 +514,30 @@ stopped=$(cat "$THROWAWAY_PG_CTL_LOG")
 [[ $(printf '%s' "$REPORT" | classify 4109) == "leave outside_roots" ]] || fail "Homebrew data directory was not left alone"
 [[ $(printf '%s' "$REPORT" | classify 4110) == "leave outside_roots" ]] || fail "user server named pgdata was not left alone"
 [[ $(printf '%s' "$REPORT" | classify 4111) == "leave outside_roots" ]] || fail "symlink out of the scratchpad was not left alone"
-printf '%s\n' "$stopped" | grep -F -- "-D $SCRATCH_DB" >/dev/null || fail "ownerless scratchpad server was not stopped"
-printf '%s\n' "$stopped" | grep -F -- "-D $WT_DB" >/dev/null || fail "ownerless worktree server was not stopped"
+logged_db "$stopped" "$SCRATCH_DB" || fail "ownerless scratchpad server was not stopped"
+logged_db "$stopped" "$WT_DB" || fail "ownerless worktree server was not stopped"
 printf '%s\n' "$stopped" | grep -F -- "-m fast" >/dev/null || fail "stop did not use pg_ctl -m fast"
 printf '%s\n' "$stopped" | grep -F -- "/opt/homebrew" >/dev/null && fail "Homebrew server was stopped"
-printf '%s\n' "$stopped" | grep -F -- "-D $CLIENT_DB" >/dev/null && fail "server with a client was stopped"
-printf '%s\n' "$stopped" | grep -F -- "-D $LIVE_DB" >/dev/null && fail "server with a live session was stopped"
-printf '%s\n' "$stopped" | grep -F -- "-D $OUTSIDE" >/dev/null && fail "user server was stopped"
-printf '%s\n' "$stopped" | grep -F -- "-D $PLAIN_DB" >/dev/null && fail "non-test directory was stopped"
-printf '%s\n' "$stopped" | grep -F -- "-D $LIVEWRAP_DB" >/dev/null && fail "server with a live wrapper was stopped"
-printf '%s\n' "$stopped" | grep -F -- "-D $UNKNOWN_DB" >/dev/null && fail "server with an unknown owner was stopped"
+logged_db "$stopped" "$CLIENT_DB" && fail "server with a client was stopped"
+logged_db "$stopped" "$LIVE_DB" && fail "server with a live session was stopped"
+logged_db "$stopped" "$OUTSIDE" && fail "user server was stopped"
+logged_db "$stopped" "$PLAIN_DB" && fail "non-test directory was stopped"
+logged_db "$stopped" "$LIVEWRAP_DB" && fail "server with a live wrapper was stopped"
+logged_db "$stopped" "$UNKNOWN_DB" && fail "server with an unknown owner was stopped"
 ok "sweep stops ownerless test databases and leaves every other server alone"
 
 # session end stops that session only, even while its session id is still visible
 : >"$THROWAWAY_PG_CTL_LOG"
 bash "$SWEEP" --stop --json --session "$SID" >/dev/null
 session_stopped=$(cat "$THROWAWAY_PG_CTL_LOG")
-printf '%s\n' "$session_stopped" | grep -F -- "-D $SCRATCH_DB" >/dev/null || fail "ending session did not stop its own server"
-printf '%s\n' "$session_stopped" | grep -F -- "-D $OTHER_DB" >/dev/null && fail "ending session stopped another session's server"
-printf '%s\n' "$session_stopped" | grep -F -- "-D $CLIENT_DB" >/dev/null && fail "ending session stopped a server that still has a client"
-printf '%s\n' "$session_stopped" | grep -F -- "-D $MAC_DB" >/dev/null || fail "ending session did not stop the server under its macOS scratchpad uuid"
-printf '%s\n' "$session_stopped" | grep -F -- "-D $SLUG_DB" >/dev/null && fail "ending session stopped a server whose project slug matched the session id"
-printf '%s\n' "$session_stopped" | grep -F -- "-D $LIVEWRAP_DB" >/dev/null && fail "ending session stopped a server whose wrapper is still alive"
-printf '%s\n' "$session_stopped" | grep -F -- "-D $UNKNOWN_DB" >/dev/null && fail "ending session stopped a server with an unknown owner"
-python3 -c 'import json,sys; doc=json.load(sys.stdin); rows={r["data_dir"]: r for r in doc["servers"]}; slug=rows[sys.argv[1]]; mac=rows[sys.argv[2]]; assert slug["session_id"]=="siblinguuid", slug; assert mac["session_id"]==sys.argv[3], mac' "$SLUG_DB" "$MAC_DB" "$SID" <<<"$REPORT" \
+logged_db "$session_stopped" "$SCRATCH_DB" || fail "ending session did not stop its own server"
+logged_db "$session_stopped" "$OTHER_DB" && fail "ending session stopped another session's server"
+logged_db "$session_stopped" "$CLIENT_DB" && fail "ending session stopped a server that still has a client"
+logged_db "$session_stopped" "$MAC_DB" || fail "ending session did not stop the server under its macOS scratchpad uuid"
+logged_db "$session_stopped" "$SLUG_DB" && fail "ending session stopped a server whose project slug matched the session id"
+logged_db "$session_stopped" "$LIVEWRAP_DB" && fail "ending session stopped a server whose wrapper is still alive"
+logged_db "$session_stopped" "$UNKNOWN_DB" && fail "ending session stopped a server with an unknown owner"
+python3 -c 'import json,os,sys; doc=json.load(sys.stdin); rows={os.path.realpath(r["data_dir"]): r for r in doc["servers"]}; slug=rows[os.path.realpath(sys.argv[1])]; mac=rows[os.path.realpath(sys.argv[2])]; assert slug["session_id"]=="siblinguuid", slug; assert mac["session_id"]==sys.argv[3], mac' "$SLUG_DB" "$MAC_DB" "$SID" <<<"$REPORT" \
   || fail "macOS scratchpad session id was taken from the project slug"
 ok "session-end stop is limited to that session's idle test databases"
 
@@ -576,8 +585,8 @@ hook_rc=$?
 [[ $hook_rc -eq 0 && $hook_out == "{}" ]] || fail "failing sweep blocked the hook ($hook_rc $hook_out)"
 : >"$THROWAWAY_PG_CTL_LOG"
 printf '%s' "{\"session_id\":\"$SID\"}" | bash "$HOOK" --stop >/dev/null
-printf '%s\n' "$(cat "$THROWAWAY_PG_CTL_LOG")" | grep -F -- "-D $SCRATCH_DB" >/dev/null || fail "SubagentStop/SessionEnd hook did not stop the session server"
-printf '%s\n' "$(cat "$THROWAWAY_PG_CTL_LOG")" | grep -F -- "-D $OTHER_DB" >/dev/null && fail "hook stopped another session"
+logged_db "$(cat "$THROWAWAY_PG_CTL_LOG")" "$SCRATCH_DB" || fail "SubagentStop/SessionEnd hook did not stop the session server"
+logged_db "$(cat "$THROWAWAY_PG_CTL_LOG")" "$OTHER_DB" && fail "hook stopped another session"
 : >"$THROWAWAY_PG_CTL_LOG"
 hook_out=$(printf '%s' "{\"session_id\":\"$SID\"}" | bash "$HOOK" --report)
 [[ $(cat "$THROWAWAY_PG_CTL_LOG") == "" ]] || fail "SessionStart report hook stopped a server"

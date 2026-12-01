@@ -496,14 +496,26 @@ def pid_inodes(pid):
             found.add(target[len("socket:["):-1])
     return found
 
-def lsof_owns(port, pid):
+def lsof_bin():
     import shutil
+    found = shutil.which("lsof")
+    if found:
+        return found
+    # A hook PATH often omits /usr/sbin, which is where macOS keeps lsof.
+    # Without it the missing /proc path reports our own listener as foreign.
+    for candidate in ("/usr/sbin/lsof", "/usr/bin/lsof", "/opt/homebrew/bin/lsof", "/usr/local/bin/lsof"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+def lsof_owns(port, pid):
     import subprocess
-    if not shutil.which("lsof"):
+    binary = lsof_bin()
+    if not binary:
         return False
     try:
         proc = subprocess.run(
-            ["lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-Fp"],
+            [binary, "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-Fp"],
             capture_output=True, text=True, timeout=5, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return False
