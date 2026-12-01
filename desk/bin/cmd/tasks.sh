@@ -34,10 +34,11 @@ WHAT IT READS
   issue #2565), so `snooze`, `tag`, and `mine` work on that id the way
   they do on a Decision or a Review. A task that is no longer open is
   closed in the desk, without copying its proof. Tags, a note, the
-  personal priority, and a snooze are kept across that refresh. If the
-  store cannot be reached, the list is still printed and one stderr line
-  says the desk copy was not updated. With no database URL, nothing is
-  stored and the list is only the GitHub read.
+  personal priority, and a snooze are kept across that refresh. Each
+  refresh takes a generation before the GitHub read, so an older read
+  leaves a task closed when a newer refresh closed it. The copy waits at
+  most a second for a locked row. If the store URL is unset or the store
+  is unusable, the list is still printed and one stderr line says the desk copy was not updated.
 
   owner-task.sh is the first executable of
     ~/.claude/skills-worktree/.claude/scripts/owner-task.sh
@@ -89,7 +90,7 @@ hq__tasks_text() {
 }
 
 cmd_run() {
-  local json=0 tasks reason
+  local json=0 tasks reason mirror=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1 ;;
@@ -98,6 +99,12 @@ cmd_run() {
     esac
     shift
   done
+  # Reserve before the read, once the read can start. A missing script or
+  # jq is a failed read and must not open the store or warn about it.
+  if hq__tasks_can_read; then
+    hq_tasks_mirror_begin
+    mirror=1
+  fi
   if ! hq_owner_tasks_read tasks reason; then
     if [ "$json" -eq 1 ] && command -v jq >/dev/null 2>&1; then
       jq -cn --arg r "$reason" '{readable: false, reason: $r, count: null, repos: null, tasks: []}'
@@ -110,12 +117,15 @@ cmd_run() {
     fi
     hq_die_error "tasks: the task list could not be read ($reason)"
   fi
-  # Best-effort: a store that is down does not hide the GitHub list.
-  hq_tasks_mirror_best_effort "$tasks"
+  # The list is on stdout before the copy is written, so a lock wait cannot
+  # hide it. The warning, when there is one, follows.
   if [ "$json" -eq 1 ]; then
     printf '%s' "$tasks" | jq -c '{readable: true, reason: null, count: length,
                                    repos: (map(.repo) | unique | length), tasks: .}'
   else
     printf '%s' "$tasks" | hq__tasks_text
+  fi
+  if [ "$mirror" -eq 1 ]; then
+    hq_tasks_mirror_finish "$tasks"
   fi
 }
