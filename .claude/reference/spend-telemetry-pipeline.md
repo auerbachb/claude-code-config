@@ -113,7 +113,7 @@ Issue #710 originally added one `SessionStart` event and one `SubagentStop` even
 
 **Turn grouping and classes.** A turn starts at a non-sidechain user record that is not only tool results. Classes follow this precedence: `worker_result_handling`, `instruction_skill_load`, `changed_nothing_checkin`, `data_gathering`, `user_reply`, `other`. A turn that matches more than one class is counted as ambiguous. `changed_nothing_checkin` means the parent took no action in that turn. It does not prove that no work moved elsewhere.
 
-**Cheap-read share (Issue #2608).** For each class, cache-read tokens divided by cache-read plus uncached input tokens, as a percent. The floor is 50%, printed with the figure. A class under the floor is flagged. A side that was not measured is unknown and is not flagged. The share gates nothing. The expiry those shares are judged against is `prompt-cache-expiry.md`.
+**Cheap-read share (Issue #2608, Issue #2665).** For each class, cache-read tokens divided by cache-read plus uncached input tokens, as a percent. The floor is 50%, printed with the figure. A class under the floor is flagged only when both fields were measured on every message in the class. When either field is missing from some messages, the ratio is a known subtotal and is not flagged. A side that was not measured is unknown and is not flagged. A missing worker log does not by itself change a fully observed class. The share gates nothing. The expiry those shares are judged against is `prompt-cache-expiry.md`.
 
 **Output.** Markdown by default, one JSON document with `--json`, and one line with `--one-line`. `/tldr parent-share` prints the one-line form on request.
 

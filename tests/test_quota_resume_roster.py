@@ -463,9 +463,18 @@ class QuotaResumeRosterTests(unittest.TestCase):
         self.assertIn("33333333 about 12k tokens", notice)
         self.assertLess(notice.index("22222222"), notice.index("33333333"))
         self.assertLess(notice.index("33333333"), notice.index("11111111"))
-        self.assertIn("at full price", notice)
+        self.assertIn("Rebuilding the measured context shown", notice)
+        self.assertNotIn("full price", notice)
         self.assertNotIn("SECRET_TRANSCRIPT_TEXT", notice)
-        self.assertIn("full price", roster.format_move_notice([]))
+        self.assertIn("no transcript context to rebuild", roster.format_move_notice([]))
+        self.assertIn("stopped-thread roster is unknown",
+                      roster.format_move_notice([], park_lookup="unavailable"))
+        self.assertIn("park lookup is unavailable",
+                      roster.format_move_notice([], park_lookup="unavailable"))
+        self.assertIn("checkpoint records are unreadable",
+                      roster.format_move_notice([], park_lookup="read", unreadable_records=2))
+        self.assertNotIn("No stopped threads are recorded",
+                         roster.format_move_notice([], park_lookup="unavailable", unreadable_records=1))
 
     def test_old_compaction_is_not_just_compacted(self):
         sid = "66666666-ffff-4fff-8fff-666666666666"
@@ -490,3 +499,124 @@ class QuotaResumeRosterTests(unittest.TestCase):
         project.mkdir(exist_ok=True)
         (project / (sid + ".jsonl")).write_text(json.dumps(partial) + "\n")
         self.assertEqual(roster.context_estimate(self.projects, sid), (None, False))
+
+    def test_newer_incomplete_usage_replaces_the_previous_size(self):
+        sid = "77777777-aaaa-4aaa-8aaa-777777777777"
+        project = self.projects / "project-key"
+        project.mkdir(exist_ok=True)
+        path = project / (sid + ".jsonl")
+
+        def assistant(fields, sidechain=False):
+            row = {"type": "assistant", "message": {"role": "assistant", "usage": fields}}
+            if sidechain:
+                row["isSidechain"] = True
+            return row
+
+        complete = {"input_tokens": 1000, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 1000}
+        partial = {"input_tokens": 5, "cache_read_input_tokens": 5}
+        path.write_text(json.dumps(assistant(complete)) + "\n" + json.dumps(assistant(partial)) + "\n")
+        self.assertEqual(roster.context_estimate(self.projects, sid), (None, False))
+        path.write_text("".join(json.dumps(row) + "\n" for row in (
+            assistant(complete), assistant(partial), assistant(complete))))
+        self.assertEqual(roster.context_estimate(self.projects, sid), (3000, False))
+        path.write_text("".join(json.dumps(row) + "\n" for row in (
+            assistant(complete),
+            assistant(complete, sidechain=True),
+            {"type": "user", "message": {"role": "user", "content": "SECRET_TRANSCRIPT_TEXT"}},
+        )))
+        self.assertEqual(roster.context_estimate(self.projects, sid), (3000, False))
+        rows = [{"type": "system", "subtype": "compact_boundary"}]
+        rows.extend(assistant(complete) for _ in range(3))
+        rows.append(assistant(partial))
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertEqual(roster.context_estimate(self.projects, sid), (None, True))
+        path.write_text("".join(json.dumps(row) + "\n" for row in (
+            {"type": "system", "subtype": "compact_boundary"}, assistant(complete, sidechain=True))))
+        self.assertEqual(roster.context_estimate(self.projects, sid), (None, True))
+
+    def test_threads_uses_primary_profile_and_reports_roster_coverage(self):
+        isolated = self.home / "isolated-personal"
+        isolated.mkdir()
+        unrelated = self.home / "unrelated-profile"
+        unrelated.mkdir()
+        primary_stop = "88888888-aaaa-4aaa-8aaa-888888888888"
+        decoy = "99999999-bbbb-4bbb-8bbb-999999999999"
+        other = "aaaaaaaa-cccc-4ccc-8ccc-aaaaaaaaaaaa"
+        self.record(primary_stop, self.wt)
+        roster.record(self.root, self.label, isolated, decoy, str(self.wt),
+                      "DECOY_REGISTRY_STOP", "end", str(self.handoff))
+        (self.home / ".claude.json").write_text(json.dumps(
+            {"oauthAccount": {"emailAddress": "PERSONAL@example.com"}}))
+        registry = self.home / "ai-quotas.json"
+        registry.write_text(json.dumps({
+            "schema_version": "1.0",
+            "accounts": [
+                {"provider": "claude", "label": self.label, "nickname": "Personal",
+                 "profile_dir": str(isolated)},
+                {"provider": "claude", "label": "work@example.com", "nickname": "Work",
+                 "profile_dir": str(self.work)},
+            ],
+        }))
+        other_handoff = self.root.parent / "other.md"
+        other_handoff.write_text("Other account handoff\n")
+        state = {
+            "schema_version": 2,
+            "repos": {"org/repo": {"prs": {"9": {
+                "handoff_reason": "usage_limit_park",
+                "usage_limit_park": {"quota_resume": {
+                    "checkpoint": "usage-limit-park", "session_id": other, "cwd": str(self.wt),
+                    "summary": "OTHER_ACCOUNT_STOP", "handoff": str(other_handoff),
+                    "source_profile": str(self.work),
+                }},
+            }}}},
+        }
+        (self.home / ".claude" / "session-state.json").write_text(json.dumps(state))
+        script = MODULE.parents[1] / "quota-resume-roster.sh"
+
+        def run(source, config_dir=None):
+            env = os.environ.copy()
+            env["HOME"] = str(self.home)
+            env["AI_QUOTAS_CONFIG"] = str(registry)
+            env.pop("CLAUDE_CONFIG_DIR", None)
+            if config_dir is not None:
+                env["CLAUDE_CONFIG_DIR"] = config_dir
+            return subprocess.run([str(script), "threads", "--source", source],
+                                  env=env, capture_output=True, text=True)
+
+        primary = run(self.label)
+        self.assertEqual(primary.returncode, 0, primary.stderr)
+        self.assertIn(primary_stop[:8], primary.stdout)
+        self.assertNotIn(decoy[:8], primary.stdout)
+        self.assertNotIn("OTHER_ACCOUNT_STOP", primary.stdout)
+        self.assertNotIn("DECOY_REGISTRY_STOP", primary.stdout)
+        self.assertNotIn("full price", primary.stdout)
+        self.assertNotIn("\n", primary.stdout.strip())
+        configured = run(self.label, str(unrelated))
+        self.assertEqual(configured.returncode, 0, configured.stderr)
+        self.assertIn(primary_stop[:8], configured.stdout)
+        self.assertNotIn(decoy[:8], configured.stdout)
+        self.assertNotIn("OTHER_ACCOUNT_STOP", configured.stdout)
+        work = run("work@example.com", str(unrelated))
+        self.assertEqual(work.returncode, 0, work.stderr)
+        self.assertIn(other[:8], work.stdout)
+        self.assertNotIn(primary_stop[:8], work.stdout)
+        missing = run("nobody@example.com")
+        self.assertEqual(missing.returncode, 5)
+        self.assertNotIn(str(self.home), missing.stderr)
+        (self.home / ".claude" / "session-state.json").unlink()
+        unknown = run(self.label)
+        self.assertEqual(unknown.returncode, 0, unknown.stderr)
+        self.assertIn(primary_stop[:8], unknown.stdout)
+        self.assertIn("roster is incomplete", unknown.stdout)
+        self.assertIn("park lookup is unavailable", unknown.stdout)
+        self.assertNotIn("stopped-thread roster is unknown", unknown.stdout)
+        for path in self.root.glob("*.json"):
+            path.unlink()
+        (self.root / "not-a-session.json").write_text("{not json\n")
+        (self.home / ".claude" / "session-state.json").write_text(
+            json.dumps({"schema_version": 2, "repos": {}}))
+        empty_bad = run(self.label)
+        self.assertEqual(empty_bad.returncode, 0, empty_bad.stderr)
+        self.assertIn("stopped-thread roster is unknown", empty_bad.stdout)
+        self.assertIn("checkpoint records are unreadable", empty_bad.stdout)
+        self.assertNotIn("No stopped threads are recorded", empty_bad.stdout)

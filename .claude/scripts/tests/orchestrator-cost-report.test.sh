@@ -371,9 +371,9 @@ d = json.loads(sys.argv[1])
 assert d["cheap_read_floor_pct"] == 50, d["cheap_read_floor_pct"]
 by = {row["class"]: row["cheap_read_share"] for row in d["drivers"]}
 cold, warm = by["changed_nothing_checkin"], by["user_reply"]
-assert cold["value"] == 20.0 and cold["floor_pct"] == 50 and cold["flagged"] is True, cold
-assert warm["value"] == 90.0 and warm["flagged"] is False, warm
-assert by["other"]["value"] is None and by["other"]["flagged"] is False, by["other"]
+assert cold["value"] == 20.0 and cold["floor_pct"] == 50 and cold["flagged"] is True and cold["label"] == "known", cold
+assert warm["value"] == 90.0 and warm["flagged"] is False and warm["label"] == "known", warm
+assert by["other"]["value"] is None and by["other"]["flagged"] is False and by["other"]["label"] == "unknown", by["other"]
 PY
 SHARE_MD="$(bash "$REPORT" --session "$SHARE_SID" --transcript "$SHARE_T" --log "$TMP_BASE/absent.log")"
 python3 - "$SHARE_MD" <<'PY' || fail "markdown share lines were wrong"
@@ -387,5 +387,51 @@ assert "cheap-read share 20.0% (floor 50%) — below floor" in cold, cold
 assert "cheap-read share 90.0% (floor 50%)" in warm and "below floor" not in warm, warm
 PY
 pass "cheap-read share and floor flag"
+
+# Test 13: input and cache-read observed on different messages are a subtotal, not a flag.
+# A fully observed class in the same report stays known even though the worker log is absent.
+PART_SHARE_SID="13131313-3434-5656-7878-909090909090"
+PART_SHARE_T="$HOME/.claude/projects/proj-a/$PART_SHARE_SID.jsonl"
+python3 - "$PART_SHARE_T" <<'PY'
+import json, sys
+path = sys.argv[1]
+def turn(user, usage, stamp):
+    return [
+        {"type": "user", "timestamp": stamp, "message": {"role": "user", "content": user}},
+        {"type": "assistant", "timestamp": stamp, "message": {"id": "m-" + stamp, "model": "claude-opus-4-7",
+            "content": [{"type": "text", "text": "ok"}], "usage": usage}},
+    ]
+recs = []
+recs += turn("<ci-monitor-event>quiet", {"input_tokens": 80, "output_tokens": 1,
+    "cache_creation_input_tokens": 0}, "2026-08-06T10:00:00Z")
+recs += turn("<ci-monitor-event>quiet", {"cache_read_input_tokens": 20, "output_tokens": 1,
+    "cache_creation_input_tokens": 0}, "2026-08-06T10:01:00Z")
+recs += turn("thanks", {"input_tokens": 10, "output_tokens": 1,
+    "cache_read_input_tokens": 90, "cache_creation_input_tokens": 0}, "2026-08-06T10:02:00Z")
+with open(path, "w") as fh:
+    for rec in recs:
+        fh.write(json.dumps(rec) + "\n")
+PY
+PART_SHARE_OUT="$(bash "$REPORT" --session "$PART_SHARE_SID" --transcript "$PART_SHARE_T" --log "$TMP_BASE/absent.log" --json)"
+python3 - "$PART_SHARE_OUT" <<'PY' || fail "partial class share was presented as known"
+import json, sys
+d = json.loads(sys.argv[1])
+by = {row["class"]: row["cheap_read_share"] for row in d["drivers"]}
+partial, warm = by["changed_nothing_checkin"], by["user_reply"]
+assert partial["value"] == 20.0 and partial["label"] == "known_subtotal" and partial["flagged"] is False, partial
+assert warm["value"] == 90.0 and warm["label"] == "known" and warm["flagged"] is False, warm
+assert "telemetry_log_absent" in d["coverage"]["limitations"], d["coverage"]
+PY
+PART_SHARE_MD="$(bash "$REPORT" --session "$PART_SHARE_SID" --transcript "$PART_SHARE_T" --log "$TMP_BASE/absent.log")"
+python3 - "$PART_SHARE_MD" <<'PY' || fail "markdown subtotal qualifier was wrong"
+import sys
+text = sys.argv[1]
+lines = [line for line in text.splitlines() if "cheap-read share" in line and "changed_nothing_checkin" in line]
+assert lines and "cheap-read share 20.0% subtotal (floor 50%)" in lines[0], lines
+assert "below floor" not in lines[0], lines
+warm = [line for line in text.splitlines() if "cheap-read share" in line and "user_reply" in line]
+assert warm and "cheap-read share 90.0% (floor 50%)" in warm[0] and "subtotal" not in warm[0], warm
+PY
+pass "partial class share is a subtotal and is not flagged"
 
 echo "All orchestrator-cost-report tests passed."

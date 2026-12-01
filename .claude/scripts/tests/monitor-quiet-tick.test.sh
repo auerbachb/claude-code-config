@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for monitor-quiet-tick.sh and its wiring into the /babysit-pr and /pm day Monitors (issue #2459).
 # catalog: tests — Unchanged Monitor tick is silent with counters advanced shell-side; change, cadence widen, streak-9 pause and N-blocker terminal emit on the same tick as before
-# covers: .claude/scripts/monitor-quiet-tick.sh .claude/scripts/pm-priority.sh .claude/skills/babysit-pr/SKILL.md .claude/skills/pm/modules/day-arm.md .claude/skills/pm/modules/day-tick.md
+# covers: .claude/scripts/monitor-quiet-tick.sh .claude/scripts/pm-priority.sh .claude/skills/babysit-pr/SKILL.md .claude/skills/pm/modules/day-arm.md .claude/skills/pm/modules/day-tick.md .claude/skills/pr-monitor-and-manage/SKILL.md
 #
 # Drives the real script against a real session-state.sh in a throwaway $HOME.
 # Ticks pass --input-digest so no GitHub call is made; the digest projection is
@@ -94,18 +94,82 @@ tick "${BT[@]}" --input-digest D1
 grep -q threshold-cadence "$TMP/err" || fail "widen emit reason missing"
 pass "the widen-at-3 tick emits on the same tick a model tick would have widened"
 
-# 3b. Widened cadence honours the 51-75m pull-back to 45 (prompt-cache-expiry.md): a widened watcher
-#     whose stored cadence matches the rule stays quiet; one that does not emits threshold-cadence.
-for case in "16 48" "17 45" "20 45" "25 45" "26 78"; do
+# 3b. Widened cadence pulls 60-75m back to 45 and leaves 51-59m inside the hour
+#     (prompt-cache-expiry.md). A stored cadence that matches stays quiet.
+for case in "5 15" "16 48" "17 51" "18 54" "19 57" "20 45" "25 45" "26 78"; do
   set -- $case
   seed_babysit 3 "$2" 0 false null 3 ".repos[\"$REPO\"].prs[\"7\"].babysit.cadence_base_minutes = $1"
   tick "${BT[@]}" --input-digest D1
   [[ $RC -eq 10 ]] || fail "base $1 widened to $2 should stay quiet (rc=$RC: $(cat "$TMP/err"))"
 done
+seed_babysit 3 45 0 false null 3 ".repos[\"$REPO\"].prs[\"7\"].babysit.cadence_base_minutes = 17"
+tick "${BT[@]}" --input-digest D1
+[[ $RC -eq 0 ]] && grep -q threshold-cadence "$TMP/err" || fail "base 17 stored at the old 45m pull-back must emit threshold-cadence once"
+[[ "$(bget "$B.digest_streak")" == 3 ]] || fail "the cadence-transition tick must leave the streak for the model"
+seed_babysit 3 51 0 false null 3 ".repos[\"$REPO\"].prs[\"7\"].babysit.cadence_base_minutes = 17"
+tick "${BT[@]}" --input-digest D1
+[[ $RC -eq 10 ]] || fail "base 17 stored at the matching 51m cadence must stay quiet (rc=$RC: $(cat "$TMP/err"))"
 seed_babysit 3 60 0 false null 3 ".repos[\"$REPO\"].prs[\"7\"].babysit.cadence_base_minutes = 20"
 tick "${BT[@]}" --input-digest D1
 [[ $RC -eq 0 ]] && grep -q threshold-cadence "$TMP/err" || fail "base 20 stored at an uncapped 60 must emit threshold-cadence"
-pass "widened cadence agrees with the 51-75m pull-back at both edges of the range"
+pass "widened cadence keeps 51-59m and pulls 60-75m back to 45"
+
+# 3c. The skill fences, the advisory hook, and this helper agree on those edges.
+DAY_CADENCE_BLOCK=$(extract_skill_bash "$ROOT/.claude/skills/pm/modules/day-tick.md" pm-day-tick-effective-cadence)
+BABYSIT_CADENCE_BLOCK=$(extract_skill_bash "$ROOT/.claude/skills/babysit-pr/SKILL.md" babysit-pr-t5-cadence-widen)
+PMM_CADENCE_BLOCK=$(extract_skill_bash "$ROOT/.claude/skills/pr-monitor-and-manage/SKILL.md" pmm-pre-dispatch-backoff)
+cat > "$TMP/state-stub.sh" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == --get-json ]]; then
+  printf '%s\n' '{"pmm_digest":"same","pmm_digest_streak":2,"pmm_row_digest":"row","pmm_idle_streak":0,"pmm_cadence":"5m","pmm_monitor_generation":"gen-live","pmm_monitor_task_id":"t","pmm_active":true,"pmm":{},"pmm_rearm":null,"active_agents":{},"pmm_in_flight":{},"pmm_merge_holds":{}}'
+  exit 0
+fi
+if [[ "$1" == --get ]]; then
+  case "$2" in
+    *cadence_base_minutes) printf '%s\n' "${STUB_BASE:?}" ;;
+    *digest_streak) printf '%s\n' 2 ;;
+    *.digest) printf '%s\n' "${STUB_DIGEST:?}" ;;
+    *) printf '%s\n' null ;;
+  esac
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$TMP/state-stub.sh"
+day_wide() {
+  STUB_BASE="$1" DAY_STREAK=3 DAY_STATE_PATH='.day' REPO_KEY="$REPO" \
+    SESSION_STATE_SH="$TMP/state-stub.sh" \
+    bash -c "$DAY_CADENCE_BLOCK"$'\n''printf "%s\n" "$DAY_EFF_MIN"'
+}
+babysit_wide() {
+  BASE_MIN="$1" STREAK=3 PR=7 HORIZON_STATUS=unknown SESSION_STATE_SH="$TMP/state-stub.sh" \
+    env -u CLAUDE_HORIZON_PROBE_CADENCE_MINUTES \
+    bash -c "$BABYSIT_CADENCE_BLOCK"$'\n''printf "%s\n" "$EFFECTIVE_MIN"'
+}
+pmm_wide() {
+  SESSION_STATE_SH="$TMP/state-stub.sh" PMM_INTERNAL_TICK=true PMM_SKIP_ACTIONS=false \
+    PMM_TICK_GENERATION=gen-live PMM_CADENCE="${1}m" DIGEST=same \
+    env -u SEQ \
+    bash -c "$PMM_CADENCE_BLOCK"$'\n''printf "%s\n" "$EFFECTIVE_CADENCE"'
+}
+hook_wide() {
+  local saved ctx
+  saved=$(cat "$STATE")
+  jq -n --argjson b "$1" '{repos:{"test/repo":{prs:{"7":{digest_streak:3,babysit:{cadence_base_minutes:$b}}}}}}' > "$STATE"
+  ctx=$(jq -cn '{tool_input:{command:"gh pr view 7 --json state"}}' \
+    | CLAUDE_SESSION_REPO=test/repo bash "$ROOT/.claude/hooks/polling-backoff-warn.sh" \
+    | jq -r '.hookSpecificOutput.additionalContext // empty')
+  printf '%s\n' "$saved" > "$STATE"
+  printf '%s\n' "$ctx" | sed -n 's/.*replacement at \([0-9][0-9]*\)m.*/\1/p'
+}
+for case in "5 15" "17 51" "18 54" "19 57" "20 45" "25 45" "26 78"; do
+  set -- $case
+  [[ "$(day_wide "$1")" == "$2" ]] || fail "pm day base $1 widened to $(day_wide "$1"), want $2"
+  [[ "$(babysit_wide "$1")" == "$2" ]] || fail "babysit base $1 widened to $(babysit_wide "$1"), want $2"
+  [[ "$(pmm_wide "$1")" == "$2m" ]] || fail "pmm skill base $1 widened to $(pmm_wide "$1"), want ${2}m"
+  [[ "$(hook_wide "$1")" == "$2" ]] || fail "backoff hook base $1 widened to $(hook_wide "$1"), want $2"
+done
+pass "day, babysit, pmm, and the backoff hook match the quiet helper on the pull-back edges"
 
 # 4. waiting-on-bots (freeze none, already widened) stays quiet past streak 9, like T6 keeps the wait.
 seed_babysit 3 15 0 false null 3

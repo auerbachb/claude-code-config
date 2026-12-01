@@ -197,7 +197,7 @@ if [ "$DAY_DIGEST" = "$PREV_DIGEST" ]; then DAY_STREAK=$(( PREV_STREAK + 1 )); e
 | `digest_streak` | Cadence |
 |-----------------|---------|
 | `< 3` | base (`cadence_base_minutes`) |
-| `>= 3` | `max(15, 3 × base)` minutes, then 51–75m is pulled back to 45m |
+| `>= 3` | `max(15, 3 × base)` minutes, then 60–75m is pulled back to 45m |
 | `>= 9` | pause — `stable-frozen` (D4) |
 
 Compute the tier into an explicit variable, because the re-arm below must sleep for the **effective** cadence and 2D.2's arming template names only the base one:
@@ -212,7 +212,7 @@ DAY_EFF_MIN=$DAY_BASE_MIN
 if [ "$DAY_STREAK" -ge 3 ]; then
   DAY_EFF_MIN=$(( DAY_BASE_MIN * 3 ))
   [ "$DAY_EFF_MIN" -lt 15 ] && DAY_EFF_MIN=15
-  [ "$DAY_EFF_MIN" -ge 51 ] && [ "$DAY_EFF_MIN" -le 75 ] && DAY_EFF_MIN=45
+  [ "$DAY_EFF_MIN" -ge 60 ] && [ "$DAY_EFF_MIN" -le 75 ] && DAY_EFF_MIN=45
 fi
 ```
 

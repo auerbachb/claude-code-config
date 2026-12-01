@@ -812,12 +812,14 @@ if [[ "$DIGEST" == "$PREV_DIGEST" ]]; then STREAK=$((PREV_STREAK + 1)); else STR
 
 **Cadence tiers** (`scheduling-reliability.md` widens a stable state and keeps an active gate wait). The widened cadence is **derived from the configured base**, never hard-coded, so it is **always slower than the base** regardless of `--cadence`:
 
+<!-- test-anchor: babysit-pr-t5-cadence-widen -->
 ```bash
 # Widened cadence: at least 15m, and at least 3× the base — whichever is larger.
-# base 5m → 15m (satisfies the AC); base 1m → 15m; base 20m → 45m (51–75m is
-# just past the one-hour prompt cache, so it is pulled back inside it).
+# base 5m → 15m (satisfies the AC); base 1m → 15m; base 17m → 51m (still inside
+# the hour). base 20m → 45m (60–75m is at or past the one-hour prompt cache, so
+# it is pulled back inside it).
 WIDE_MIN=$(( BASE_MIN * 3 )); (( WIDE_MIN < 15 )) && WIDE_MIN=15
-(( WIDE_MIN >= 51 && WIDE_MIN <= 75 )) && WIDE_MIN=45
+(( WIDE_MIN >= 60 && WIDE_MIN <= 75 )) && WIDE_MIN=45
 (( WIDE_MIN < BASE_MIN )) && WIDE_MIN=$BASE_MIN     # guard: never faster than base
 PREV_EFFECTIVE_MIN=$("$SESSION_STATE_SH" --get ".prs[\"$PR\"].babysit.cadence_effective_minutes" 2>/dev/null || echo "$BASE_MIN")
 [[ "$PREV_EFFECTIVE_MIN" =~ ^[0-9]+$ ]] || PREV_EFFECTIVE_MIN=$BASE_MIN
@@ -849,7 +851,7 @@ fi
 | `digest_streak` | Effective cadence |
 |-----------------|-------------------|
 | `< 3` | base (`--cadence`, default 5m) |
-| `>= 3` | `WIDE_MIN` = `max(15m, 3 × base)`, then 51–75m is pulled back to 45m — for the default 5m base this is **15m** (satisfies the AC) |
+| `>= 3` | `WIDE_MIN` = `max(15m, 3 × base)`, then 60–75m is pulled back to 45m — for the default 5m base this is **15m** (satisfies the AC) |
 | `>= 9` | Retain the widened tier while CI or review is pending. Apply T6 to other states. |
 
 **Revert to base cadence on any state change** (digest differs → `STREAK` reset to 1 → `cadence_effective_minutes` returns to `BASE_MIN`).
