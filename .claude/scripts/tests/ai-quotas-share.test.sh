@@ -36,7 +36,8 @@ unset AI_QUOTAS_PRIMARY_CLAUDE_DIR \
       XDG_CONFIG_HOME \
       BASH_ENV \
       ENV \
-      CDPATH
+      CDPATH \
+      CASE_ROOT
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SCRIPT="$ROOT/.claude/scripts/ai-quotas-setup.sh"
@@ -47,11 +48,71 @@ command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not installed"; exit 0; }
 ZSH_BIN="$(command -v zsh 2>/dev/null || true)"
 
 TMP="$(mktemp -d)"
-# The here-string regression keeps its fixture outside the default temp dirs.
+# The here-string regression keeps its fixture outside the default temp dirs,
+# under a directory this run creates. SHARE_CASE_ROOT is set only to that
+# directory. An inherited CASE_ROOT was unset above and is never read.
 REG_ROOT=""
+SHARE_CASE_ROOT=""
+# A child of a directory this run created. Empty, "/", and any ".." component
+# are refused. An existing path must still sit there after symlink resolution.
+path_under_one_root() { # <root> <path>
+  local root="$1" path="$2" canon root_canon
+  [[ -n "$root" && "$root" == /* && "$root" != "/" ]] || return 1
+  [[ -n "$path" && "$path" == /* && "$path" != "/" ]] || return 1
+  case "$path" in
+    ".."|".."/*|*/..|*/../*) return 1 ;;
+  esac
+  case "$path" in
+    "$root"/*) ;;
+    *) return 1 ;;
+  esac
+  if [[ -e "$path" || -L "$path" ]]; then
+    canon="$(cd -P "$path" 2>/dev/null && pwd -P)" || return 1
+    root_canon="$(cd -P "$root" 2>/dev/null && pwd -P)" || return 1
+    case "$canon" in
+      "$root_canon"/*) return 0 ;;
+    esac
+    return 1
+  fi
+  return 0
+}
+path_under_owned_root() { # <path>
+  path_under_one_root "$TMP" "$1" && return 0
+  if [[ -n "$REG_ROOT" ]]; then
+    path_under_one_root "$REG_ROOT" "$1" && return 0
+  fi
+  return 1
+}
+remove_case_dir() { # <path> — only a child of $TMP or $REG_ROOT
+  local path="$1"
+  if path_under_owned_root "$path"; then
+    rm -rf "$path"
+    return 0
+  fi
+  echo "FAIL — refusing to delete $path (not inside a directory this run created)" >&2
+  FAILED=$((FAILED + 1))
+  return 1
+}
+remove_created_root() { # <path> — only the exact directory mktemp returned
+  local path="$1"
+  if [[ -z "$path" || "$path" != /* || "$path" == "/" ]]; then
+    return 0
+  fi
+  case "$path" in
+    ".."|".."/*|*/..|*/../*)
+      echo "FAIL — refusing to delete $path (not a directory this run created)" >&2
+      return 1
+      ;;
+  esac
+  if [[ "$path" != "$TMP" && "$path" != "$REG_ROOT" ]]; then
+    echo "FAIL — refusing to delete $path (not a directory this run created)" >&2
+    return 1
+  fi
+  rm -rf "$path"
+}
 cleanup_share_test() {
-  rm -rf "$TMP"
-  if [[ -n "$REG_ROOT" ]]; then rm -rf "$REG_ROOT"; fi
+  remove_created_root "$TMP"
+  if [[ -n "$REG_ROOT" ]]; then remove_created_root "$REG_ROOT"; fi
 }
 trap cleanup_share_test EXIT
 
@@ -95,11 +156,12 @@ PERSONAL_LABEL="personal@example.com"
 LM_LABEL="lm@example.com"
 
 new_case() { # <name>
-  # CASE_ROOT places one case outside $TMP. The here-string regression sets it
-  # because denying temporary files hides /tmp, /var/tmp, and /dev/shm.
-  local case_root="${CASE_ROOT:-$TMP}"
+  # SHARE_CASE_ROOT is empty except for the here-string regression, which sets
+  # it to REG_ROOT after this run creates that directory. Never read CASE_ROOT.
+  local case_root="$TMP"
+  if [[ -n "$SHARE_CASE_ROOT" ]]; then case_root="$SHARE_CASE_ROOT"; fi
   CASE_DIR="$case_root/case-$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')"
-  rm -rf "$CASE_DIR"
+  remove_case_dir "$CASE_DIR" || return 1
   FAKE_HOME="$CASE_DIR/home"
   CONFIG="$CASE_DIR/ai-quotas.json"
   PROFILES="$CASE_DIR/profiles"
@@ -205,6 +267,13 @@ link_target() { readlink "$1" 2>/dev/null || echo "<not-a-link>"; }
 # exits 0 printing `?p`, so a BSD-first `||` chain reads garbage there.
 mode_of() { local m; m="$(stat -c '%a' "$1" 2>/dev/null || true)"; [[ "$m" =~ ^[0-7]{3,4}$ ]] || m="$(stat -f '%Lp' "$1" 2>/dev/null || true)"; printf '%s' "$m"; }
 count_pre_share() { find "$1" -maxdepth 1 -name '*.pre-share*' | wc -l | tr -d ' '; }
+
+path_under_owned_root "/tmp/not-this-run/case-outside" && outside=yes || outside=no
+check_eq "$outside" "no" "case delete refuses a path outside this run's directories"
+path_under_owned_root "$TMP/../case-escape" && escape=yes || escape=no
+check_eq "$escape" "no" "case delete refuses a path that climbs out with .."
+path_under_owned_root "$TMP/case-owned" && owned=yes || owned=no
+check_eq "$owned" "yes" "case delete allows a child of this run's temp directory"
 
 echo "== ai-quotas-setup.sh launchers / share-config =="
 
@@ -957,7 +1026,7 @@ run_denied_temp() { # <args...> — share-config where a here-string cannot make
 if [[ -z "$here_denied_mode" ]]; then
   echo "SKIP: here-string temp-file regression (this bash still creates a here-string temp file when TMPDIR is missing, and a private read-only mount was not available)"
 else
-  if [[ "$here_denied_mode" == namespace ]]; then CASE_ROOT="$REG_ROOT"; fi
+  if [[ "$here_denied_mode" == namespace ]]; then SHARE_CASE_ROOT="$REG_ROOT"; fi
   new_case "desk-here-temp-unbound"
   export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
   run_denied_temp share-config "$WORK_LABEL" claude
@@ -976,7 +1045,7 @@ else
   check_contains "$OUT" "desk queue: unknown (the desk was not found" "here-string temp: missing desk stays an unknown line"
   check_no_setup_diag "here-string temp: missing desk has no setup diagnostic"
   export HUMAN_QUEUE_DESK_DIR="$saved_desk"
-  if [[ "$here_denied_mode" == namespace ]]; then CASE_ROOT=""; fi
+  if [[ "$here_denied_mode" == namespace ]]; then SHARE_CASE_ROOT=""; fi
 fi
 
 # Optional child interpreter: macOS /bin/bash 3.x, the shell that writes every
