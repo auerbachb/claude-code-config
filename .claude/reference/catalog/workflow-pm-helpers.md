@@ -37,6 +37,7 @@ Back to the [reference index](../README.md).
 - `paid-review-levers-checklist-hotspot-decision.md` — preserve the terminal paid-review checklist (Issue #1242)
 - `chip-model-guard-decision.md` — decision record: the chip model-guard preamble rides in both the chip `prompt` and the fallback block, redefining the fallback baseline (#601)
 - `model-fleet-drift-guard-decision.md` — decision record: build a generational deny-list lint (`model-drift-lint.sh`) that flags enumerated legacy model versions in live surfaces; fails open; auto-discovered by `run-doc-lints.sh` (#752)
+- `thread-default-model-decision.md` — decision record: thread default Sonnet, sub-agent fallback Haiku, Medium starting effort for orchestration threads; model and effort are set at thread start (Issue #2604)
 - `scheduling-failure-modes.md` — recurring poll failure analysis
 - `workspace-sweep-cadence.md` — finished-only post-merge, PM tick and daily scheduling; registry, interval, logging and safety boundary (Issue #1962)
 - `lean-orchestrator.md` — delegate-first rule for a premium parent: permitted direct work, quiet unchanged ticks, compact worker results, the nested-worker answer, parent-run steps in `/pm` and `/subagent`, and the pending before/after measurement (Issue #2435)
