@@ -205,7 +205,7 @@ grep -q '^postgresql://test@127.0.0.1:[0-9][0-9]*/postgres$' "$TMP/url" || fail 
 [[ ! -s $THROWAWAY_PG_REGISTRY ]] || fail "registry line survived a successful command"
 last=$(tail -n 1 "$PIDFILE")
 alive "$last" && fail "postgres stub survived a successful command"
-grep -v '^[[:space:]]*#' "$WRAP" | grep -q 'pg_ctl' && fail "wrapper invokes pg_ctl"
+grep -q 'pg_ctl' <<<"$(grep -v '^[[:space:]]*#' "$WRAP")" && fail "wrapper invokes pg_ctl"
 ok "wrapper runs the command, keeps postgres as its child, and removes it on success"
 
 # --- a different process already listening must not receive DATABASE_URL ----

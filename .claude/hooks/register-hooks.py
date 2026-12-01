@@ -137,7 +137,9 @@ def build_manifest(template_hooks, hooks_dir):
             for h in hook_list:
                 if not isinstance(h, dict):
                     continue
-                script = os.path.basename(h.get("command", ""))
+                raw = h.get("command", "")
+                argv0 = command_argv0(raw)
+                script = os.path.basename(argv0)
                 if not script:
                     continue
                 cmd = os.path.join(hooks_dir, script)
@@ -147,11 +149,17 @@ def build_manifest(template_hooks, hooks_dir):
                         file=sys.stderr,
                     )
                     continue
+                try:
+                    parts = shlex.split(raw) if isinstance(raw, str) else []
+                except ValueError:
+                    parts = raw.split() if isinstance(raw, str) else []
+                args_tail = shlex.join(parts[1:]) if len(parts) > 1 else ""
                 manifest.append({
                     "event": event,
                     "matcher": matcher,
                     "script": script,
                     "command": cmd,
+                    "args": args_tail,
                     "timeout": h.get("timeout", 10),
                 })
     return manifest
@@ -346,12 +354,14 @@ def main(argv):
             except ValueError:
                 existing_parts = existing_cmd.split() if existing_cmd else []
             args_tail = shlex.join(existing_parts[1:]) if len(existing_parts) > 1 else ""
+            if not args_tail:
+                args_tail = item.get("args") or ""
             match["command"] = f"{item['command']} {args_tail}".strip()
             added += 1
             continue
         hook_obj = {
             "type": "command",
-            "command": item["command"],
+            "command": f"{item['command']} {item.get('args') or ''}".strip(),
             "timeout": item["timeout"],
         }
         group = {"hooks": [hook_obj]}
