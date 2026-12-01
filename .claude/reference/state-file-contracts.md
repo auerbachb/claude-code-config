@@ -304,15 +304,25 @@ Fields: `split_id` (string), `parent` (number), `expected_total` (number),
 `phase` (`filing`, `filed`, `reviewing`, `done`), `children` (ordered array of
 `{number, position, chain_id, total}`), `applied_fixes` (array of
 `{number, fix}` with `fix` one of `depends`, `parent`, `boundary`, `marker`),
+`pending_fix` (null, or one `{number, fix, digest}` while a write's receipt is
+not recorded yet; absent on older records, which readers treat as null),
 `report` (array of strings), `owner` (the handed-over parent claim holder, or
 `unclaimed` when no claim was handed over), `chain_id`
 (string), `completed_at` (null until `done`, then an ISO-8601 UTC stamp).
+`pending_fix.digest` is `git hash-object --stdin` of the sorted-key compact
+`{title, body}` that was proposed. A `done` record does not keep a pending fix.
+Existing `done` records without a receipt are not backfilled.
 
 Phases: `filing` from the create until the checklist write marks `filed`. A
 stopped or partial chain stays `filing`, and the coherence pass does not run.
-`reviewing` is the in-flight pass. `done` stores the report. A `done` pass is
-not rerun and its report is not reprinted. A `reviewing` pass reruns its reads
-and skips recorded fixes.
+`reviewing` is the in-flight pass. It reruns its reads, skips recorded fixes,
+and reconciles `pending_fix` before fetching: a matching remote title and body
+records the receipt without another write; a conclusive mismatch clears the
+entry and stops; an unreadable child leaves the entry and stops. `done` stores
+the report. A `done` pass is not rerun and its report is not reprinted. When
+the first child has a receipt, both the completing pass and the next `done`
+recovery re-read that child into `SPLIT_HEAD`; a failed re-read exits 5 and
+the next run retries it. The pass does not finish while `pending_fix` is set.
 
 Every write is one `session-state.sh --cas` of the whole slot. The create
 compares against an absent slot. Later writes compare against the object just
