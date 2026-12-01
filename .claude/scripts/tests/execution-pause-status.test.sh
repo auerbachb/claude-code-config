@@ -93,7 +93,12 @@ arm_point() {
 }
 wait_point() {
   local line=""
-  IFS= read -r -t 15 line < "$SYNC/$1.reached" || { fail "timed out waiting for $1"; return 1; }
+  # Opening a FIFO blocks before `read -t` starts. Bound the open itself.
+  if ! line="$(timeout 15 cat -- "$SYNC/$1.reached" 2>/dev/null)"; then
+    fail "timed out waiting for $1"
+    return 1
+  fi
+  line="${line%%$'\n'*}"
   [[ "$line" == reached ]] || fail "$1 announced [$line]"
 }
 go_point() {
@@ -168,6 +173,16 @@ write_state '{}'
 mkdir -p "$SEQ_DIR"
 printf '1\nabc\n' > "$(seq_of "$SID")"
 expect_status "invalid generation fails closed" 0 "0|active"
+reset
+write_state '{}'
+mkdir -p "$SEQ_DIR"
+printf '2\n%s\njunk' "$(date +%s)" > "$(seq_of "$SID")"
+expect_status "generation with trailing junk fails closed" 0 "0|active"
+printf '2\n%s\n' "$(date +%s)" > "$(seq_of "$SID")"
+expect_status "two-line generation stays inactive" 0 "0|inactive"
+reset
+write_state "$(jq -nc --arg r "$REPO" --arg s "$SID" '{repos:{($r):{execution_pauses:{($s):{active:"false"}}}}}')"
+expect_status "string false fails closed" 0 "0|active"
 
 # Consistent absence stays inactive. A read that loses the file during a
 # transition is covered with the generation hook below.
@@ -257,12 +272,14 @@ reset
 "$GATE" --repo "$REPO" --activate --session "$SID" --command pause --window-minutes 5 >/dev/null
 arm_point clear:after-odd
 arm_point clear:after-marker-remove
+arm_point activate:after-odd
 CLAUDE_STATE_LOCK_TIMEOUT=20 CLAUDE_EXECUTION_PAUSE_SYNC_DIR="$SYNC" \
   "$GATE" --repo "$REPO" --clear --session "$SID" >"$TMP/clr2.out" 2>"$TMP/clr2.err" &
 CLR=$!
 note_pid "$CLR"
 if wait_point clear:after-odd; then
-  CLAUDE_STATE_LOCK_TIMEOUT=20 "$GATE" --repo "$REPO" --activate --session "$SID" \
+  CLAUDE_STATE_LOCK_TIMEOUT=20 CLAUDE_EXECUTION_PAUSE_SYNC_DIR="$SYNC" \
+    "$GATE" --repo "$REPO" --activate --session "$SID" \
     --command pause --window-minutes 5 >"$TMP/act2.out" 2>"$TMP/act2.err" &
   ACT=$!
   note_pid "$ACT"
@@ -279,6 +296,13 @@ if wait_point clear:after-odd; then
     go_point clear:after-marker-remove
     if wait "$CLR"; then pass; else fail "case 2 clear failed: $(cat "$TMP/clr2.err")"; fi
     forget_pid "$CLR"
+    if wait_point activate:after-odd; then
+      expect_status "case 2 status while the next activation holds the lock" 0 "0|active"
+      expect_status "case 2 launch check while the next activation holds the lock" 1 "0|active"
+      go_point activate:after-odd
+    else
+      fail "case 2 activation never reached after-odd: $(cat "$TMP/act2.err")"
+    fi
     if wait "$ACT"; then pass; else fail "case 2 activation failed: $(cat "$TMP/act2.err")"; fi
     forget_pid "$ACT"
     expect_status "case 2 after the waiting activation" 0 "0|active"
@@ -480,6 +504,104 @@ for pid in $WRITER_PIDS; do
   forget_pid "$pid"
 done
 rm -rf "$STATE.lock"
+
+# --- activation holds the lock before the generation turns odd -------------
+reset
+write_state "$(jq -nc --arg r "$REPO" --arg s "$SID" '{repos:{($r):{execution_pauses:{($s):{active:false}}}}}')"
+arm_point activate:after-lock
+CLAUDE_EXECUTION_PAUSE_SYNC_DIR="$SYNC" "$GATE" --repo "$REPO" --activate \
+  --session "$SID" --command pause --window-minutes 5 >"$TMP/pre.out" 2>"$TMP/pre.err" &
+ACT=$!
+note_pid "$ACT"
+if wait_point activate:after-lock; then
+  ODD="$(seq_value)"
+  if [[ "$ODD" == missing || "$ODD" =~ ^[0-9]*[02468]$ ]]; then pass
+  else fail "pre-odd window generation was [$ODD]"; fi
+  if [[ ! -e "$(marker_of "$SID")" && -d "$STATE.lock" ]]; then pass
+  else fail "pre-odd window did not hold the lock without a marker"; fi
+  expect_status "status before the odd generation" 0 "0|active"
+  expect_status "launch check before the odd generation" 1 "0|active"
+  go_point activate:after-lock
+  if wait "$ACT"; then pass; else fail "pre-odd activation failed: $(cat "$TMP/pre.err")"; fi
+  forget_pid "$ACT"
+else
+  fail "activation never reached after-lock: $(cat "$TMP/pre.err")"
+  kill -9 "$ACT" 2>/dev/null || true
+  wait "$ACT" 2>/dev/null || true
+  forget_pid "$ACT"
+fi
+
+# --- 4b. Marker read happens after a later activation's marker is removed ---
+reset
+write_state "$(jq -nc --arg r "$REPO" --arg s "$SID" '{repos:{($r):{execution_pauses:{($s):{active:false}}}}}')"
+arm_point status:after-state
+CLAUDE_EXECUTION_PAUSE_SYNC_DIR="$SYNC" "$GATE" --repo "$REPO" --status --session "$SID" \
+  >"$TMP/st4b.out" 2>"$TMP/st4b.err" &
+ST=$!
+note_pid "$ST"
+if wait_point status:after-state; then
+  "$GATE" --repo "$REPO" --activate --session "$SID" --command pause --window-minutes 5 \
+    >"$TMP/act4ba.out" 2>"$TMP/act4ba.err" || fail "case 4b activation A failed: $(cat "$TMP/act4ba.err")"
+  arm_point activate:before-even
+  arm_point clear:after-marker-remove
+  CLAUDE_STATE_LOCK_TIMEOUT=20 CLAUDE_EXECUTION_PAUSE_SYNC_DIR="$SYNC" \
+    "$GATE" --repo "$REPO" --activate --session "$SID" --command pause --window-minutes 5 \
+    >"$TMP/act4bb.out" 2>"$TMP/act4bb.err" &
+  ACT=$!
+  note_pid "$ACT"
+  if wait_point activate:before-even; then
+    if [[ -e "$(marker_of "$SID")" ]]; then pass; else fail "case 4b B had not published its marker"; fi
+    CLAUDE_STATE_LOCK_TIMEOUT=20 CLAUDE_EXECUTION_PAUSE_SYNC_DIR="$SYNC" \
+      "$GATE" --repo "$REPO" --clear --session "$SID" >"$TMP/clr4b.out" 2>"$TMP/clr4b.err" &
+    CLR=$!
+    note_pid "$CLR"
+    go_point activate:before-even
+    if wait "$ACT"; then pass; else fail "case 4b activation B failed: $(cat "$TMP/act4bb.err")"; fi
+    forget_pid "$ACT"
+    if wait_point clear:after-marker-remove; then
+      if [[ ! -e "$(marker_of "$SID")" ]]; then pass; else fail "case 4b clear had not removed the marker"; fi
+      go_point status:after-state
+      if wait "$ST"; then
+        if [[ "$(tr -d '\n' < "$TMP/st4b.out")" == active ]]; then pass
+        else fail "case 4b status returned [$(cat "$TMP/st4b.out")]"; fi
+      else
+        fail "case 4b status failed: $(cat "$TMP/st4b.err")"
+      fi
+      forget_pid "$ST"
+      go_point clear:after-marker-remove
+      if wait "$CLR"; then pass; else fail "case 4b clear failed: $(cat "$TMP/clr4b.err")"; fi
+      forget_pid "$CLR"
+    else
+      fail "case 4b clear never reached marker removal: $(cat "$TMP/clr4b.err")"
+    fi
+  else
+    fail "case 4b activation B never published: $(cat "$TMP/act4bb.err")"
+  fi
+else
+  fail "case 4b status never paused between the state and marker reads"
+fi
+
+# --- legacy activation after the odd generation, before its marker ---------
+reset
+write_state "$(jq -nc --arg r "$REPO" --arg s "$SID" --arg l "$LEGACY" --argjson b "$BINDING" --argjson t "$REARMING" \
+  '{repos:{($r):{legacy_end_resume_scopes:{($s):$b}, background_tasks:$t, execution_pauses:{($l):{active:false}}}}}')"
+arm_point activate:after-odd
+CLAUDE_EXECUTION_PAUSE_SYNC_DIR="$SYNC" "$GATE" --repo "$REPO" --activate \
+  --session "$LEGACY" --command pause --window-minutes 5 >"$TMP/leg.out" 2>"$TMP/leg.err" &
+ACT=$!
+note_pid "$ACT"
+if wait_point activate:after-odd; then
+  if [[ ! -e "$(marker_of "$LEGACY")" ]]; then pass; else fail "legacy window already had a marker"; fi
+  expect_status "legacy pre-marker launch check" 1 "0|active"
+  go_point activate:after-odd
+  if wait "$ACT"; then pass; else fail "legacy activation failed: $(cat "$TMP/leg.err")"; fi
+  forget_pid "$ACT"
+else
+  fail "legacy activation never reached after-odd: $(cat "$TMP/leg.err")"
+  kill -9 "$ACT" 2>/dev/null || true
+  wait "$ACT" 2>/dev/null || true
+  forget_pid "$ACT"
+fi
 
 # --- realistic state file: well under the 3500ms hook budget ---------------
 reset

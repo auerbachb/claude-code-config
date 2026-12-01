@@ -132,7 +132,13 @@ SCOPE_HASH="$(scope_hash "$SESSION_ID")" || {
 MARKER="$MARKER_DIR/claude-execution-pause-v2-$SCOPE_HASH"
 PATH_EXPR="$(pause_path "$SESSION_ID")" || exit 5
 SEQ_FILE="$SEQ_DIR/claude-execution-pause-seq-$SCOPE_HASH"
+# Written before activate takes the state lock. Status treats a fresh file as
+# a pending activation, so the pre-odd window is not inactive. Clear does not
+# remove it. A stale file is ignored, the same window as an abandoned odd
+# generation, so a killed activate cannot block launches forever.
+INTENT_FILE="$SEQ_DIR/claude-execution-pause-intent-$SCOPE_HASH"
 PAUSE_TRANSITION_OPEN=0
+PAUSE_INTENT_OWNED=0
 
 # Seqlock generation for one repo/session scope (issue #2587). Writers, under
 # the state lock, set it odd before the first pause write and even after the
@@ -157,8 +163,12 @@ read_pause_seq() {
   {
     IFS= read -r seq || return 1
     IFS= read -r epoch || return 1
-    IFS= read -r extra && return 1
-    true
+    # A third read that returns data, with or without a newline, is trailing
+    # junk. EOF with an empty buffer is the end of a two-line file.
+    extra=""
+    if IFS= read -r extra || [[ -n "$extra" ]]; then
+      return 1
+    fi
   } < "$SEQ_FILE" || return 1
   [[ "$seq" =~ ^[0-9]+$ && "$epoch" =~ ^[0-9]+$ ]] || return 1
   (( ${#seq} <= 18 && ${#epoch} <= 18 )) || return 1
@@ -209,14 +219,24 @@ sync_point() {
   IFS= read -r _ < "$go" || true
   rm -f "$reached" "$go" 2>/dev/null || true
 }
+status_now_ms() { date +%s%3N; }
+# Returns 1 when another sleep would run past the status deadline. The launch
+# hook's host timeout is 5s; a 9999ms override must not outlive that budget.
 seq_retry_sleep() {
-  local ms="${CLAUDE_EXECUTION_PAUSE_SEQ_RETRY_MS:-20}"
+  local ms="${CLAUDE_EXECUTION_PAUSE_SEQ_RETRY_MS:-20}" now left
   [[ "$ms" =~ ^[0-9]{1,4}$ ]] || ms=20
-  (( 10#$ms == 0 )) && return 0
-  if (( 10#$ms < 1000 )); then
-    sleep "0.$(printf '%03d' "$((10#$ms))")"
+  ms=$((10#$ms))
+  (( ms == 0 )) && return 0
+  if [[ -n "${STATUS_DEADLINE_MS:-}" ]]; then
+    now="$(status_now_ms)" || return 1
+    [[ "$now" =~ ^[0-9]+$ ]] || return 1
+    left=$((STATUS_DEADLINE_MS - 10#$now))
+    (( left > ms )) || return 1
+  fi
+  if (( ms < 1000 )); then
+    sleep "0.$(printf '%03d' "$ms")"
   else
-    sleep "$((10#$ms / 1000))"
+    sleep "$((ms / 1000))"
   fi
 }
 # Odd and older than the stale window. A live writer holds the state lock for
@@ -256,11 +276,58 @@ recover_stale_odd() {
 [[ -f "$LOCK_LIB" ]] || { echo "execution-pause.sh: state-lock.sh unavailable" >&2; exit 5; }
 # shellcheck source=state-lock.sh
 source "$LOCK_LIB"
+write_pause_intent() {
+  local tmp now
+  now="$(date +%s)" || return 1
+  [[ "$now" =~ ^[0-9]+$ ]] || return 1
+  prepare_seq_dir || return 1
+  tmp="$(mktemp "$SEQ_DIR/.pause-intent.XXXXXX")" || return 1
+  printf '%s\n%s\n' "$SESSION_ID" "$now" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$INTENT_FILE" || { rm -f "$tmp"; return 1; }
+  PAUSE_INTENT_OWNED=1
+}
+clear_pause_intent() {
+  [[ "$PAUSE_INTENT_OWNED" == 1 ]] || return 0
+  rm -f "$INTENT_FILE" 2>/dev/null || true
+  PAUSE_INTENT_OWNED=0
+}
+# 0 when a fresh intent file is present. A missing file is not pending. An
+# unreadable epoch fails closed (pending). A stale epoch is not pending.
+intent_is_pending() {
+  local sid="" epoch="" now stale
+  [[ -f "$INTENT_FILE" && ! -L "$INTENT_FILE" ]] || return 1
+  {
+    IFS= read -r sid || return 0
+    IFS= read -r epoch || return 0
+  } < "$INTENT_FILE" || return 0
+  [[ "$sid" == "$SESSION_ID" && "$epoch" =~ ^[0-9]+$ ]] || return 0
+  stale="${CLAUDE_EXECUTION_PAUSE_SEQ_STALE_S:-30}"
+  [[ "$stale" =~ ^[0-9]+$ ]] || stale=30
+  now="$(date +%s)" || return 0
+  [[ "$now" =~ ^[0-9]+$ ]] || return 0
+  (( 10#$now - 10#$epoch >= 10#$stale )) && return 1
+  return 0
+}
+if [[ "$MODE" == activate ]]; then
+  write_pause_intent || {
+    echo "execution-pause.sh: could not record the pending activation" >&2
+    exit 5
+  }
+  trap 'clear_pause_intent' EXIT
+fi
 if [[ "$MODE" != status ]]; then
   state_lock_acquire "$STATE_FILE" || exit $?
   # Close an open generation BEFORE releasing the lock. Replacing the trap
   # state_lock_acquire just installed is required: its own trap releases first.
-  trap 'close_pause_transition; state_lock_release' EXIT
+  trap 'clear_pause_intent; close_pause_transition; state_lock_release' EXIT
+  if [[ "$MODE" == activate ]]; then
+    # Lock held, generation still even, marker not published (issue #2587).
+    sync_point activate:after-lock
+    begin_transition || {
+      echo "execution-pause.sh: could not open the pause generation" >&2
+      exit 5
+    }
+  fi
 fi
 
 read_end_proof() {
@@ -333,6 +400,7 @@ legacy_resume_scope() {
 
 legacy_launch_held() {
   local scope binding legacy recorded current tasks_path tasks legacy_hash legacy_path active
+  local saved_seq before after leg1 leg2
   scope="$(legacy_launch_scope_path "$SESSION_ID")" || return 1
   binding="$(session_state --raw-path --get-json "$scope")" || return 1
   [[ "$binding" != null ]] || return 1
@@ -350,12 +418,25 @@ legacy_launch_held() {
   ' <<< "$tasks")" || return 0
   [[ "$active" == true ]] || return 1
   legacy_hash="$(scope_hash "$legacy")" || return 0
+  # The legacy scope has its own generation. An odd or changed value means
+  # that activation has the lock and has not finished publishing. A held
+  # state lock by itself is not a pause: other writers share it.
+  saved_seq="$SEQ_FILE"
+  SEQ_FILE="$SEQ_DIR/claude-execution-pause-seq-$legacy_hash"
+  before="$(read_pause_seq)" || { SEQ_FILE="$saved_seq"; return 0; }
+  read -r leg1 _ <<<"$before" || { SEQ_FILE="$saved_seq"; return 0; }
+  if (( 10#$leg1 % 2 == 1 )); then SEQ_FILE="$saved_seq"; return 0; fi
   if [[ -e "$MARKER_DIR/claude-execution-pause-v2-$legacy_hash" ||
         -L "$MARKER_DIR/claude-execution-pause-v2-$legacy_hash" ]]; then
+    SEQ_FILE="$saved_seq"
     return 0
   fi
-  legacy_path="$(pause_path "$legacy")" || return 0
-  active="$(session_state --raw-path --get-json "$legacy_path.active")" || return 0
+  legacy_path="$(pause_path "$legacy")" || { SEQ_FILE="$saved_seq"; return 0; }
+  active="$(session_state --raw-path --get-json "$legacy_path.active")" || { SEQ_FILE="$saved_seq"; return 0; }
+  after="$(read_pause_seq)" || { SEQ_FILE="$saved_seq"; return 0; }
+  SEQ_FILE="$saved_seq"
+  read -r leg2 _ <<<"$after" || return 0
+  if [[ "$leg1" != "$leg2" ]] || (( 10#$leg2 % 2 == 1 )); then return 0; fi
   [[ "$active" != false && "$active" != null ]]
 }
 
@@ -367,11 +448,8 @@ case "$MODE" in
     legacy_resume_scope || exit $?
     ;;
   activate)
-    begin_transition || {
-      echo "execution-pause.sh: could not open the pause generation" >&2
-      exit 5
-    }
-    # Lock held, generation odd, marker not published yet (issue #2587, case 1).
+    # Generation was opened as soon as the lock was held. Marker not published
+    # yet (issue #2587, case 1).
     sync_point activate:after-odd
     NOW="$(date -u +%FT%TZ)"
     DEADLINE_EPOCH=$(( $(date -u +%s) + WINDOW * 60 ))
@@ -415,6 +493,7 @@ case "$MODE" in
       echo "execution-pause.sh: could not close the pause generation" >&2
       exit 5
     }
+    clear_pause_intent
     state_lock_release
     ;;
   clear)
@@ -477,15 +556,20 @@ case "$MODE" in
     # lock is free, so launches are not blocked forever.
     STATUS_RETRIES="${CLAUDE_EXECUTION_PAUSE_SEQ_RETRIES:-8}"
     [[ "$STATUS_RETRIES" =~ ^[1-9][0-9]?$ ]] || STATUS_RETRIES=8
+    STATUS_BUDGET_MS=4000
+    if [[ "${CLAUDE_STATE_LOCK_TIMEOUT:-}" =~ ^[1-4]$ ]]; then
+      STATUS_BUDGET_MS=$((10#$CLAUDE_STATE_LOCK_TIMEOUT * 1000))
+    fi
+    STATUS_DEADLINE_MS=$(( $(status_now_ms) + STATUS_BUDGET_MS ))
     STATUS_ATTEMPT=0
     while (( STATUS_ATTEMPT < STATUS_RETRIES )); do
       STATUS_ATTEMPT=$((STATUS_ATTEMPT + 1))
       if ! SEQ_CUR="$(read_pause_seq)"; then
-        (( STATUS_ATTEMPT < STATUS_RETRIES )) && seq_retry_sleep
+        seq_retry_sleep || break
         continue
       fi
       read -r SEQ1 SEQ_EPOCH <<<"$SEQ_CUR" || {
-        (( STATUS_ATTEMPT < STATUS_RETRIES )) && seq_retry_sleep
+        seq_retry_sleep || break
         continue
       }
       if (( 10#$SEQ1 % 2 == 1 )); then
@@ -493,11 +577,13 @@ case "$MODE" in
           recover_stale_odd "$SEQ1" || true
           continue
         fi
-        (( STATUS_ATTEMPT < STATUS_RETRIES )) && seq_retry_sleep
+        seq_retry_sleep || break
         continue
       fi
       RC=0
-      VALUE="$(session_state --raw-path --get "$PATH_EXPR.active" 2>/dev/null)" || RC=$?
+      VALUE="$(session_state --raw-path --get-json "$PATH_EXPR.active" 2>/dev/null)" || RC=$?
+      # Case 4b pauses here, after the state read and before the marker read.
+      sync_point status:after-state
       MARKER_ON=0
       [[ -f "$MARKER" ]] && MARKER_ON=1
       LEGACY_ON=0
@@ -510,21 +596,22 @@ case "$MODE" in
       # Case 4 pauses here, after the snapshot and before the second read.
       sync_point status:after-snapshot
       if ! SEQ_CUR="$(read_pause_seq)"; then
-        (( STATUS_ATTEMPT < STATUS_RETRIES )) && seq_retry_sleep
+        seq_retry_sleep || break
         continue
       fi
       read -r SEQ2 _ <<<"$SEQ_CUR" || {
-        (( STATUS_ATTEMPT < STATUS_RETRIES )) && seq_retry_sleep
+        seq_retry_sleep || break
         continue
       }
       if [[ "$SEQ1" != "$SEQ2" ]] || (( 10#$SEQ2 % 2 == 1 )); then
-        (( STATUS_ATTEMPT < STATUS_RETRIES )) && seq_retry_sleep
+        seq_retry_sleep || break
         continue
       fi
       # A surviving marker is authoritative. Clear writes active=false before
       # removing the marker; if removal fails, launches stay blocked.
       if [[ "$MARKER_ON" == 1 || "$LEGACY_ON" == 1 ]]; then printf 'active\n'; exit 0; fi
       if [[ "$RC" -eq 0 && "$VALUE" == true ]]; then printf 'active\n'; exit 0; fi
+      if intent_is_pending; then printf 'active\n'; exit 0; fi
       if [[ "$RC" -eq 0 && ( "$VALUE" == false || "$VALUE" == null ) ]]; then
         printf 'inactive\n'
         exit 0
