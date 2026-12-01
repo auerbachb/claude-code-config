@@ -204,11 +204,81 @@ PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); p
   >"$PGDATA/server.log" 2>&1 &
 PG_PID=$!
 
+# The chosen port is released before postgres binds, so pg_isready can succeed
+# against a different listener. Accept the port only when this server holds it.
+port_is_ours() {
+  python3 - "$PORT" "$PG_PID" <<'PY'
+import os, socket, sys
+port, pid = int(sys.argv[1]), int(sys.argv[2])
+
+def listen_inodes(port):
+    path = "/proc/net/tcp"
+    try:
+        handle = open(path, encoding="utf-8")
+    except OSError:
+        return None
+    found = set()
+    with handle:
+        next(handle, None)
+        for line in handle:
+            parts = line.split()
+            if len(parts) < 10:
+                continue
+            local, state, inode = parts[1], parts[3], parts[9]
+            try:
+                addr_hex, port_hex = local.split(":")
+                if int(port_hex, 16) != port or state != "0A":
+                    continue
+                addr = socket.inet_ntoa(bytes.fromhex(addr_hex)[::-1])
+            except (ValueError, OSError):
+                continue
+            if addr == "127.0.0.1":
+                found.add(inode)
+    return found
+
+def pid_inodes(pid):
+    found = set()
+    folder = "/proc/%d/fd" % pid
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return found
+    for name in names:
+        try:
+            target = os.readlink(os.path.join(folder, name))
+        except OSError:
+            continue
+        if target.startswith("socket:[") and target.endswith("]"):
+            found.add(target[len("socket:["):-1])
+    return found
+
+def lsof_owns(port, pid):
+    import shutil
+    import subprocess
+    if not shutil.which("lsof"):
+        return False
+    try:
+        proc = subprocess.run(
+            ["lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-Fp"],
+            capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    owners = set()
+    for line in proc.stdout.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            owners.add(int(line[1:]))
+    return owners == {pid}
+
+inodes = listen_inodes(port)
+if inodes is None:
+    sys.exit(0 if lsof_owns(port, pid) else 1)
+sys.exit(0 if inodes and inodes <= pid_inodes(pid) else 1)
+PY
+}
+
 LAUNCHER_PID=$PPID
 REGISTRY=$(registry_file) || die "HOME is unset and THROWAWAY_PG_REGISTRY was not given"
-if command -v setsid >/dev/null 2>&1; then
-  setsid python3 - "$LAUNCHER_PID" "$$" "$PG_PID" "$PGDATA" "$REGISTRY" "$SCRATCH" "$WATCH_INTERVAL" \
-    >/dev/null 2>&1 <<'PY' &
+cat >"$PGDATA/watchdog.py" <<'PY'
 import json, os, signal, sys, time
 launcher, wrapper, server, datadir, registry, scratch, interval = sys.argv[1:]
 launcher, wrapper, server = int(launcher), int(wrapper), int(server)
@@ -305,17 +375,32 @@ if alive(server):
 remove_tree()
 drop_registry()
 PY
-  WATCH_PID=$!
-fi
+[[ -s $PGDATA/watchdog.py ]] || exit 1
+# setsid detaches the watchdog into its own session. macOS often has no setsid
+# binary; nohup is the same watchdog, and it survives SIGHUP when the wrapper
+# is killed before its own cleanup can run.
+start_watchdog() {
+  if command -v setsid >/dev/null 2>&1; then
+    exec setsid "$@"
+  fi
+  exec nohup "$@"
+}
+start_watchdog python3 "$PGDATA/watchdog.py" "$LAUNCHER_PID" "$$" "$PG_PID" "$PGDATA" "$REGISTRY" "$SCRATCH" "$WATCH_INTERVAL" \
+  >/dev/null 2>&1 &
+WATCH_PID=$!
 
 ready=0
 for _try in $(seq 1 "$READY_TRIES"); do
-  if "$ISREADY" -h 127.0.0.1 -p "$PORT" -q; then
-    ready=1
-    break
-  fi
   if ! kill -0 "$PG_PID" 2>/dev/null; then
     printf 'with-throwaway-pg: server exited during startup\n' >&2
+    exit 1
+  fi
+  if "$ISREADY" -h 127.0.0.1 -p "$PORT" -q; then
+    if port_is_ours; then
+      ready=1
+      break
+    fi
+    printf 'with-throwaway-pg: port %s is not this server\n' "$PORT" >&2
     exit 1
   fi
   sleep 0.1

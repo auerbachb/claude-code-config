@@ -53,22 +53,105 @@ mkdir -p "$data"
 printf 'stub\n' >"$data/PG_VERSION"
 EOF
   cat >"$bin/postgres" <<'EOF'
-#!/bin/bash
-data=""
-while [[ $# -gt 0 ]]; do
-  if [[ $1 == -D ]]; then data=$2; shift 2; continue; fi
-  shift
-done
-[[ -n $data ]] || exit 1
-printf '%s\n' "$$" >>"${THROWAWAY_PG_STUB_PIDFILE:?}"
-printf '%s\n' "$$" >"$data/postmaster.pid"
-trap 'rm -f "$data/postmaster.pid"; exit 0' TERM INT
-trap '' HUP
-while true; do sleep 0.2; done
+#!/usr/bin/env python3
+import os, signal, socket, sys, time
+args = sys.argv[1:]
+data = port = None
+index = 0
+while index < len(args):
+    if args[index] == "-D" and index + 1 < len(args):
+        data = args[index + 1]
+        index += 2
+        continue
+    if args[index] == "-p" and index + 1 < len(args):
+        port = int(args[index + 1])
+        index += 2
+        continue
+    index += 1
+if not data or port is None:
+    sys.exit(1)
+pidfile = os.environ["THROWAWAY_PG_STUB_PIDFILE"]
+foreign = os.environ.get("THROWAWAY_PG_STUB_FOREIGN_LISTENER") == "1"
+child = 0
+
+def stop(signum, frame):
+    try:
+        os.remove(os.path.join(data, "postmaster.pid"))
+    except OSError:
+        pass
+    if child > 0:
+        try:
+            os.kill(child, signal.SIGTERM)
+        except OSError:
+            pass
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+os.makedirs(data, exist_ok=True)
+with open(os.path.join(data, "postmaster.pid"), "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()) + "\n")
+
+def listen(bound):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", bound))
+    sock.listen(16)
+    return sock
+
+held = None
+if foreign:
+    read_fd, write_fd = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(read_fd)
+        try:
+            held = listen(port)
+        except OSError:
+            os._exit(1)
+        os.write(write_fd, b"1")
+        os.close(write_fd)
+        while True:
+            time.sleep(3600)
+    os.close(write_fd)
+    with open(pidfile, "a", encoding="utf-8") as handle:
+        handle.write(str(child) + "\n")
+        handle.write(str(os.getpid()) + "\n")
+    if os.read(read_fd, 1) != b"1":
+        sys.exit(1)
+    os.close(read_fd)
+else:
+    try:
+        held = listen(port)
+    except OSError:
+        sys.exit(1)
+    with open(pidfile, "a", encoding="utf-8") as handle:
+        handle.write(str(os.getpid()) + "\n")
+while True:
+    time.sleep(0.2)
 EOF
   cat >"$bin/pg_isready" <<'EOF'
-#!/bin/bash
-exit 0
+#!/usr/bin/env python3
+import socket, sys
+port = None
+args = sys.argv[1:]
+index = 0
+while index < len(args):
+    if args[index] == "-p" and index + 1 < len(args):
+        port = int(args[index + 1])
+        index += 2
+        continue
+    index += 1
+if port is None:
+    sys.exit(2)
+sock = socket.socket()
+sock.settimeout(0.2)
+try:
+    sock.connect(("127.0.0.1", port))
+except OSError:
+    sys.exit(1)
+sys.exit(0)
 EOF
   cat >"$bin/pg_ctl" <<'EOF'
 #!/bin/bash
@@ -125,6 +208,26 @@ alive "$last" && fail "postgres stub survived a successful command"
 grep -v '^[[:space:]]*#' "$WRAP" | grep -q 'pg_ctl' && fail "wrapper invokes pg_ctl"
 ok "wrapper runs the command, keeps postgres as its child, and removes it on success"
 
+# --- a different process already listening must not receive DATABASE_URL ----
+SCRATCH="$TMP/pad-foreign"
+mkdir -p "$SCRATCH"
+: >"$THROWAWAY_PG_REGISTRY"
+rm -f "$TMP/stolen-url"
+THROWAWAY_PG_STUB_FOREIGN_LISTENER=1 bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-foreign-2278" -- \
+  bash -c 'printf "%s" "$DATABASE_URL" > "$1"' _ "$TMP/stolen-url" >"$TMP/stolen.out" 2>"$TMP/stolen.err"
+rc=$?
+[[ $rc -ne 0 ]] || fail "a foreign listener was treated as this server (rc $rc)"
+[[ ! -e $TMP/stolen-url ]] || fail "command received DATABASE_URL for a different listener: $(cat "$TMP/stolen-url")"
+grep -q 'not this server' "$TMP/stolen.err" || fail "foreign listener error was $(cat "$TMP/stolen.err")"
+wait_for 30 scratch_clear "$SCRATCH" || fail "data directory survived a foreign listener"
+[[ ! -s $THROWAWAY_PG_REGISTRY ]] || fail "registry kept a server the wrapper did not own"
+server_before=$(tail -n 1 "$PIDFILE")
+foreign_before=$(tail -n 2 "$PIDFILE" | head -n 1)
+[[ $server_before != "$foreign_before" ]] || fail "foreign listener pid was not recorded"
+alive "$server_before" && fail "postgres stub survived the foreign-listener failure"
+alive "$foreign_before" && fail "foreign listener survived the foreign-listener failure"
+ok "a port owned by another process is not handed to the command"
+
 # --- wrapper: failure still removes the server ------------------------------
 SCRATCH="$TMP/pad-fail"
 mkdir -p "$SCRATCH"
@@ -168,6 +271,39 @@ wait_for 50 scratch_clear "$SCRATCH" || fail "data directory survived SIGKILL of
 alive "$server_before" && fail "postgres stub survived SIGKILL of the wrapper"
 kill -TERM "$(cat "$TMP/kill-cmd.pid")" 2>/dev/null || true
 ok "watchdog removes the server after the wrapper is killed with SIGKILL"
+
+# --- the same watchdog runs when the setsid binary is absent ----------------
+NOSID="$TMP/nosetsid"
+mkdir -p "$NOSID"
+for dir in /usr/local/bin /usr/bin /bin; do
+  [[ -d $dir ]] || continue
+  for src in "$dir"/*; do
+    base=$(basename "$src")
+    [[ $base == setsid ]] && continue
+    [[ -e $NOSID/$base ]] && continue
+    ln -s "$src" "$NOSID/$base" 2>/dev/null || true
+  done
+done
+PATH="$NOSID" command -v setsid >/dev/null 2>&1 && fail "setsid is still visible to the nohup fallback"
+PATH="$NOSID" command -v nohup >/dev/null 2>&1 || fail "nohup is not available for the setsid fallback"
+SCRATCH="$TMP/pad-nosetsid"
+mkdir -p "$SCRATCH"
+: >"$THROWAWAY_PG_REGISTRY"
+PATH="$NOSID" bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-nosetsid-2278" -- \
+  bash -c 'echo $$ > "$1"; exec sleep 30' _ "$TMP/nosetsid-cmd.pid" >"$TMP/nosetsid.out" 2>"$TMP/nosetsid.err" &
+wrap_nosid=$!
+note_pid "$wrap_nosid"
+wait_for 50 test -s "$TMP/nosetsid-cmd.pid" || fail "command did not start before SIGKILL without setsid ($(cat "$TMP/nosetsid.err"))"
+note_pid "$(cat "$TMP/nosetsid-cmd.pid")"
+server_before=$(tail -n 1 "$PIDFILE")
+kill -KILL "$wrap_nosid" 2>/dev/null || true
+wait "$wrap_nosid" 2>/dev/null || true
+wait_for 50 scratch_clear "$SCRATCH" || fail "data directory survived SIGKILL when setsid was absent ($(cat "$TMP/nosetsid.err"))"
+alive "$server_before" && fail "postgres stub survived SIGKILL when setsid was absent"
+kill -TERM "$(cat "$TMP/nosetsid-cmd.pid")" 2>/dev/null || true
+grep -q 'exec setsid' "$WRAP" || fail "setsid path was dropped"
+grep -q 'exec nohup' "$WRAP" || fail "nohup fallback is missing"
+ok "watchdog removes the server after SIGKILL when setsid is unavailable"
 
 # --- wrapper: launcher death stops the server --------------------------------
 SCRATCH="$TMP/pad-parent"
