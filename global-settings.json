@@ -100,10 +100,10 @@
       "Grep(**/__generated__/**)"
     ]
   },
-  "model": "opus",
+  "model": "sonnet",
   "env": {
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "opus"
+    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"
   },
   "statusLine": {
     "type": "command",
