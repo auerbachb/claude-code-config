@@ -79,7 +79,7 @@
 #             `status: "open"` and a non-null `chip_task_id` (chip-launching.md
 #             "Cross-skill chip visibility"), TWICE narrowed (see OFFER LIVENESS
 #             below). `chip_task_id` holds either a locally-generated offer token
-#             (inline-run offer) or a spawn_task task_id (on-request chip) —
+#             (inline-run offer) or a live card tool task_id (on-request chip) —
 #             both count equally as pending offered work. One offer token is one
 #             unit of pending work however many issues it covers.
 #             This source is kept alongside the registry for backward compat.

@@ -125,7 +125,7 @@ Then, by answer:
 
 - **`inline`** — run Step 9c's **On yes** acceptance block with `USER_ACCEPTED=true`, the `/subagent` invocation, and the post-success receipt, unchanged. The recorded `inline` answer is the user's yes.
 - **`declined`** — the write above already cleared the offer tokens, as Step 9c's decline does, and recorded this parent on `.epic_declined`. The decline applies to this parent only; a later, different epic parent gets its own question. Leave everything filed; `/pm epic #{N}` in a new thread is still the way to run this parent later.
-- **`thread`** — the write cleared this offer's inline stamps. Load `offer:handoff` with `HANDOFF_EPIC_PARENT={N}` and follow it from its cap check: reservation, frozen payload, `spawn_task` or printed block. Its payload is the epic variant (that module). The user's pick is the explicit request that module requires.
+- **`thread`** — the write cleared this offer's inline stamps. Load `offer:handoff` with `HANDOFF_EPIC_PARENT={N}` and follow it from its cap check: reservation, frozen payload, the live card tool or a printed block. Its payload is the epic variant (that module). The user's pick is the explicit request that module requires.
 
 ## 5. Recovery
 
