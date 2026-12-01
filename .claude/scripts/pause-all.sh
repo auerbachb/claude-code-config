@@ -1,0 +1,721 @@
+#!/usr/bin/env bash
+# pause-all.sh — One /pause --all reaches every active thread on this computer (issue #2631).
+# catalog: session-state-locking — Discover every active session across repos, pause each one, and report any session whose stop is not confirmed
+#
+# PURPOSE
+#   Plain /pause arms the launch gate and stops work for the invoking session
+#   only. Its only repo-wide effect is .repos[<repo>].refill.paused. /pause --all
+#   is the machine-wide form: every active session in every repo on this
+#   computer gets its own pause — its own launch gate, its own refill pause,
+#   and its own .pauses[<session>] record. A session that cannot be reached, or
+#   whose stop cannot be confirmed, is reported as not confirmed and is never
+#   counted as paused. The verdict is incomplete when any such session exists.
+#
+# PROOF
+#   Only a live operator command writes an order. --dispatch and --stage require
+#   both --live and PAUSE_ALL_LIVE=1, which the /pause skill exports only when
+#   the user typed /pause --all in that turn. --from-text always refuses and
+#   writes nothing, including when the text quotes a real generation. --apply
+#   honors only the current on-disk order: it recomputes the proof from the
+#   nonce stored in that file and refuses a mismatch, a generation that is not
+#   current, a superseded order, a session that is not a target, and a second
+#   apply of the same generation (a replay writes nothing).
+#
+# DISCOVERY
+#   --sessions PATH accepts the list_sessions shapes (a bare array, or an object
+#   with sessions, data, or results). With no --sessions, the registry under
+#   the pause-all directory is the source. Archived sessions are not active.
+#   A session marked reachable:false is named and not paused.
+#
+# USAGE
+#   pause-all.sh --register --session ID --repo owner/name [--thread TITLE]
+#                [--idle] [--unreachable] [--task ID[:live|stopped]]
+#   pause-all.sh --discover [--sessions PATH]
+#   pause-all.sh --stage --live --session ID [--window-minutes N] [--sessions PATH]
+#   pause-all.sh --dispatch --live --session ID [--window-minutes N]
+#                [--sessions PATH] [--repo owner/name] [--json]
+#   pause-all.sh --apply --session ID [--generation G]
+#   pause-all.sh --from-text --session ID [--text STRING]
+#   pause-all.sh --confirm-stops --session ID
+#   pause-all.sh --pending --session ID
+#   pause-all.sh --report [--generation G] [--json]
+#   pause-all.sh --list [--json]
+#   pause-all.sh --resume --session ID [--resume-refill]
+#   pause-all.sh --plain --session ID --repo owner/name [--window-minutes N]
+#   pause-all.sh --help
+#
+# EXIT STATUS
+#   0  finished. A dispatch whose verdict is incomplete still exits 0; the
+#      report carries the verdict. A replayed --apply exits 0 and writes nothing.
+#   2  usage error
+#   4  refused (forged, stale, superseded, text-borne, or not a target).
+#      Nothing was written.
+#   5  jq or a sibling helper is missing
+#
+# ENVIRONMENT
+#   PAUSE_ALL_LIVE=1      Required together with --live.
+#   CLAUDE_PAUSE_ALL_DIR  State directory (default ~/.claude/pause-all).
+#   HOME                  session-state.json and the default state directory.
+#
+# Mechanism: .claude/reference/pause-all.md
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SESSION_STATE_SH="$SCRIPT_DIR/session-state.sh"
+EXECUTION_PAUSE_SH="$SCRIPT_DIR/execution-pause.sh"
+
+print_help() {
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; n = 1; next } { exit } END { exit(n ? 0 : 1) }' "$0" ||
+    { printf '%s: --help header extraction produced no output\n' "$0" >&2; exit 70; }
+}
+
+die_usage() { printf 'pause-all.sh: %s\n' "$1" >&2; printf 'Run with --help for usage.\n' >&2; exit 2; }
+die_helper() { printf 'pause-all.sh: %s\n' "$1" >&2; exit 5; }
+
+command -v jq >/dev/null 2>&1 || die_helper "jq is required"
+[[ -x "$SESSION_STATE_SH" ]] || die_helper "session-state.sh unavailable"
+[[ -x "$EXECUTION_PAUSE_SH" ]] || die_helper "execution-pause.sh unavailable"
+
+MODE=""
+SESSION_ID=""
+REPO_OPT=""
+THREAD_OPT=""
+SESSIONS_PATH=""
+WINDOW="15"
+GENERATION_OPT=""
+TEXT_OPT=""
+JSON=0
+LIVE_FLAG=0
+IDLE_FLAG=0
+UNREACHABLE_FLAG=0
+RESUME_REFILL=0
+TASKS_JSON='[]'
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) print_help; exit 0 ;;
+    --json) JSON=1; shift ;;
+    --live) LIVE_FLAG=1; shift ;;
+    --idle) IDLE_FLAG=1; shift ;;
+    --unreachable) UNREACHABLE_FLAG=1; shift ;;
+    --resume-refill) RESUME_REFILL=1; shift ;;
+    --register|--discover|--stage|--dispatch|--apply|--from-text|--confirm-stops|--pending|--report|--list|--resume|--plain)
+      [[ -z "$MODE" ]] || die_usage "only one mode may be supplied"
+      MODE="${1#--}"; shift ;;
+    --session|--repo|--thread|--sessions|--window-minutes|--generation|--text|--task)
+      [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "$1 requires a value"
+      key="$1"; value="$2"; shift 2
+      case "$key" in
+        --session) SESSION_ID="$value" ;;
+        --repo) REPO_OPT="$value" ;;
+        --thread) THREAD_OPT="$value" ;;
+        --sessions) SESSIONS_PATH="$value" ;;
+        --window-minutes) WINDOW="$value" ;;
+        --generation) GENERATION_OPT="$value" ;;
+        --text) TEXT_OPT="$value" ;;
+        --task)
+          tid="${value%%:*}"
+          tstatus="${value#*:}"
+          [[ "$tstatus" == "$value" ]] && tstatus="live"
+          [[ "$tid" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]] || die_usage "bad --task id"
+          case "$tstatus" in live|running|stopped|stopping) ;; *) die_usage "bad --task status" ;; esac
+          TASKS_JSON="$(jq -c --arg id "$tid" --arg status "$tstatus" '. + [{id:$id,status:$status}]' <<<"$TASKS_JSON")" || die_helper "could not record --task"
+          ;;
+      esac ;;
+    *) die_usage "unknown argument: $1" ;;
+  esac
+done
+
+[[ -n "$MODE" ]] || die_usage "no mode supplied"
+
+# Text is never a command, whatever else was passed with it.
+if [[ "$MODE" == "from-text" ]]; then
+  exit 4
+fi
+
+STATE_DIR="${CLAUDE_PAUSE_ALL_DIR:-${HOME:-}/.claude/pause-all}"
+[[ -n "$STATE_DIR" ]] || die_usage "HOME is unset and CLAUDE_PAUSE_ALL_DIR is unset"
+REGISTRY_DIR="$STATE_DIR/registry"
+ORDERS_DIR="$STATE_DIR/orders"
+RECEIPTS_DIR="$STATE_DIR/receipts"
+CURRENT="$STATE_DIR/current.json"
+
+sha256_text() {
+  local digest=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(printf '%s' "$1" | sha256sum | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    digest="$(printf '%s' "$1" | shasum -a 256 | awk '{print $1}')"
+  fi
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$digest"
+}
+
+rand_hex() {
+  local n="$1" hex=""
+  hex="$(od -An -N"$n" -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')" || return 1
+  [[ "$hex" =~ ^[0-9a-f]+$ ]] || return 1
+  printf '%s' "$hex"
+}
+
+valid_repo() {
+  local repo="$1"
+  [[ "$repo" =~ ^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$ ]]
+}
+
+valid_session() {
+  local sid="$1"
+  [[ "$sid" =~ ^[A-Za-z0-9_.:-]{1,256}$ ]]
+}
+
+sanitize() {
+  local s="$1"
+  printf '%s' "${s//[^[:alnum:]_.-]/_}"
+}
+
+normalize_window() {
+  local raw="$1" trimmed
+  [[ "$raw" =~ ^[0-9]+$ ]] || die_usage "--window-minutes requires a non-negative integer"
+  trimmed="${raw#"${raw%%[!0]*}"}"
+  trimmed="${trimmed:-0}"
+  (( ${#trimmed} < 4 )) || { (( ${#trimmed} == 4 )) && [[ "$trimmed" < 1441 ]]; } ||
+    die_usage "--window-minutes must not exceed 1440"
+  WINDOW=$((10#$trimmed))
+}
+
+require_live() {
+  [[ "$LIVE_FLAG" == 1 && "${PAUSE_ALL_LIVE:-}" == 1 ]] || exit 4
+}
+
+ss() { "$SESSION_STATE_SH" --raw-path "$@"; }
+
+atomic_write() {
+  local dest="$1" body="$2" tmp
+  mkdir -p "$(dirname "$dest")" || return 1
+  tmp="$(mktemp "$(dirname "$dest")/.tmp.XXXXXX")" || return 1
+  printf '%s\n' "$body" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dest"
+}
+
+normalize_listing() {
+  jq -c '
+    def entries:
+      if type == "array" then .
+      elif type == "object" and ((.sessions // .data // .results) | type) == "array" then (.sessions // .data // .results)
+      elif type == "object" and ((.session_id // .id // .sessionId // .uuid) != null) then [.]
+      else [] end;
+    def sid:
+      (.id // .session_id // .sessionId // .uuid // "") | tostring
+      | sub("^(local_|remote_|cloud_|session_)"; "");
+    def repo:
+      (.repo // .repository // .repo_key // "") | tostring | ascii_downcase;
+    def thread:
+      (.thread // .title // .name // .summary // "") | tostring;
+    def archived:
+      (.isArchived == true)
+      or ((.status // .state // "") | ascii_downcase == "archived")
+      or ((.status // .state // "") | ascii_downcase == "ended")
+      or ((.status // .state // "") | ascii_downcase == "closed");
+    def reachable:
+      if .reachable == false then false
+      elif ((.status // .state // "") | ascii_downcase) == "unreachable" then false
+      elif ((.status // .state // "") | ascii_downcase) == "offline" then false
+      else true end;
+    def idle:
+      if .idle == true then true
+      elif ((.status // .state // "") | ascii_downcase) == "idle" then true
+      elif (.tasks | type) != "array" then true
+      elif (.tasks | length) == 0 then true
+      else false end;
+    def tasks:
+      if (.tasks | type) == "array" then
+        [.tasks[]? | select(type == "object") |
+          {id: (.id // .task_id // "" | tostring),
+           status: (.status // "live" | tostring | ascii_downcase)}]
+      else [] end;
+    [ entries[]
+      | select(type == "object")
+      | select(archived | not)
+      | . as $row
+      | ($row | sid) as $sid
+      | select($sid | test("^[A-Za-z0-9_.:-]{1,256}$"))
+      | {
+          session_id: $sid,
+          repo: ($row | repo),
+          thread: (if ($row | thread) == "" then $sid else ($row | thread) end),
+          reachable: ($row | reachable),
+          idle: ($row | idle),
+          tasks: ($row | tasks)
+        }
+    ]
+  ' "$1"
+}
+
+collect_targets() {
+  local combined='[]' file
+  if [[ -n "$SESSIONS_PATH" ]]; then
+    [[ -r "$SESSIONS_PATH" ]] || die_usage "--sessions file is not readable"
+    combined="$(normalize_listing "$SESSIONS_PATH")" || die_helper "could not read --sessions"
+  else
+    mkdir -p "$REGISTRY_DIR"
+    for file in "$REGISTRY_DIR"/*.json; do
+      [[ -e "$file" ]] || continue
+      local one
+      one="$(normalize_listing "$file")" || continue
+      combined="$(jq -c -s '.[0] + .[1]' <(printf '%s' "$combined") <(printf '%s' "$one"))" || die_helper "could not merge the registry"
+    done
+  fi
+  jq -c 'unique_by(.session_id) | sort_by(.repo, .thread, .session_id)' <<<"$combined"
+}
+
+ensure_invoker() {
+  local targets="$1" repo thread idle
+  if jq -e --arg s "$SESSION_ID" 'any(.[]; .session_id == $s)' <<<"$targets" >/dev/null; then
+    printf '%s' "$targets"
+    return 0
+  fi
+  repo="$REPO_OPT"
+  if [[ -z "$repo" && -x "$SESSION_STATE_SH" ]]; then
+    repo="$("$SESSION_STATE_SH" --repo-key 2>/dev/null || true)"
+    [[ "$repo" == "_unknown" ]] && repo=""
+  fi
+  repo="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')"
+  thread="${THREAD_OPT:-$SESSION_ID}"
+  idle=true
+  if ! valid_repo "$repo"; then
+    jq -c --arg s "$SESSION_ID" --arg thread "$thread" \
+      '. + [{session_id:$s, repo:"", thread:$thread, reachable:false, idle:true, tasks:[], reason:"repo_unknown"}]' \
+      <<<"$targets"
+    return 0
+  fi
+  jq -c --arg s "$SESSION_ID" --arg repo "$repo" --arg thread "$thread" --argjson idle "$idle" \
+    '. + [{session_id:$s, repo:$repo, thread:$thread, reachable:true, idle:$idle, tasks:[]}]' \
+    <<<"$targets"
+}
+
+proof_canonical() {
+  jq -c -S -n \
+    --arg generation "$1" \
+    --arg nonce "$2" \
+    --argjson window "$3" \
+    --argjson targets "$4" \
+    '{generation:$generation, nonce:$nonce, window_minutes:$window,
+      targets: ($targets | sort_by(.session_id, .repo) | map({session_id, repo, thread}))}'
+}
+
+write_order() {
+  local targets="$1" generation nonce created canonical proof body old_gen
+  generation="pause-all-$(date -u +%Y%m%dT%H%M%SZ)-$(rand_hex 4)" || die_helper "could not mint a generation"
+  nonce="$(rand_hex 32)" || die_helper "could not mint a nonce"
+  created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  canonical="$(proof_canonical "$generation" "$nonce" "$WINDOW" "$targets")" || die_helper "could not canonicalize the order"
+  proof="$(sha256_text "$canonical")" || die_helper "could not hash the order"
+  body="$(jq -c -n \
+    --arg generation "$generation" \
+    --arg created "$created" \
+    --arg invoker "$SESSION_ID" \
+    --arg nonce "$nonce" \
+    --arg proof "$proof" \
+    --argjson window "$WINDOW" \
+    --argjson targets "$targets" \
+    '{generation:$generation, created_at:$created, status:"open",
+      window_minutes:$window, invoker_session:$invoker, nonce:$nonce,
+      proof:$proof, targets:$targets}')" || die_helper "could not build the order"
+  mkdir -p "$ORDERS_DIR" "$RECEIPTS_DIR"
+  chmod 700 "$STATE_DIR" 2>/dev/null || true
+  if [[ -f "$CURRENT" ]]; then
+    old_gen="$(jq -r '.generation // empty' "$CURRENT" 2>/dev/null || true)"
+    if [[ -n "$old_gen" && -f "$ORDERS_DIR/$old_gen.json" ]]; then
+      local superseded
+      superseded="$(jq -c '.status = "superseded"' "$ORDERS_DIR/$old_gen.json")" || die_helper "could not supersede the previous order"
+      atomic_write "$ORDERS_DIR/$old_gen.json" "$superseded" || die_helper "could not store the superseded order"
+    fi
+  fi
+  atomic_write "$ORDERS_DIR/$generation.json" "$body" || die_helper "could not store the order"
+  atomic_write "$CURRENT" "$body" || die_helper "could not publish the current order"
+}
+
+load_current() {
+  [[ -f "$CURRENT" ]] || return 4
+  jq -e 'type == "object" and (.generation | type == "string") and (.nonce | type == "string") and (.proof | type == "string") and (.targets | type == "array") and (.window_minutes | type == "number")' \
+    "$CURRENT" >/dev/null 2>&1 || return 4
+}
+
+verify_current() {
+  local generation nonce window targets canonical proof status
+  load_current || return 4
+  generation="$(jq -r '.generation' "$CURRENT")"
+  nonce="$(jq -r '.nonce' "$CURRENT")"
+  window="$(jq -r '.window_minutes' "$CURRENT")"
+  targets="$(jq -c '.targets' "$CURRENT")"
+  status="$(jq -r '.status // "open"' "$CURRENT")"
+  [[ "$status" == "open" ]] || return 4
+  canonical="$(proof_canonical "$generation" "$nonce" "$window" "$targets")" || return 4
+  proof="$(sha256_text "$canonical")" || return 4
+  [[ "$proof" == "$(jq -r '.proof' "$CURRENT")" ]] || return 4
+  if [[ -n "$GENERATION_OPT" && "$GENERATION_OPT" != "$generation" ]]; then
+    return 4
+  fi
+  return 0
+}
+
+receipt_path() {
+  local generation="$1" sid="$2"
+  printf '%s/%s/%s.json' "$RECEIPTS_DIR" "$generation" "$(sanitize "$sid")"
+}
+
+read_receipt() {
+  local path
+  path="$(receipt_path "$1" "$2")"
+  [[ -f "$path" ]] || return 1
+  cat "$path"
+}
+
+write_receipt() {
+  local generation="$1" sid="$2" body="$3" path
+  path="$(receipt_path "$generation" "$sid")"
+  atomic_write "$path" "$body"
+}
+
+live_task_count() {
+  jq -r '[.[]? | select((.status // "live") == "live" or .status == "running" or .status == "stopping")] | length' <<<"$1"
+}
+
+write_pause_record() {
+  local repo="$1" sid="$2" window="$3" generation="$4" tasks_json="$5" now key marker body
+  key="$(sanitize "$sid")"
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  marker="$(publish_marker "$repo" "$key" "$now" "$generation")" || return 1
+  body="$(jq -c -n \
+    --arg sid "$sid" \
+    --arg now "$now" \
+    --arg marker "$marker" \
+    --arg generation "$generation" \
+    --argjson window "$window" \
+    --argjson tasks "$tasks_json" \
+    '{active:true, session_id:$sid, paused_at:$now, window_minutes:$window,
+      window_expired:false, landed:[], parked:[], monitors_stopped:[],
+      background_tasks_stopped: ($tasks | map({task_id:.id, type:"task",
+        status:(if .status == "stopped" then "stopped" else "stop_unconfirmed" end)})),
+      refill_paused:true, marker_path:$marker, resumed_at:null,
+      pause_all_generation:$generation}')" || return 1
+  ss --set ".repos[\"$repo\"].pauses[\"$key\"]=$body" >/dev/null || return 1
+}
+
+publish_marker() {
+  local repo="$1" key="$2" now="$3" generation="$4" dir tmp owner name safe tag path
+  dir="${HOME:-}/.claude/handoffs"
+  [[ -n "${HOME:-}" ]] || return 1
+  mkdir -p "$dir" || return 1
+  owner="${repo%%/*}"
+  name="${repo#*/}"
+  safe="${#owner}-${owner}-${#name}-${name}"
+  tmp="$(mktemp "$dir/.pause-marker.XXXXXX")" || return 1
+  tag="${tmp##*.pause-marker.}"
+  path="$dir/pause-$(date -u +%Y%m%dT%H%M%SZ)-${safe}-${key}-${tag}.md"
+  cat > "$tmp" <<EOF
+Repository: \`$repo\`
+Session: $key
+Paused at: $now
+Window expired: false
+Pause-all generation: $generation
+Landed: none
+Parked: none
+Refill paused: true
+EOF
+  mv -f "$tmp" "$path" || { rm -f "$tmp"; return 1; }
+  chmod 644 "$path" || true
+  printf '%s' "$path"
+}
+
+pause_refill() {
+  local repo="$1" now
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ss --set ".repos[\"$repo\"].refill={\"paused\":true,\"reason\":\"full_stop\",\"scope\":null,\"at\":\"$now\"}" >/dev/null
+}
+
+activate_gate() {
+  "$EXECUTION_PAUSE_SH" --repo "$1" --activate --session "$2" \
+    --command pause --window-minutes "$3" >/dev/null
+}
+
+apply_one() {
+  local sid="$1" generation window target repo thread idle tasks reachable live confirmed reason body key
+  verify_current || return 4
+  generation="$(jq -r '.generation' "$CURRENT")"
+  window="$(jq -r '.window_minutes' "$CURRENT")"
+  if read_receipt "$generation" "$sid" >/dev/null 2>&1; then
+    return 0
+  fi
+  target="$(jq -c --arg s "$sid" '.targets[] | select(.session_id == $s)' "$CURRENT")" || return 4
+  [[ -n "$target" ]] || return 4
+  repo="$(jq -r '.repo // ""' <<<"$target")"
+  thread="$(jq -r '.thread // .session_id' <<<"$target")"
+  idle="$(jq -r '.idle' <<<"$target")"
+  reachable="$(jq -r '.reachable' <<<"$target")"
+  tasks="$(jq -c '.tasks // []' <<<"$target")"
+  if [[ "$reachable" != "true" ]] || ! valid_repo "$repo"; then
+    reason="unreachable"
+    valid_repo "$repo" || reason="repo_unknown"
+    [[ "$reachable" == "true" ]] || reason="unreachable"
+    body="$(jq -c -n --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" --arg reason "$reason" \
+      '{session_id:$sid, repo:$repo, thread:$thread, confirmed:false, reason:$reason, applied:false}')" || return 5
+    write_receipt "$generation" "$sid" "$body" || return 5
+    return 0
+  fi
+  live="$(live_task_count "$tasks")"
+  activate_gate "$repo" "$sid" "$window" || {
+    body="$(jq -c -n --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" \
+      '{session_id:$sid, repo:$repo, thread:$thread, confirmed:false, reason:"apply_failed", applied:false}')"
+    write_receipt "$generation" "$sid" "$body" || return 5
+    return 0
+  }
+  pause_refill "$repo" || {
+    body="$(jq -c -n --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" \
+      '{session_id:$sid, repo:$repo, thread:$thread, confirmed:false, reason:"refill_failed", applied:false}')"
+    write_receipt "$generation" "$sid" "$body" || return 5
+    return 0
+  }
+  write_pause_record "$repo" "$sid" "$window" "$generation" "$tasks" || {
+    body="$(jq -c -n --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" \
+      '{session_id:$sid, repo:$repo, thread:$thread, confirmed:false, reason:"record_failed", applied:false}')"
+    write_receipt "$generation" "$sid" "$body" || return 5
+    return 0
+  }
+  if [[ "$live" != "0" ]]; then
+    confirmed=false
+    reason="stops_unconfirmed"
+  else
+    confirmed=true
+    reason="paused"
+  fi
+  body="$(jq -c -n \
+    --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" --arg reason "$reason" \
+    --argjson confirmed "$confirmed" --argjson idle "$([[ "$idle" == "true" ]] && printf true || printf false)" \
+    '{session_id:$sid, repo:$repo, thread:$thread, confirmed:$confirmed, reason:$reason,
+      applied:true, idle:$idle}')" || return 5
+  write_receipt "$generation" "$sid" "$body" || return 5
+  if [[ "$idle" != "true" && "$confirmed" == "true" ]]; then
+    printf 'paused %s %s %s\n' "$repo" "$thread" "$sid"
+  fi
+  return 0
+}
+
+report_json() {
+  local generation="${1:-}"
+  if [[ -z "$generation" ]]; then
+    [[ -f "$CURRENT" ]] || { printf '%s\n' '{"verdict":"incomplete","paused":[],"not_confirmed":[],"idle":[]}'; return 0; }
+    generation="$(jq -r '.generation' "$CURRENT")"
+  fi
+  local order="$ORDERS_DIR/$generation.json"
+  [[ -f "$order" ]] || order="$CURRENT"
+  [[ -f "$order" ]] || { printf '%s\n' '{"verdict":"incomplete","paused":[],"not_confirmed":[],"idle":[]}'; return 0; }
+  local receipt_dir="$RECEIPTS_DIR/$generation"
+  local joined='[]' file
+  if [[ -d "$receipt_dir" ]]; then
+    for file in "$receipt_dir"/*.json; do
+      [[ -e "$file" ]] || continue
+      joined="$(jq -c -s '.[0] + [.[1]]' <(printf '%s' "$joined") "$file")" || die_helper "could not read a receipt"
+    done
+  fi
+  jq -c -n --slurpfile order "$order" --argjson receipts "$joined" '
+    ($order[0].targets // []) as $targets
+    | ($receipts | map({key:.session_id, value:.}) | from_entries) as $by
+    | [ $targets[] | . as $t
+        | ($by[$t.session_id] // {confirmed:false, reason:"not_confirmed"}) as $r
+        | {session_id:$t.session_id, repo:$t.repo, thread:$t.thread,
+           idle:($t.idle // false), confirmed:($r.confirmed // false),
+           reason:(if $r.confirmed == true then "paused" else ($r.reason // "not_confirmed") end)}
+      ] as $rows
+    | {
+        verdict: (if any($rows[]; .confirmed != true) then "incomplete" else "complete" end),
+        paused: [$rows[] | select(.confirmed == true) | {repo, thread, session_id}] | sort_by(.repo, .thread, .session_id),
+        not_confirmed: [$rows[] | select(.confirmed != true) | {repo, thread, session_id, reason}] | sort_by(.repo, .thread, .session_id),
+        idle: [$rows[] | select(.idle == true and .confirmed == true) | .session_id] | sort
+      }
+  '
+}
+
+print_report() {
+  local body generation
+  generation="$(jq -r '.generation // empty' "$CURRENT" 2>/dev/null || true)"
+  body="$(report_json "$generation")" || die_helper "could not build the report"
+  if [[ "$JSON" == 1 ]]; then
+    printf '%s\n' "$body"
+    return 0
+  fi
+  printf 'verdict: %s\n' "$(jq -r '.verdict' <<<"$body")"
+  printf 'paused:\n'
+  jq -r '.paused[] | "  \(.repo)  \(.thread)  \(.session_id)"' <<<"$body"
+  printf 'not confirmed:\n'
+  jq -r '.not_confirmed[] | "  \(.repo)  \(.thread)  \(.session_id)  \(.reason)"' <<<"$body"
+}
+
+do_register() {
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  local repo
+  repo="$(printf '%s' "$REPO_OPT" | tr '[:upper:]' '[:lower:]')"
+  valid_repo "$repo" || die_usage "--register requires --repo owner/name"
+  local thread="${THREAD_OPT:-$SESSION_ID}"
+  local reachable=true idle=false
+  [[ "$UNREACHABLE_FLAG" == 1 ]] && reachable=false
+  [[ "$IDLE_FLAG" == 1 ]] && idle=true
+  if [[ "$idle" == false ]]; then
+    local n
+    n="$(jq -r 'length' <<<"$TASKS_JSON")"
+    [[ "$n" == 0 ]] && idle=true
+  fi
+  local body
+  body="$(jq -c -n \
+    --arg sid "$SESSION_ID" --arg repo "$repo" --arg thread "$thread" \
+    --argjson reachable "$reachable" --argjson idle "$idle" --argjson tasks "$TASKS_JSON" \
+    '{session_id:$sid, repo:$repo, thread:$thread, reachable:$reachable, idle:$idle, tasks:$tasks, active:true}')" || die_helper "could not build the registry entry"
+  mkdir -p "$REGISTRY_DIR"
+  atomic_write "$REGISTRY_DIR/$(sanitize "$SESSION_ID").json" "$body" || die_helper "could not write the registry"
+}
+
+do_stage() {
+  require_live
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  normalize_window "$WINDOW"
+  local targets
+  targets="$(collect_targets)"
+  targets="$(ensure_invoker "$targets")" || die_helper "could not add the invoking session"
+  write_order "$targets"
+}
+
+do_dispatch() {
+  do_stage
+  local sid
+  while IFS= read -r sid; do
+    [[ -n "$sid" ]] || continue
+    apply_one "$sid" >/dev/null || return $?
+  done < <(jq -r '.targets[].session_id' "$CURRENT")
+  print_report
+}
+
+do_confirm() {
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  verify_current || exit 4
+  local generation receipt
+  generation="$(jq -r '.generation' "$CURRENT")"
+  receipt="$(read_receipt "$generation" "$SESSION_ID")" || exit 4
+  if jq -e '.confirmed == true' <<<"$receipt" >/dev/null; then
+    return 0
+  fi
+  jq -e '.applied == true and .reason == "stops_unconfirmed"' <<<"$receipt" >/dev/null || exit 4
+  local updated repo key
+  updated="$(jq -c '.confirmed = true | .reason = "paused"' <<<"$receipt")" || exit 5
+  write_receipt "$generation" "$SESSION_ID" "$updated" || exit 5
+  repo="$(jq -r '.repo' <<<"$receipt")"
+  key="$(sanitize "$SESSION_ID")"
+  local current updated
+  current="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"].background_tasks_stopped" 2>/dev/null || printf '[]')"
+  updated="$(jq -c 'if type == "array" then map(.status = "stopped") else [] end' <<<"$current" 2>/dev/null || printf '[]')"
+  ss --set ".repos[\"$repo\"].pauses[\"$key\"].background_tasks_stopped=$updated" >/dev/null || true
+}
+
+do_pending() {
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  verify_current || return 0
+  local generation
+  generation="$(jq -r '.generation' "$CURRENT")"
+  jq -e --arg s "$SESSION_ID" 'any(.targets[]; .session_id == $s)' "$CURRENT" >/dev/null || return 0
+  if receipt="$(read_receipt "$generation" "$SESSION_ID" 2>/dev/null)" && jq -e '.confirmed == true' <<<"$receipt" >/dev/null; then
+    return 0
+  fi
+  printf '%s\n' "$generation"
+}
+
+do_list() {
+  local rows='[]' order_file generation receipt_file receipt repo key active row
+  mkdir -p "$ORDERS_DIR" "$RECEIPTS_DIR"
+  for order_file in "$ORDERS_DIR"/*.json; do
+    [[ -e "$order_file" ]] || continue
+    generation="$(jq -r '.generation // empty' "$order_file")"
+    [[ -n "$generation" && -d "$RECEIPTS_DIR/$generation" ]] || continue
+    for receipt_file in "$RECEIPTS_DIR/$generation"/*.json; do
+      [[ -e "$receipt_file" ]] || continue
+      receipt="$(cat "$receipt_file")"
+      jq -e '.confirmed == true' <<<"$receipt" >/dev/null || continue
+      repo="$(jq -r '.repo' <<<"$receipt")"
+      key="$(sanitize "$(jq -r '.session_id' <<<"$receipt")")"
+      active="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"].active" 2>/dev/null || printf 'null')"
+      [[ "$active" == "true" ]] || continue
+      row="$(jq -c --arg g "$generation" '{repo, thread, session_id, generation:$g}' <<<"$receipt")" || die_helper "could not build a list row"
+      rows="$(jq -c --argjson row "$row" '. + [$row]' <<<"$rows")" || die_helper "could not build the list"
+    done
+  done
+  rows="$(jq -c 'unique_by(.session_id) | sort_by(.repo, .thread, .session_id)' <<<"$rows")"
+  if [[ "$JSON" == 1 ]]; then
+    printf '%s\n' "$rows"
+  else
+    jq -r '.[] | "\(.repo)  \(.thread)  \(.session_id)"' <<<"$rows"
+  fi
+}
+
+do_resume() {
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  local best="" best_at="" best_receipt="" generation receipt_file receipt repo key record_active now created order_file
+  mkdir -p "$ORDERS_DIR"
+  for order_file in "$ORDERS_DIR"/*.json; do
+    [[ -e "$order_file" ]] || continue
+    generation="$(jq -r '.generation // empty' "$order_file")"
+    [[ -n "$generation" ]] || continue
+    receipt_file="$(receipt_path "$generation" "$SESSION_ID")"
+    [[ -f "$receipt_file" ]] || continue
+    receipt="$(cat "$receipt_file")"
+    jq -e '.confirmed == true' <<<"$receipt" >/dev/null || continue
+    created="$(jq -r '.created_at // ""' "$order_file")"
+    if [[ -z "$best_at" || "$created" > "$best_at" ]]; then
+      best="$generation"
+      best_at="$created"
+      best_receipt="$receipt"
+    fi
+  done
+  [[ -n "$best" ]] || exit 4
+  repo="$(jq -r '.repo' <<<"$best_receipt")"
+  key="$(sanitize "$SESSION_ID")"
+  record_active="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"].active" 2>/dev/null || printf 'null')"
+  if [[ "$record_active" == "false" ]]; then
+    return 0
+  fi
+  "$EXECUTION_PAUSE_SH" --repo "$repo" --clear --session "$SESSION_ID" >/dev/null || exit 5
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ss --set ".repos[\"$repo\"].pauses[\"$key\"].active=false" \
+     --set ".repos[\"$repo\"].pauses[\"$key\"].resumed_at=\"$now\"" >/dev/null || exit 5
+  if [[ "$RESUME_REFILL" == 1 ]]; then
+    ss --set ".repos[\"$repo\"].refill={\"paused\":false,\"reason\":null,\"scope\":null,\"at\":\"$now\"}" >/dev/null || exit 5
+  fi
+}
+
+do_plain() {
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  local repo
+  repo="$(printf '%s' "$REPO_OPT" | tr '[:upper:]' '[:lower:]')"
+  valid_repo "$repo" || die_usage "--plain requires --repo owner/name"
+  normalize_window "$WINDOW"
+  activate_gate "$repo" "$SESSION_ID" "$WINDOW" || exit 5
+  pause_refill "$repo" || exit 5
+}
+
+case "$MODE" in
+  register) do_register ;;
+  discover)
+    body="$(collect_targets)"
+    printf '%s\n' "$body"
+    ;;
+  stage) do_stage ;;
+  dispatch) do_dispatch ;;
+  apply)
+    valid_session "$SESSION_ID" || die_usage "--session is required"
+    apply_one "$SESSION_ID" || exit $?
+    ;;
+  confirm-stops) do_confirm ;;
+  pending) do_pending ;;
+  report) print_report ;;
+  list) do_list ;;
+  resume) do_resume ;;
+  plain) do_plain ;;
+  *) die_usage "unknown mode" ;;
+esac
