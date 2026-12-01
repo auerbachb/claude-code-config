@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+# with-throwaway-pg.sh — tie a throwaway Postgres to one command (issue #2278).
+# catalog: utilities — Start a throwaway Postgres as a child of this command, export DATABASE_URL, and stop and delete it when the command exits, fails, or is killed
+#
+# The server is a child of this process. It is not started with `pg_ctl start`,
+# so it is not reparented to pid 1. A watchdog also stops it when the process
+# that launched this wrapper disappears, including when this wrapper is killed
+# before its own cleanup can run. Cleanup removes the data directory and the
+# registry line on the way out.
+#
+# Usage:
+#   with-throwaway-pg.sh [--scratchpad DIR] [--session ID] -- command [args...]
+#
+# DIR is the session scratchpad (or $SCRATCHPAD_DIR). The data directory is a
+# fresh pgdata-* child of it. The command sees DATABASE_URL, THROWAWAY_PG_DATA,
+# THROWAWAY_PG_PID, and THROWAWAY_PG_PORT.
+#
+# Exit: the command's status, 129/130/143 on HUP/INT/TERM, or 2 on usage.
+# THROWAWAY_PG_INITDB, THROWAWAY_PG_SERVER, and THROWAWAY_PG_ISREADY override
+# the Postgres binaries. THROWAWAY_PG_REGISTRY overrides the registry file.
+
+set -uo pipefail
+
+INITDB=${THROWAWAY_PG_INITDB:-initdb}
+SERVER=${THROWAWAY_PG_SERVER:-postgres}
+ISREADY=${THROWAWAY_PG_ISREADY:-pg_isready}
+WATCH_INTERVAL=${THROWAWAY_PG_WATCH_INTERVAL:-0.2}
+READY_TRIES=${THROWAWAY_PG_READY_TRIES:-100}
+
+SCRATCH=${SCRATCHPAD_DIR:-}
+SESSION=${CLAUDE_SESSION_ID:-}
+PGDATA=""
+PG_PID=""
+CMD_PID=""
+WATCH_PID=""
+PORT=""
+CLEANED=0
+
+usage() {
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+die() {
+  printf 'with-throwaway-pg: %s\n' "$1" >&2
+  exit 2
+}
+
+registry_file() {
+  if [[ -n ${THROWAWAY_PG_REGISTRY:-} ]]; then
+    printf '%s\n' "$THROWAWAY_PG_REGISTRY"
+    return 0
+  fi
+  if [[ -z ${HOME:-} ]]; then
+    return 1
+  fi
+  printf '%s\n' "$HOME/.claude/throwaway-pg/servers.jsonl"
+}
+
+registry_add() {
+  local line=$1 dir file
+  file=$(registry_file) || return 0
+  dir=$(dirname "$file")
+  mkdir -p "$dir" || return 0
+  chmod 700 "$dir" 2>/dev/null || true
+  touch "$file"
+  chmod 600 "$file" 2>/dev/null || true
+  {
+    flock 9
+    printf '%s\n' "$line" >> "$file"
+  } 9>>"$file.lock"
+}
+
+registry_remove() {
+  local file dir
+  file=$(registry_file) || return 0
+  [[ -n $PGDATA && -f $file ]] || return 0
+  dir=$(dirname "$file")
+  python3 - "$file" "$PGDATA" <<'PY'
+import json, os, sys
+path, data = sys.argv[1], sys.argv[2]
+try:
+    lines = open(path, encoding="utf-8").read().splitlines()
+except OSError:
+    sys.exit(0)
+kept = []
+for line in lines:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        kept.append(line)
+        continue
+    if isinstance(row, dict) and row.get("data_dir") == data:
+        continue
+    kept.append(line)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    for line in kept:
+        handle.write(line + "\n")
+    handle.flush()
+    os.fsync(handle.fileno())
+os.replace(tmp, path)
+PY
+}
+
+remove_datadir() {
+  [[ -n $PGDATA && -n $SCRATCH ]] || return 0
+  local base parent real_data real_scratch
+  base=$(basename "$PGDATA")
+  parent=$(dirname "$PGDATA")
+  [[ $base == pgdata-* && $parent == "$SCRATCH" && -d $PGDATA && ! -L $PGDATA ]] || return 0
+  real_scratch=$(cd "$SCRATCH" && pwd -P) || return 0
+  real_data=$(cd "$PGDATA" && pwd -P) || return 0
+  case "$real_data" in
+    "$real_scratch"/*) ;;
+    *) return 0 ;;
+  esac
+  rm -rf -- "$PGDATA"
+}
+
+cleanup() {
+  [[ $CLEANED == 1 ]] && return 0
+  CLEANED=1
+  set +e
+  if [[ -n $CMD_PID ]]; then
+    kill -TERM "$CMD_PID" 2>/dev/null
+  fi
+  if [[ -n $PG_PID ]]; then
+    kill -TERM "$PG_PID" 2>/dev/null
+    local _try
+    for _try in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$PG_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL "$PG_PID" 2>/dev/null
+    wait "$PG_PID" 2>/dev/null
+  fi
+  if [[ -n $WATCH_PID ]]; then
+    kill -TERM "$WATCH_PID" 2>/dev/null
+    wait "$WATCH_PID" 2>/dev/null
+  fi
+  registry_remove
+  remove_datadir
+}
+
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --scratchpad)
+      [[ $# -ge 2 ]] || die "--scratchpad needs a directory"
+      SCRATCH=$2
+      shift 2
+      ;;
+    --session)
+      [[ $# -ge 2 ]] || die "--session needs an id"
+      SESSION=$2
+      shift 2
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      die "unknown argument: $1"
+      ;;
+  esac
+done
+
+[[ $# -ge 1 ]] || die "missing command (use -- before the command)"
+[[ -n $SCRATCH ]] || die "pass --scratchpad or set SCRATCHPAD_DIR"
+[[ $SCRATCH == /* ]] || die "scratchpad must be an absolute path"
+[[ -d $SCRATCH && ! -L $SCRATCH ]] || die "scratchpad must be a real directory"
+if [[ -n $SESSION && ! $SESSION =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then
+  die "session id must be a single token"
+fi
+
+PGDATA=$(mktemp -d "$SCRATCH/pgdata-XXXXXXXX") || exit 1
+chmod 700 "$PGDATA" || exit 1
+real_scratch=$(cd "$SCRATCH" && pwd -P) || exit 1
+real_data=$(cd "$PGDATA" && pwd -P) || exit 1
+case "$real_data" in
+  "$real_scratch"/*) ;;
+  *) die "data directory escaped the scratchpad" ;;
+esac
+
+if ! "$INITDB" -D "$PGDATA" --username=test --auth=trust --no-sync --encoding=UTF8 >/dev/null; then
+  printf 'with-throwaway-pg: initdb failed\n' >&2
+  exit 1
+fi
+
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()') || exit 1
+[[ $PORT =~ ^[0-9]+$ && $PORT -ge 1 && $PORT -le 65535 ]] || die "could not choose a port"
+
+"$SERVER" -D "$PGDATA" -p "$PORT" -k "$PGDATA" \
+  -c listen_addresses=127.0.0.1 \
+  -c unix_socket_directories="$PGDATA" \
+  >"$PGDATA/server.log" 2>&1 &
+PG_PID=$!
+
+LAUNCHER_PID=$PPID
+REGISTRY=$(registry_file) || die "HOME is unset and THROWAWAY_PG_REGISTRY was not given"
+if command -v setsid >/dev/null 2>&1; then
+  setsid python3 - "$LAUNCHER_PID" "$$" "$PG_PID" "$PGDATA" "$REGISTRY" "$SCRATCH" "$WATCH_INTERVAL" \
+    >/dev/null 2>&1 <<'PY' &
+import json, os, signal, sys, time
+launcher, wrapper, server, datadir, registry, scratch, interval = sys.argv[1:]
+launcher, wrapper, server = int(launcher), int(wrapper), int(server)
+interval = float(interval)
+
+def alive(pid):
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+def stop_server():
+    try:
+        os.kill(server, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(25):
+        if not alive(server):
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(server, signal.SIGKILL)
+    except OSError:
+        pass
+
+def remove_tree():
+    if alive(wrapper):
+        return
+    base = os.path.basename(datadir.rstrip("/"))
+    if not base.startswith("pgdata-") or os.path.dirname(datadir) != scratch:
+        return
+    if os.path.islink(datadir) or not os.path.isdir(datadir):
+        return
+    real_scratch = os.path.realpath(scratch)
+    real_data = os.path.realpath(datadir)
+    if real_data != real_scratch and not real_data.startswith(real_scratch + os.sep):
+        return
+    import shutil
+    shutil.rmtree(datadir, ignore_errors=True)
+
+def drop_registry():
+    if not registry or not os.path.isfile(registry):
+        return
+    try:
+        lines = open(registry, encoding="utf-8").read().splitlines()
+    except OSError:
+        return
+    kept = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            kept.append(line)
+            continue
+        if isinstance(row, dict) and row.get("data_dir") == datadir:
+            continue
+        kept.append(line)
+    tmp = registry + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            for line in kept:
+                handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, registry)
+    except OSError:
+        pass
+
+while alive(wrapper):
+    if launcher > 1 and not alive(launcher):
+        try:
+            os.kill(wrapper, signal.SIGTERM)
+        except OSError:
+            break
+        for _ in range(30):
+            if not alive(wrapper):
+                break
+            time.sleep(0.1)
+        if alive(server):
+            stop_server()
+        remove_tree()
+        drop_registry()
+        sys.exit(0)
+    time.sleep(interval)
+if alive(server):
+    stop_server()
+remove_tree()
+drop_registry()
+PY
+  WATCH_PID=$!
+fi
+
+ready=0
+for _try in $(seq 1 "$READY_TRIES"); do
+  if "$ISREADY" -h 127.0.0.1 -p "$PORT" -q; then
+    ready=1
+    break
+  fi
+  if ! kill -0 "$PG_PID" 2>/dev/null; then
+    printf 'with-throwaway-pg: server exited during startup\n' >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+[[ $ready == 1 ]] || { printf 'with-throwaway-pg: server did not become ready\n' >&2; exit 1; }
+
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+python3 - "$PGDATA/throwaway-pg.marker" "$PG_PID" "$PORT" "$SESSION" "$$" "$LAUNCHER_PID" "$STARTED" "$PGDATA" <<'PY'
+import json, os, sys
+path, pid, port, session, wrapper, launcher, started, data = sys.argv[1:]
+doc = {
+    "schema": 1,
+    "pid": int(pid),
+    "port": int(port),
+    "session_id": session,
+    "wrapper_pid": int(wrapper),
+    "launcher_pid": int(launcher),
+    "started_at": started,
+    "data_dir": data,
+}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(doc, handle)
+    handle.write("\n")
+    handle.flush()
+    os.fsync(handle.fileno())
+os.chmod(path, 0o600)
+PY
+[[ -s $PGDATA/throwaway-pg.marker ]] || exit 1
+
+LINE=$(python3 - "$PG_PID" "$PORT" "$PGDATA" "$SESSION" "$STARTED" "$$" "$LAUNCHER_PID" <<'PY'
+import json, sys
+pid, port, data, session, started, wrapper, launcher = sys.argv[1:]
+print(json.dumps({
+    "pid": int(pid),
+    "port": int(port),
+    "data_dir": data,
+    "session_id": session,
+    "started_at": started,
+    "wrapper_pid": int(wrapper),
+    "launcher_pid": int(launcher),
+}, separators=(",", ":")))
+PY
+)
+[[ -n $LINE ]] || exit 1
+registry_add "$LINE"
+
+export DATABASE_URL="postgresql://test@127.0.0.1:${PORT}/postgres"
+export THROWAWAY_PG_DATA="$PGDATA"
+export THROWAWAY_PG_PID="$PG_PID"
+export THROWAWAY_PG_PORT="$PORT"
+
+set +e
+"$@" &
+CMD_PID=$!
+wait "$CMD_PID"
+rc=$?
+CMD_PID=""
+set -e
+exit "$rc"

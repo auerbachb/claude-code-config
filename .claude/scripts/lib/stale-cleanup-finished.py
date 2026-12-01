@@ -172,6 +172,7 @@ class Sweep:
         self.caller = caller
         self.pr_unavailable = pr_unavailable
         self.cwds = None
+        self.cwd_pids = None
         self.repo = None
         self.host = None
         self.common = None
@@ -319,24 +320,35 @@ class Sweep:
         code, output, errors = run(["lsof", "-nP", "-a", "-d", "cwd", "-F", "pn"], self.root, LSOF_TIMEOUT)
         if code or errors or not output.strip():
             raise Unknown("process_check_unknown")
-        paths, pid, has_path = [], None, False
+        pairs, pid, has_path = [], None, False
         for line in output.splitlines():
             if line.startswith("p") and line[1:].isdigit():
                 if pid is not None and not has_path:
                     raise Unknown("process_check_unknown")
-                pid, has_path = line[1:], False
+                pid, has_path = int(line[1:]), False
             elif line.startswith("n/") and pid is not None:
-                paths.append(line[1:])
+                pairs.append((pid, line[1:]))
                 has_path = True
             else:
                 raise Unknown("process_check_unknown")
-        if not paths or not has_path:
+        if not pairs or not has_path:
             raise Unknown("process_check_unknown")
         # Resolve the census in one bounded child; inaccessible/deleted cwd
         # paths make this census unknown rather than masquerading as absence.
-        program = "from pathlib import Path; import json,sys; print(json.dumps([str(Path(p).resolve(strict=True)) for p in json.loads(sys.argv[1])]))"
-        resolved = checked([sys.executable, "-c", program, json.dumps(paths)], self.root, LSOF_TIMEOUT)
-        self.cwds = json.loads(resolved)
+        # Keep the pid beside each cwd so a later pass can ignore a process
+        # the test-database sweep has classified as an ownerless stray.
+        program = (
+            "from pathlib import Path; import json,sys\n"
+            "rows=json.loads(sys.argv[1])\n"
+            "print(json.dumps([[p, str(Path(c).resolve(strict=True))] for p,c in rows]))\n"
+        )
+        resolved = json.loads(checked([sys.executable, "-c", program, json.dumps(pairs)], self.root, LSOF_TIMEOUT))
+        if (not isinstance(resolved, list) or len(resolved) != len(pairs)
+                or any(not isinstance(row, list) or len(row) != 2 or type(row[0]) is not int
+                       or not isinstance(row[1], str) or not row[1].startswith("/") for row in resolved)):
+            raise Unknown("process_check_unknown")
+        self.cwd_pids = [(row[0], row[1]) for row in resolved]
+        self.cwds = [row[1] for row in resolved]
 
     def check_files(self, path):
         for flags in (("diff", "--quiet", "--ignore-submodules=none"),
