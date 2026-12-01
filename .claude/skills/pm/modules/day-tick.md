@@ -209,6 +209,8 @@ When this tick meets the existing successful-resume condition, resolve `day:park
 <!-- pm-routing:end -->
 **D5 — Persist status and evaluate scheduled reporting.** Record the tick, next cadence, slots, queue, digests and recovery outcomes in existing state. Run the 3.3a report gate on this tick's board and observed terminal outcomes before teardown. Follow `decision-only-output.md` for all other output, including immediate owner-action blockers, safety events and exhausted recovery. An explicit status/board request runs `/board` immediately.
 
+While at least one pipeline is running or queued, a `TABLE FLOOR:` line or a `stale` verdict from `table-freshness.sh --check` renders the full "Running now" table on this tick even when nothing changed and the 30-minute changed-board report is not due. Recording that render restarts the hour. Once the round is dispatched, run the floor check in `flow/progress.md` (`table-freshness.sh --status`) and print its one `DEGRADED:` line when the record is not a fresh render. Idle rounds stay quiet.
+
 <!-- pm-routing:begin -->
 Before that output, read `shared:human-tasks` when this tick holds an operator-only item (an `OWNER_ACTION=` line from D1's exit reports, an owner-action blocker, a Needs-you row) and save each one unasked; a tick never opens a menu for it. A saved or not-saved line is an owner-action notice for the quiet-tick contract.
 <!-- pm-routing:end -->

@@ -175,6 +175,7 @@ opt-in of issue #1544.
 | [pm-rank-config.test.sh](../tests/pm-rank-config.test.sh) | Verifies rank config load reads every section from one snapshot |
 | [pm-resume-config.test.sh](../tests/pm-resume-config.test.sh) | Verifies portable PM resume config loading with the shared parser |
 | [pm-resume-handoffs.test.sh](../tests/pm-resume-handoffs.test.sh) | Verifies PM resume handoff isolation for overlapping PR numbers. |
+| [pm-round-table-cadence.test.sh](../tests/pm-round-table-cadence.test.sh) | Locks the /pm round table at dispatch and at least hourly, including the unchanged-board floor, against skill and script text |
 | [pm-run-receipt.test.sh](../tests/pm-run-receipt.test.sh) | Test PM step receipts, invocation modes, state guards and skill blocks. |
 | [pm-split-verbatim-check.test.sh](../tests/pm-split-verbatim-check.test.sh) | Exercises PM split parity, resolved links, routing markers, and unverifiable history. |
 | [pm-standing-queue.test.sh](../tests/pm-standing-queue.test.sh) | Exercises actual PM queue selection and refill blocks, scoped plan persistence, board order and the active-work census. |
