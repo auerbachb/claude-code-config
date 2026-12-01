@@ -288,6 +288,32 @@ assert_result $'RANK_CONFIG=unreadable\nLIST_RC=2\nOKR_MODE=false' \
 assert_result 'new prefix' "$("$parser" --section Project)" 'copy race rewrote the source'
 assert_no_snapshot
 
+# An atomic replace between cat and cmp is a second complete file, not a tear.
+write_config 'No OKRs set'
+export RACE_COUNT="$tmp/race-count"
+printf '0\n' > "$RACE_COUNT"
+cat > "$tmp/bin/cat" <<'RACE'
+#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = "$REAL_CONFIG_FIXTURE" ]; then
+  n=$(cat "$RACE_COUNT" 2>/dev/null || echo 0)
+  printf '%s\n' "$((n + 1))" > "$RACE_COUNT"
+  if [ "$n" -eq 0 ]; then
+    /bin/cat "$1"
+    replaced=$(mktemp "${TMPDIR:-/tmp}/pm-config-replace.XXXXXX")
+    printf '%s\n' '# PM config' '## Project' 'replaced project' '## OKRs' 'Ship the replacement' > "$replaced"
+    mv -f "$replaced" "$1"
+    exit 0
+  fi
+fi
+exec /bin/cat "$@"
+RACE
+chmod +x "$tmp/bin/cat"
+assert_result $'RANK_CONFIG=ready\nLIST_RC=0\nOKR_MODE=true\n## Project\nreplaced project\n## OKRs\nShip the replacement' \
+  "$(PATH="$tmp/bin:$PATH" read_rank_config "$parser")" \
+  'atomic replace between copy and compare keeps the new snapshot'
+assert_result '2' "$(cat "$RACE_COUNT")" 'atomic replace took the one retry'
+assert_no_snapshot
+
 resolved=$("$root/.claude/skills/pm/scripts/dispatch-module.sh" rank load)
 if ! grep -Fq '<!-- test-anchor: pm-rank-load-config -->' "$resolved"; then
   printf 'FAIL: rank load does not resolve to the snapshot reader\n%s\n' "$resolved" >&2

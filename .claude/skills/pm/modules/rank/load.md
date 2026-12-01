@@ -9,6 +9,7 @@ pm_rank_config() (
   umask 077
   local source_config=.claude/pm-config.md config_snapshot
   local list_rc=0 section_rc=0 okr_rc=0 section_names section_name section_body config_body=""
+  local config_ok=0 config_try=0
   local okr_body="" okr_mode=false
   if [ -z "${PM_CONFIG_GET:-}" ]; then
     printf '%s\n' 'RANK_CONFIG=defaults' 'LIST_RC=1' 'OKR_MODE=false'
@@ -24,7 +25,16 @@ pm_rank_config() (
   fi
   trap 'rm -f "$config_snapshot"' EXIT
   # A copy that spans an in-place edit can contain more than one version.
-  if ! cat "$source_config" > "$config_snapshot" || ! cmp -s "$source_config" "$config_snapshot"; then
+  # An atomic rename between the copy and the compare is a different complete
+  # file, so retry once and keep that file. Two mismatches stay unreadable.
+  while [ "$config_try" -lt 2 ]; do
+    if cat "$source_config" > "$config_snapshot" && cmp -s "$source_config" "$config_snapshot"; then
+      config_ok=1
+      break
+    fi
+    config_try=$((config_try + 1))
+  done
+  if [ "$config_ok" -eq 0 ]; then
     printf '%s\n' 'RANK_CONFIG=unreadable' 'LIST_RC=2' 'OKR_MODE=false'
     return
   fi
@@ -69,7 +79,7 @@ pm_rank_config() (
 pm_rank_config
 ```
 
-Run `pm-rank-load-config` for every rank config load. Section names, section bodies, and `OKR_MODE` come from that one private snapshot, whose bytes matched a second read of the source before parsing. Do not make any other live `--section` read for those values.
+Run `pm-rank-load-config` for every rank config load. Section names, section bodies, and `OKR_MODE` come from that one private snapshot, whose bytes matched a second read of the source before parsing. One mismatch is retried, so an atomic replace between those reads is kept. Do not make any other live `--section` read for those values.
 
 - `ready` or `empty` (**CONFIG_EXISTS**): use only the sections and `OKR_MODE` printed by this `pm-rank-load-config` run. The Step 1 start gate has already refreshed an existing file (automatic, or explicit when `/pm refresh config` was given); do not run the refresh again here.
 - `missing`: resolve `shared:config` and run its bootstrap (detect infrastructure, map architecture, generate pm-config.md). When it returns without an error, run `pm-rank-load-config` again. That second run is the post-bootstrap re-read of the effective file (the new bootstrap file or a concurrent winner). Use that result. If the post-bootstrap `pm-rank-load-config` re-read is `missing`, `unreadable`, or `failed`, report the bootstrap or read failure, do not run bootstrap again, and continue with no section bodies and `OKR_MODE=false`.
