@@ -29,6 +29,11 @@ pm_resume_config() (
   fi
 
   section_names=$("$PM_CONFIG_GET" --list --file "$config_snapshot" 2>/dev/null) || list_rc=$?
+  # --section returns only the first body of a repeated name. Rebuilding from
+  # --list would copy that body onto every later copy and drop the rest.
+  if [ "$list_rc" -eq 0 ] && printf '%s\n' "$section_names" | awk 'NF && seen[$0]++ { bad=1 } END { exit !bad }'; then
+    list_rc=4
+  fi
   if [ "$list_rc" -eq 0 ]; then
     while IFS= read -r section_name; do
       [ -n "$section_name" ] || continue

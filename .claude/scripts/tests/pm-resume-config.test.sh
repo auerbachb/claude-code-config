@@ -84,6 +84,15 @@ assert_result 'new prefix' "$("$parser" --section Project)" 'fixture actually re
 printf '%s\n' '# No sections' > "$config"
 assert_result $'RESUME_CONFIG=empty
 LIST_RC=1' "$(read_resume_config "$parser")" 'empty config has no section bodies'
+cat > "$config" <<'CONFIG'
+# PM config
+## Project
+first project
+## Project
+later project
+CONFIG
+assert_result $'RESUME_CONFIG=failed
+LIST_RC=4' "$(read_resume_config "$parser")" 'a repeated section name is not a ready config'
 mv "$config" "$tmp/no-sections"
 assert_result $'RESUME_CONFIG=missing
 LIST_RC=2' "$(read_resume_config "$parser")" 'missing config preserves the bootstrap status'

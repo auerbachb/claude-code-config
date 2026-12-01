@@ -236,6 +236,19 @@ assert_result $'RANK_CONFIG=empty\nLIST_RC=1\nOKR_MODE=false' "$(read_rank_confi
   'headerless config has no section bodies'
 assert_no_snapshot
 
+cat > "$config" <<'CONFIG'
+# PM config
+## Project
+first project
+## OKRs
+first okrs
+## Project
+later project
+CONFIG
+assert_result $'RANK_CONFIG=failed\nLIST_RC=4\nOKR_MODE=false' "$(read_rank_config "$parser")" \
+  'a repeated section name is not a ready config'
+assert_no_snapshot
+
 write_config 'No OKRs set'
 cat > "$shim" <<'SHIM'
 #!/usr/bin/env bash
