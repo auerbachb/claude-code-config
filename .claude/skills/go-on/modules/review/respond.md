@@ -63,18 +63,49 @@ gh api "repos/{owner}/{repo}/commits/$SHA/statuses" \
 
 BugBot (`cursor[bot]`) is a PAID reviewer: a PR is here only if it was sticky on BugBot before issue #1897 or the owner approved a BugBot review in chat. Nothing re-invites it on a push; merge gate requires **1 clean BugBot review** on the current HEAD SHA (BugBot's completion signals are reliable).
 
-Check for BugBot reviews on the current HEAD:
+Check for BugBot reviews on the current HEAD through `pr-state.sh`, not the review, inline, or conversation endpoints. Set `BOT_LOGIN=cursor[bot]` and run the bundle read below once per poll. It reads `.comments.reviews`, `.comments.inline`, and `.comments.conversation` from that fresh bundle. BugBot reviews keep `.commit_id == head_sha`; inline and conversation comments stay author-only. `SHA` comes from `.pr.head_sha` in the same bundle. This poll does not pass `--since` and does not read `.new_since_baseline`. A `NO_DATA` line — helper failure, an empty or unreadable path, a missing `head_sha`, a comment field that is not an array, or `jq` failure — is not a clean result and not a completed review. Leave the check-runs call unrun, keep no earlier bundle, and retry on the 60-second cadence below.
+
+<!-- test-anchor: go-on-step6-bundle-view -->
 ```bash
-SHA=$(gh pr view $PR_NUM --json commits --jq '.commits[-1].oid')
-gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUM/reviews?per_page=100" \
-  --jq '[.[] | select(.user.login == "cursor[bot]" and .commit_id == "'"$SHA"'")]'
-gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUM/comments?per_page=100" \
-  --jq '[.[] | select(.user.login == "cursor[bot]")]'
-gh api --paginate "repos/{owner}/{repo}/issues/$PR_NUM/comments?per_page=100" \
-  --jq '[.[] | select(.user.login == "cursor[bot]")]'
+# BOT_LOGIN is set by the branch before this block:
+#   BugBot:   cursor[bot]     — reviews must match head_sha; inline and conversation are author-only
+#   Greptile: greptile-apps[bot] — every filter is author-only, including reviews on an older HEAD
+# One fresh pr-state.sh call. Never reuse a bundle from an earlier poll.
+SHA=""
+if [[ -z "${PR_STATE_SH:-}" || -z "${PR_NUM:-}" || -z "${BOT_LOGIN:-}" ]]; then
+  printf '%s\n' 'NO_DATA'
+elif ! BUNDLE=$("$PR_STATE_SH" --pr "$PR_NUM"); then
+  printf '%s\n' 'NO_DATA'
+elif [[ -z "$BUNDLE" || ! -r "$BUNDLE" ]]; then
+  printf '%s\n' 'NO_DATA'
+elif ! VIEW=$(jq -ce --arg bot "$BOT_LOGIN" '
+    def arr: if type == "array" then . else error("not an array") end;
+    (.pr.head_sha // "") as $sha
+    | if $sha == "" then error("missing head_sha") else . end
+    | {
+        status: "data",
+        sha: $sha,
+        reviews: [ (.comments.reviews | arr)[]
+                   | select(.user.login == $bot)
+                   | select($bot != "cursor[bot]" or .commit_id == $sha) ]
+                 | map(.id),
+        inline: [ (.comments.inline | arr)[] | select(.user.login == $bot) ] | map(.id),
+        conversation: [ (.comments.conversation | arr)[] | select(.user.login == $bot) ] | map(.id)
+      }
+  ' "$BUNDLE" 2>/dev/null); then
+  printf '%s\n' 'NO_DATA'
+else
+  SHA=$(jq -r '.sha' <<<"$VIEW")
+  if [[ -z "$SHA" || "$SHA" == "null" ]]; then
+    SHA=""
+    printf '%s\n' 'NO_DATA'
+  else
+    printf '%s\n' "$VIEW"
+  fi
+fi
 ```
 
-Also check the BugBot check-run for the completion signal:
+When that read prints data, check the BugBot check-run for the completion signal (`$SHA` is the bundle `head_sha`):
 ```bash
 gh api "repos/{owner}/{repo}/commits/$SHA/check-runs" \
   --jq '.check_runs[] | select(.name == "Cursor Bugbot") | {status, conclusion}'
@@ -88,15 +119,7 @@ gh api "repos/{owner}/{repo}/commits/$SHA/check-runs" \
 
 ### If PR is on Greptile:
 
-Check for Greptile comments:
-```bash
-gh api --paginate "repos/{owner}/{repo}/pulls/{N}/comments?per_page=100" \
-  --jq '[.[] | select(.user.login == "greptile-apps[bot]")]'
-gh api --paginate "repos/{owner}/{repo}/pulls/{N}/reviews?per_page=100" \
-  --jq '[.[] | select(.user.login == "greptile-apps[bot]")]'
-gh api --paginate "repos/{owner}/{repo}/issues/{N}/comments?per_page=100" \
-  --jq '[.[] | select(.user.login == "greptile-apps[bot]")]'
-```
+Check for Greptile comments with the same bundle read (the `go-on-step6-bundle-view` block above). Set `BOT_LOGIN=greptile-apps[bot]` and run that block again, once per poll. Every Greptile filter stays author-only, including a review whose `commit_id` is an older HEAD. Read review, inline, and conversation comments from the bundle only. A `NO_DATA` result is not a clean review; retry on the 60-second cadence below.
 
 - If Greptile has posted findings: `[DONE]` — Greptile review received. Process findings (Step 7).
 - If no Greptile response: `[ACTION]` — Polling for Greptile (10-minute timeout). Polling cadence stays 60 s; exit immediately when the review lands, do not keep polling to 10 min.
@@ -162,16 +185,18 @@ jq '.new_since_baseline.conversation | map(select(.classification.class == "find
   2. Verify against actual code before fixing
   3. Fix ALL valid findings in a single commit
   4. Push once
-  5. Reply to every finding confirming the fix — each thread, and each issue-level comment that has no thread. Use the shared helper with the finding's comment ID — it tries the inline `/replies` endpoint first, falls back to a PR-level comment on 404 (the path an issue-level comment's ID always takes), and applies reviewer-specific `@mention` rules (prepends `@coderabbitai` for CR; strips `@cursor`/`@greptileai`/`@codeant-ai`/`@graphite-app` for BugBot/Greptile/CodeAnt/the retired Graphite):
+  5. Reply to every finding confirming the fix — each thread, and each issue-level comment that has no thread. Use the shared helper with the finding's comment ID — it tries the inline `/replies` endpoint first, falls back to a PR-level comment on 404 (the path an issue-level comment's ID always takes), and applies reviewer-specific `@mention` rules (prepends `@coderabbitai` for CR; strips `@cursor`/`@greptileai`/`@codeant-ai`/`@graphite-app` for BugBot/Greptile/CodeAnt/the retired Graphite).
+
+     Set `REPLY_REVIEWER` from this finding's author (`cr` | `bugbot` | `greptile` | `codeant` | `graphite`). Step 7 does not assign `REVIEWER`. The return to Step 6 uses the Step 5 `REVIEWER` value and its exit-status routing. `unknown` routes as CR. Never pass `unknown` as a reply mode. Pass Step 5's `REVIEWER` into each worktree-isolated child explicitly. A child must not return `REPLY_REVIEWER` as the owner. A CodeAnt finding on a CR-owned PR replies with `--reviewer codeant`, and Step 6 continues on the CR branch.
 
      ```bash
-     # $REVIEWER: cr | bugbot | greptile | codeant | graphite (determined from the finding's author;
+     # $REPLY_REVIEWER: cr | bugbot | greptile | codeant | graphite (this finding's author;
      # graphite = the retired graphite-app[bot], kept until its App is uninstalled)
      # $VERDICT: fixed | deferred | declined; $DEFECT: real | not — mandatory (issue #1842)
      # $FIX: as-given | adapted | wrong | none — mandatory (issue #1843; scored only when $DEFECT is real)
      # $REPLY must match $VERDICT: "Fixed in `<sha>`: <what changed>" for fixed,
      # the follow-up issue link for deferred, the reason for declined
-     "$REPLY_THREAD_SH" <comment_id> --reviewer "$REVIEWER" \
+     "$REPLY_THREAD_SH" <comment_id> --reviewer "$REPLY_REVIEWER" \
        --body "$REPLY" --pr N \
        --verdict "$VERDICT" --defect "$DEFECT" --fix "$FIX"
      ```
