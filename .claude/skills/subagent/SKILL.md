@@ -49,7 +49,10 @@ TABLE_FRESHNESS_SH=$(resolve_script table-freshness.sh || true)
 USAGE_HORIZON_SH=$(resolve_script usage-horizon.sh || true)
 ACTIVE_WORK_CAP_SH=$(resolve_script active-work-cap.sh || true)
 STOPPAGE_NOTE_SH=$(for c in "${HOME:+$HOME/.claude/skills-worktree/desk/bin/stoppage-note.sh}" "${HOME:+$HOME/.claude/desk/bin/stoppage-note.sh}" desk/bin/stoppage-note.sh; do [[ -n "$c" && -x "$c" ]] && { echo "$c"; break; }; done)
+THREAD_BOUNDARY=$(resolve_script thread-boundary.sh || true)
 ```
+
+**Orchestration thread (issue #2605).** `/subagent` is exempt from the idle close hint and the fresh-thread advisory. When both the script and `CLAUDE_SESSION_ID` are set, run `"$THREAD_BOUNDARY" note-orchestration --session "$CLAUDE_SESSION_ID"` now. A missing script or session id is a skip with no warning. Do not print either line.
 
 `handoff-state.sh` (Step 8), `ac-checkboxes.sh`, `escalate-review.sh`, and `local-review.sh` are resolved by the phase agents themselves, inside the spawn prompts — the RESOLVE block inserted with SAFETY/MINDSET/SKILLS carries the same candidate order to them. Read reference docs (`chip-launching.md`, `subagent-phase-guardrails.md`, `issue-claim.md`, `merge-sequencing.md`) through the matching `.claude/reference/` order.
 

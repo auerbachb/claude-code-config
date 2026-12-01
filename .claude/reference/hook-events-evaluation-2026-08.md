@@ -9,7 +9,7 @@
 | `PostCompact` | **Adopt** | New hook `post-compact-reconcile.sh` (this PR) |
 | `SubagentStop` | **Partially adopted** | `checkpoint-handoff.sh` already wired (PR #941); bookkeeping aspect deferred |
 | `SubagentStart` | **Defer** | `bgwork-ceiling-arm.sh` covers this more broadly |
-| `PreCompact` | **Defer** | No meaningful pre-compaction action available |
+| `PreCompact` | **Adopted later (#2605)** | `pre-compact-preserve.sh` — standing preservation list; the 2026-08 deferral is below |
 | `CwdChanged` | **Defer** | No cached state to update; per-call re-derivation is correct |
 | `WorktreeCreate` | **Defer** | Wrong semantics for our use case |
 | `WorktreeRemove` | **Defer** | Observability-only; low ROI |
@@ -109,6 +109,8 @@ Per-event payloads extend this with event-specific fields documented below.
 
 **Re-check trigger:** Wire if a specific pre-compaction action that cannot be done post-compaction is identified.
 
+**Update (issue #2605).** That action showed up. Current Claude Code uses a PreCompact hook's plain-text stdout as the instructions for the compaction summary, which PostCompact cannot rewrite. `pre-compact-preserve.sh` is registered with no matcher so manual and automatic compaction both receive the standing preservation list. The earlier "stdout does not survive" conclusion described `additionalContext`, which this hook does not emit. PostCompact reconciliation is unchanged.
+
 ---
 
 ### CwdChanged — DEFER
@@ -201,7 +203,7 @@ The hook does not replace existing backstops (on-disk `session-state.json`, hand
 |---|---|
 | `SubagentStop` (bookkeeping) | Parent annotates agents with stable id matching hook `agent_id`; `session-state.sh` gains conditional-update |
 | `SubagentStart` | `bgwork-ceiling-arm.sh` refactored to SubagentStart for Agent case; non-Agent bg work gets own event |
-| `PreCompact` | Specific pre-compaction action identified that PostCompact cannot cover |
+| `PreCompact` | Adopted for #2605 (`pre-compact-preserve.sh`). Re-check only for a further pre-compaction action PostCompact still cannot cover |
 | `CwdChanged` | Explicit cwd-state cache built for guards to read |
 | `WorktreeCreate` | Branch-naming enforcement or auto session-state registration at creation time needed |
 | `WorktreeRemove` | Specific cleanup action identified that model-driven path misses |

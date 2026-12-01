@@ -207,6 +207,30 @@ Each record carries `recorded_at`, `session_id`, `cwd`, `transcript_path`, a tru
 
 ---
 
+## pre-compact-preserve.sh
+
+Gives every compaction, manual or automatic, a standing preservation list (issue #2605).
+
+Registered on **`PreCompact`** with no matcher and a 10 s timeout. A PreCompact hook's plain-text stdout becomes the instructions for the compaction summary, so the list is applied while the summary is written. PostCompact cannot edit that summary.
+
+**What it keeps.** Issue and PR numbers, branch and HEAD, reviewed commit, acceptance-check status, gate state, active monitors, active sub-agents, and the next command. Readable values come from the worktree and `session-state.json`. A missing value stays on its line as `unknown` so the slot cannot disappear; monitors and sub-agents use `none` when session-state was read and the live set is empty. Text the operator passed to `/compact` is appended.
+
+**Word cost.** The list is not in `CLAUDE.md` or `.claude/rules/`, so it costs no always-loaded rule words. It sets no percentage threshold. Clearing still happens at task boundaries; this is only the mid-task contract. Post-compaction recovery in `monitor-mode.md` is unchanged.
+
+**Tests:** `.claude/hooks/tests/pre-compact-preserve.test.sh`
+
+---
+
+## fresh-thread-nudge.sh
+
+After this thread's last issue has merged, one prompt that starts an unrelated issue produces one fresh-thread advisory (issue #2605).
+
+Registered on **`UserPromptSubmit`** with a 5 s timeout. It calls `thread-boundary.sh advise` and, when that prints a line, emits `additionalContext` telling the agent to print that line and continue. A prompt that opens with `/pm` or `/subagent` marks the thread as orchestration; that thread, and later prompts in it, get no line. The hook always exits 0.
+
+**Tests:** `.claude/hooks/tests/fresh-thread-nudge.test.sh`
+
+---
+
 ## post-compact-reconcile.sh
 
 Emits a deterministic post-compaction reconciliation prompt after every context compaction (issue #813, follow-up from PR #811).

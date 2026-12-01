@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# post-merge-pull.sh records the merged issue for the thread boundary
+# (issue #2605) without changing its warning output.
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+HOOK="$REPO_ROOT/.claude/hooks/post-merge-pull.sh"
+BOUNDARY="$REPO_ROOT/.claude/scripts/thread-boundary.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+export HOME="$TMP/home"
+export THREAD_BOUNDARY_DIR="$TMP/state"
+export GIT_TERMINAL_PROMPT=0
+mkdir -p "$HOME/.claude" "$THREAD_BOUNDARY_DIR"
+unset CLAUDE_SESSION_ID || true
+
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+repo="$TMP/repo"
+mkdir -p "$repo"
+git -C "$repo" init -q
+git -C "$repo" checkout -q -b issue-2605-widget
+git -C "$repo" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
+git -C "$repo" remote add origin "$TMP/no-such-origin.git"
+
+payload=$(jq -n --arg cwd "$repo" --arg cmd "gh pr merge 77 --squash" '{
+  cwd: $cwd,
+  session_id: "merge-session",
+  tool_input: {command: $cmd},
+  tool_response: {exitCode: 0}
+}')
+out=$(printf '%s' "$payload" | bash "$HOOK")
+status=$?
+[[ "$status" -eq 0 ]] || fail "hook exit $status"
+printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext | test("POST-MERGE")' >/dev/null \
+  || fail "merge warning JSON missing: $out"
+
+state="$THREAD_BOUNDARY_DIR/merge-session.json"
+[[ -f "$state" ]] || fail "merge was not recorded"
+jq -e '.last_merged_issue == 2605 and .last_merged_pr == 77' "$state" >/dev/null \
+  || fail "recorded state mismatch: $(cat "$state")"
+
+# The recorded issue can produce the one close hint.
+line=$("$BOUNDARY" close-hint --session merge-session --in-flight 0)
+[[ "$line" == "Safe to close this thread — nothing else is in flight." ]] || fail "hint after recorded merge: $line"
+
+# A failed merge records nothing.
+rm -f "$state"
+payload=$(jq -n --arg cwd "$repo" --arg cmd "gh pr merge 77 --squash" '{
+  cwd: $cwd,
+  session_id: "merge-session",
+  tool_input: {command: $cmd},
+  tool_response: {exitCode: 1}
+}')
+printf '%s' "$payload" | bash "$HOOK" >/dev/null
+[[ ! -f "$state" ]] || fail "failed merge was recorded"
+
+printf '%s\n' "ok   — post-merge thread boundary"
