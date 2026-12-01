@@ -342,6 +342,16 @@ AGENT_SETS=()
 IN_FLIGHT_SETS=()
 SPAWNED_COUNT=0
 SPAWN_STATE_AGENT_KEYS=()
+# owner_repo is the fleet repo (OWNER_REPO), normalized. An empty or
+# implausible value is null — the batch still commits (issue #2589).
+# Never ${var,,}: lowercase with tr, the same contract as repo-normalizer.sh.
+PMM_OWNER_JSON=null
+if [[ "$SPAWN_STATE_RC" -eq 0 ]]; then
+  PMM_OWNER_KEY="$(printf '%s' "${OWNER_REPO:-}" | tr '[:upper:]' '[:lower:]')" || true
+  if [[ "$PMM_OWNER_KEY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    PMM_OWNER_JSON=$(jq -cn --arg k "$PMM_OWNER_KEY" '$k') || { SPAWN_STATE_RC=4; SPAWN_STATE_ERROR=agent_entry; }
+  fi
+fi
 # Each entry uses ONLY its own PR's head, never a shared last-loop head.
 for N in ${SPAWNED_PR_NUMS:-}; do
   SPAWNED_COUNT=$((SPAWNED_COUNT + 1))
@@ -356,8 +366,9 @@ for N in ${SPAWNED_PR_NUMS:-}; do
   # session_id stamps the owning thread (issue #2448), so /safe-close can attribute the record.
   ENTRY=$(jq -n -c --arg id "$AGENT_ID" --arg task "PMM fix PR #$N" --argjson issue "$ISSUE_N" \
     --argjson pr "$N" --arg launched "$NOW" --arg head_sha "$N_HEAD_SHA" --arg sid "${CLAUDE_SESSION_ID:-}" \
+    --argjson owner "${PMM_OWNER_JSON:-null}" \
     '{id:$id, task:$task, issue:$issue, pr:$pr, phase:"A", status:"spawned", launched:$launched, head_sha:$head_sha,
-      session_id:(if $sid == "" then null else $sid end)}') \
+      session_id:(if $sid == "" then null else $sid end), owner_repo:$owner}') \
     || { SPAWN_STATE_RC=4; SPAWN_STATE_ERROR=agent_entry; }
   FLIGHT_ENTRY=$(jq -cn --arg now "$NOW" --arg head "$N_HEAD_SHA" --arg agent "$AGENT_ID" \
     '{skill:"phase-a-fixer",status:"active",dispatched_at:$now,head_sha:$head,agent_id:$agent}') \

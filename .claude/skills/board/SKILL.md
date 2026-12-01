@@ -285,13 +285,14 @@ So attribute **only** by a repo-scoped identity — a field that names a repo, o
 number that is unique across the board — in this order:
 
 1. The entry's **`.owner_repo`**, when present. This is the field the scoped
-   projection filters on, so honouring it keeps this reader aligned with that rule.
-   Nothing writes it today; the projection's own comment anticipates a later change
-   that stamps it at the write sites, and reading it now costs nothing.
-2. The entry's **`.repo`**, when present. This is what the spawn path actually writes
-   — it holds the full `owner/name` key, so an exact match is as sound an identity as
-   `.owner_repo` would be. **This is the branch that carries Phase A**, whose entries
-   have no `.pr` to fall back to.
+   projection filters on, and the spawn paths write it: `/subagent` 7.1 from
+   `REPO_KEY`, PMM from `OWNER_REPO`, normalized to lowercase `owner/name`.
+   Null or absent means the owning repo is unknown. Honouring it keeps this
+   reader aligned with the projection.
+2. The entry's **`.repo`**, when present. A legacy or secondary tag holding the
+   full `owner/name` key, so an exact match is as sound an identity as
+   `.owner_repo`. **This is the branch that carries a Phase A entry written
+   before `owner_repo` existed**, whose entries have no `.pr` to fall back to.
 3. Otherwise its **`.pr`**, appearing in that repo's own `prs` — **and only when
    exactly one repo on the board tracks that PR number.** A collision means the
    number is ambiguous, which is the same reason the scoped projection drops an entry

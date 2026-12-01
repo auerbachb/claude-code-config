@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # catalog: tests — Exercises real PMM/subagent spawn batches, atomic failure, exact lock retry and unconfirmed-registration recovery evidence
+# covers: .claude/skills/subagent/SKILL.md .claude/skills/pr-monitor-and-manage/references/pmm-act.md .claude/scripts/tests/fixtures/spawn-record-pre1642.md
 set -uo pipefail
 TEST_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$TEST_DIR/../../.." && pwd)
@@ -43,6 +44,7 @@ if [[ "$is_write" != true ]]; then
   case "${FAKE_READ_MODE:-}:$*" in
     key-error:--repo-key) exit 4 ;;
     key-invalid:--repo-key) echo invalid-key; exit 0 ;;
+    unknown-key:--repo-key) echo _unknown; exit 0 ;;
     pipeline-lock:*started_at*) exit 6 ;;
     claim-error:*claim_renewed_at*) exit 4 ;;
   esac
@@ -109,6 +111,8 @@ for SITE in pmm subagent; do
   for WRITE_MODE in success transient lock failure type missing; do
     seed
     BEFORE=$(cat "$STATE_FILE")
+    export OWNER_REPO='Fixture/Project'
+    export CLAUDE_SESSION_ID="sess-${SITE}-${WRITE_MODE}"
     run_block "$BLOCK"
     case "$WRITE_MODE" in
       success|transient)
@@ -120,9 +124,13 @@ for SITE in pmm subagent; do
         if [[ "$SITE" == pmm ]]; then
           check 'PMM: both agents are objects' 'object|object' "$(jq -r '[.active_agents["pmm-fix-101"],.active_agents["pmm-fix-102"]]|map(type)|join("|")' "$STATE_FILE")"
           check 'PMM: each lock keeps its own head' 'head-a|head-b' "$(jq -r '[.pmm_in_flight["101"].head_sha,.pmm_in_flight["102"].head_sha]|join("|")' "$STATE_FILE")"
+          check 'PMM: owner_repo is the lowercase fleet repo' 'fixture/project|fixture/project' "$(jq -r '[.active_agents["pmm-fix-101"].owner_repo,.active_agents["pmm-fix-102"].owner_repo]|join("|")' "$STATE_FILE")"
+          check 'PMM: session_id is this invocation' "$CLAUDE_SESSION_ID|$CLAUDE_SESSION_ID" "$(jq -r '[.active_agents["pmm-fix-101"].session_id,.active_agents["pmm-fix-102"].session_id]|join("|")' "$STATE_FILE")"
         else
           check 'subagent: pipeline and monitoring match its agent' '2026-11-08T21:00:00Z|null|true|spawned' "$(jq -r '[.repos["fixture/project"].pipelines["61"].started_at,(.repos["fixture/project"].pipelines["61"].pr|tostring),(.monitoring_active|tostring),.active_agents["fixture-agent"].status]|join("|")' "$STATE_FILE")"
           check 'subagent: existing claim age remains intact' 2026-10-02T00:00:00Z "$(get '.repos["fixture/project"].pipelines["61"].claim_renewed_at')"
+          check 'subagent: owner_repo is the repo key' fixture/project "$(get '.active_agents["fixture-agent"].owner_repo')"
+          check 'subagent: session_id is this invocation' "$CLAUDE_SESSION_ID" "$(get '.active_agents["fixture-agent"].session_id')"
         fi
         if [[ "$WRITE_MODE" == transient ]]; then
           SAME=0; cmp "$CALLS.argv.1" "$CALLS.argv.2" || SAME=$?
@@ -240,5 +248,32 @@ CLAUDE_STATE_LOCK_TIMEOUT=1 "$REAL_STATE" --repo fixture/project \
 check 'native lock contention returns six' 6 "$RC"
 check 'native lock contention leaves state byte-identical' "$BEFORE" "$(cat "$STATE_FILE")"
 : > "$RELEASE"; wait "$LOCK_PID"; LOCK_PID=''
+
+# issue #2589: an unresolved repo key is null, not the string _unknown, and
+# registration still succeeds. A mixed-case fleet repo is lowercased above.
+FAKE_READ_MODE=unknown-key
+export CLAUDE_SESSION_ID=sess-unknown-2589
+seed
+run_block "$SUB"
+check '_unknown repo key still registers' 0 "$RC"
+check '_unknown repo key is a confirmed write' recorded "$(state_footer)"
+check '_unknown repo key stamps null owner_repo' null "$(get '.active_agents["fixture-agent"].owner_repo')"
+check '_unknown repo key keeps its session_id' sess-unknown-2589 "$(get '.active_agents["fixture-agent"].session_id')"
+FAKE_READ_MODE=''
+seed
+export OWNER_REPO='not a slug'
+export CLAUDE_SESSION_ID=sess-pmm-bad-2589
+run_block "$PMM"
+check 'invalid OWNER_REPO still commits the batch' 0 "$RC"
+check 'invalid OWNER_REPO is recorded' recorded "$(state_footer)"
+check 'invalid OWNER_REPO stamps null on every fixer' 'null|null' "$(jq -r '[.active_agents["pmm-fix-101"].owner_repo,.active_agents["pmm-fix-102"].owner_repo]|map(if . == null then "null" else . end)|join("|")' "$STATE_FILE")"
+check 'invalid OWNER_REPO keeps this invocation session_id' 'sess-pmm-bad-2589|sess-pmm-bad-2589' "$(jq -r '[.active_agents["pmm-fix-101"].session_id,.active_agents["pmm-fix-102"].session_id]|join("|")' "$STATE_FILE")"
+seed
+export OWNER_REPO=''
+export CLAUDE_SESSION_ID=sess-pmm-empty-2589
+run_block "$PMM"
+check 'empty OWNER_REPO still commits the batch' recorded "$(state_footer)"
+check 'empty OWNER_REPO stamps null owner_repo' null "$(get '.active_agents["pmm-fix-101"].owner_repo')"
+check 'empty OWNER_REPO keeps its session_id' sess-pmm-empty-2589 "$(get '.active_agents["pmm-fix-101"].session_id')"
 printf 'Passed: %s  Failed: %s\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

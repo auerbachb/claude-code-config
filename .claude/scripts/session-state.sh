@@ -171,10 +171,9 @@
 #                        • .active_agents = the global map with every entry
 #                          that belongs to a DIFFERENT repo removed. Attribution,
 #                          in order: an explicit .owner_repo on the entry wins
-#                          (kept iff it equals <key>) — entries carry no repo
-#                          field today, but honoring it here means stamping it at
-#                          the write sites later needs no reader change. Absent
-#                          that, an entry with no .pr is kept (unattributable);
+#                          (kept iff it equals <key>). Spawn stamps that key
+#                          (issue #2589); a null or absent value means unknown.
+#                          Absent that, an entry with no .pr is kept (unattributable);
 #                          otherwise it is kept UNLESS its .pr is tracked by some
 #                          other repo, which drops both other-repo agents and the
 #                          ambiguous same-PR-number-in-two-repos case (a scoped
@@ -1959,10 +1958,14 @@ migrate(\$__pathmap; \$__unknown)"
     # it falls through to the _unknown bucket.
     SV_RK="$(resolve_repo_key)"
     SV_ARGS+=(--arg __rk "$SV_RK")
-    # active_agents attribution (issue #687). Entries carry no repo field, so:
-    #   1. Honor an explicit .owner_repo when present (exact match) — this reader
-    #      already respects it, so a later change that stamps owner_repo at the
-    #      write sites needs no change here.
+    # active_agents attribution (issue #687). Spawn stamps owner_repo (issue
+    #   #2589); a null or absent value means unknown ownership. The projection
+    #   itself is unchanged:
+    #   1. Honor an explicit .owner_repo when present. The scope key is already
+    #      lowercased, and GitHub repo names are not case-sensitive, so the
+    #      tag is compared the same way (issue #2589). A mixed-case tag such
+    #      as Org/A stays on the org/a board instead of being dropped while
+    #      the cap still counts it.
     #   2. Else keep an entry with no .pr (unattributable).
     #   3. Else correlate by PR number: keep UNLESS .pr is tracked by some OTHER
     #      repo ($otherpr = every PR key under a real repo != this one). The
@@ -1983,7 +1986,8 @@ migrate(\$__pathmap; \$__unknown)"
     | if type != \"object\" then {} else . end
     | with_entries(select(.value | type == \"object\"
         and (
-        if (.owner_repo != null) then (.owner_repo == \$__rk)
+        if ((.owner_repo | type) == \"string\") then ((.owner_repo | ascii_downcase) == \$__rk)
+        elif (.owner_repo != null) then false
         elif (.pr == null) then true
         else ((.pr | tostring) as \$p | (\$otherpr | index(\$p)) == null)
         end

@@ -2,6 +2,7 @@
 # Tests for active-work-cap.sh — the repo-wide budget for simultaneously
 # active coding work (issue #1191).
 # catalog: tests — Tests for `active-work-cap.sh` — cap resolution, the three count sources, and fail-loud read errors
+# covers: .claude/scripts/active-work-cap.sh .claude/scripts/session-state.sh .claude/pm-config.md .claude/skills/subagent/SKILL.md .claude/skills/wave/SKILL.md .claude/agents/phase-b-reviewer.md .claude/rules/subagent-orchestration.md .claude/rules/cr-github-review.md
 #
 # Every source the script reads is redirected into a temp dir: the chip logs
 # via CLAUDE_ACTIVE_WORK_HANDOFF_DIR, session-state via HOME, the cap via a
@@ -1984,5 +1985,88 @@ set_run_mode ""
 set_cap_config '```ini
 ACTIVE_WORK_CAP=6
 ```'
+
+# --- 41. Two repos' pre-PR agents do not share a cap (issue #2589) -----------
+# A record that names another repo is excluded and never counted, including
+# its issue number (so it cannot dedupe a chip here). A record that names no
+# repo still counts, even when a pipeline in the other repo shares its issue
+# and session. Writers run concurrently through the real session-state.sh so
+# both repos' records have to survive in one map.
+STATE_SH="$REPO_ROOT/.claude/scripts/session-state.sh"
+rm -f "$HOME/.claude/session-state.json"
+"$STATE_SH" --repo org/a --set '.active_agents={}' >/dev/null \
+  || fail "41: could not seed session state"
+agent_record() {  # id, issue, owner_repo ("" = omit), session, extra jq object
+  local extra="${5:-}"
+  [[ -n "$extra" ]] || extra='{}'
+  local launched
+  launched=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  jq -nc --arg id "$1" --argjson issue "$2" --arg owner "$3" --arg sid "$4" --arg launched "$launched" --argjson extra "$extra" \
+    '{id:$id, task:"pre-pr", issue:$issue, pr:null, phase:"A", status:"spawned",
+      launched:$launched, session_id:$sid} + $extra
+     + (if $owner == "" then {} else {owner_repo:$owner} end)'
+}
+declare -a AGENT_PIDS=()
+write_agent() {  # id, json
+  "$STATE_SH" --repo org/a --set ".active_agents[\"$1\"]=$2" >/dev/null &
+  AGENT_PIDS+=("$!")
+}
+A61=$(agent_record a-61 61 org/a sess-a)
+B61=$(agent_record b-61 61 org/b sess-b)
+B62=$(agent_record b-62 62 org/b sess-b62)
+AMIX=$(agent_record a-mixed 63 'Org/A' sess-mixed)
+BREPO=$(agent_record b-repo 64 '' sess-repo '{"repo":"org/b"}')
+UNTAGGED=$(agent_record untagged 70 '' sess-none)
+FPIPE=$(agent_record foreign-pipe 77 '' sess-b-legacy)
+ATPR=$(agent_record a-at-pr 80 org/a sess-pr '{"pr":9}')
+write_agent a-61 "$A61"
+write_agent b-61 "$B61"
+write_agent b-62 "$B62"
+write_agent a-mixed "$AMIX"
+write_agent b-repo "$BREPO"
+write_agent untagged "$UNTAGGED"
+write_agent foreign-pipe "$FPIPE"
+write_agent a-at-pr "$ATPR"
+"$STATE_SH" --raw-path --set '.repos["org/b"].pipelines["77"]={"session_id":"sess-b-legacy","pr":null}' >/dev/null &
+AGENT_PIDS+=("$!")
+AGENT_FAIL=0
+for APID in "${AGENT_PIDS[@]}"; do
+  wait "$APID" || AGENT_FAIL=1
+done
+[[ "$AGENT_FAIL" -eq 0 ]] || fail "41: a concurrent session-state write failed"
+for AID in a-61 b-61 b-62 a-mixed b-repo untagged foreign-pipe a-at-pr; do
+  jq -e --arg id "$AID" '.active_agents[$id].id == $id' "$HOME/.claude/session-state.json" >/dev/null \
+    || fail "41: concurrent write dropped $AID"
+done
+jq -e '.repos["org/b"].pipelines["77"].session_id == "sess-b-legacy"' "$HOME/.claude/session-state.json" >/dev/null \
+  || fail "41: org/b pipeline for the untagged agent was not written"
+
+write_chip_log tworepo "[$(chip_entry 62 org/a open t62),$(chip_entry 70 org/a open t70)]"
+set_open_prs 0
+set_open_issues "62
+70"
+JSON_A=$(GH_FAKE_SLUG=org/a GH_FAKE_REQUIRE_REPO=org/a CLAUDE_CHIP_OFFER_REGISTRY_SH="" run --repo org/a --json) \
+  || fail "41: --repo org/a failed"
+PIPES_A=$(printf '%s' "$JSON_A" | jq -r '.inline_pipelines')
+CHIPS_A=$(printf '%s' "$JSON_A" | jq -r '.live_chips')
+# org/a counts: a-61, a-mixed (case), untagged, foreign-pipe (no repo name).
+# Not b-61, b-62, b-repo (named org/b), and not a-at-pr (already has a PR).
+[[ "$PIPES_A" == "4" ]] || fail "41: org/a should count 4 pre-PR agents, got '$PIPES_A' ($JSON_A)"
+# b-62 must not dedupe the org/a chip on 62. untagged issue 70 still does.
+[[ "$CHIPS_A" == "1" ]] || fail "41: org/a should keep the chip on 62 and drop 70, got '$CHIPS_A'"
+JSON_B=$(GH_FAKE_SLUG=org/b GH_FAKE_REQUIRE_REPO=org/b CLAUDE_CHIP_OFFER_REGISTRY_SH="" run --repo org/b --json) \
+  || fail "41: --repo org/b failed"
+PIPES_B=$(printf '%s' "$JSON_B" | jq -r '.inline_pipelines')
+CHIPS_B=$(printf '%s' "$JSON_B" | jq -r '.live_chips')
+# org/b counts: b-61, b-62, b-repo, untagged, foreign-pipe. Not a-61 or a-mixed.
+[[ "$PIPES_B" == "5" ]] || fail "41: org/b should count 5 pre-PR agents, got '$PIPES_B' ($JSON_B)"
+[[ "$CHIPS_B" == "0" ]] || fail "41: org/a chips must not count against org/b, got '$CHIPS_B'"
+ok "two repos with concurrent pre-PR agents: a named other repo never counts, an unnamed record still does"
+
+rm -f "$CLAUDE_ACTIVE_WORK_HANDOFF_DIR/issue-maker-tworepo-log.json"
+export GH_FAKE_SLUG="$SLUG"
+unset GH_FAKE_REQUIRE_REPO
+set_open_issues ""
+set_pipelines '[]'
 
 echo "OK: active-work-cap.sh tests passed"
