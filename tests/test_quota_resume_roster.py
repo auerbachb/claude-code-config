@@ -466,3 +466,16 @@ class QuotaResumeRosterTests(unittest.TestCase):
         self.assertIn("at full price", notice)
         self.assertNotIn("SECRET_TRANSCRIPT_TEXT", notice)
         self.assertIn("full price", roster.format_move_notice([]))
+
+    def test_omitted_token_field_is_unknown_and_an_explicit_zero_counts(self):
+        complete = {"type": "assistant", "message": {"usage": {
+            "input_tokens": 10, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+        self.assertEqual(roster._usage_tokens(complete), 10)
+        partial = {"type": "assistant", "message": {"usage": {
+            "input_tokens": 100, "cache_read_input_tokens": 50}}}
+        self.assertIsNone(roster._usage_tokens(partial))
+        sid = "66666666-ffff-4fff-8fff-666666666666"
+        project = self.projects / "project-key"
+        project.mkdir(exist_ok=True)
+        (project / (sid + ".jsonl")).write_text(json.dumps(partial) + "\n")
+        self.assertEqual(roster.context_estimate(self.projects, sid), (None, False))

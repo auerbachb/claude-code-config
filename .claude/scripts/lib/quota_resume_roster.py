@@ -254,11 +254,13 @@ def _usage_tokens(record):
     usage = message.get("usage") if isinstance(message, dict) else None
     if not isinstance(usage, dict):
         return None
-    present = [usage.get(name) for name in USAGE_TOKEN_FIELDS if name in usage]
-    if not present:
-        return None
+    # A missing field is unknown, not zero. Adding only the fields that
+    # arrived would understate a cache read the transcript did not report.
     total = 0
-    for value in present:
+    for name in USAGE_TOKEN_FIELDS:
+        if name not in usage:
+            return None
+        value = usage[name]
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             return None
         total += value
