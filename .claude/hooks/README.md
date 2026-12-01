@@ -333,6 +333,15 @@ Registered on **`SessionStart`** with a 5 s timeout and **`SessionEnd`** with a 
 
 ---
 
+## pause-all-relay.sh
+
+Carries a machine-wide `/pause --all` to every other thread on this computer (Issue #2631).
+
+- **SessionStart:** registers the session in `~/.claude/pause-all/registry/` under the hook-native `session_id` (the id `pause-launch-gate.sh` matches on) and its working directory's origin repo. **SessionEnd** removes the entry.
+- **UserPromptSubmit / PostToolUse:** registers a session that predates the hook, then, only when the current pause-all order targets this session and its pause is not confirmed or resumed, tells the thread to run `pause-all.sh --apply`, its own `/pause` Steps 2–8, and `--confirm-stops` (every prompt while pending; once per order on PostToolUse).
+
+Silent when no order is pending; fails open on any missing helper or bad payload. A thread with no further turn and no tool call is not reached — it stays not confirmed, and the gate `--dispatch` armed still blocks its launches. Mechanism: `.claude/reference/pause-all.md`. Tests: `.claude/scripts/tests/pause-all.test.sh`.
+
 ## spend-subagent-tracker.sh
 
 Records assistant-message metadata from the `agent_transcript_path` on each `SubagentStop`. Part of the spend telemetry pipeline (#710, repaired in #1877); pair with `spend-session-tracker.sh`.

@@ -301,6 +301,11 @@
           },
           {
             "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/pause-all-relay.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/fresh-thread-nudge.sh",
             "timeout": 5
           }
@@ -334,6 +339,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/pause-all-relay.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -343,6 +357,11 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/spend-session-tracker.sh",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/pause-all-relay.sh",
+            "timeout": 5
           }
         ]
       }
@@ -388,6 +407,11 @@
           {
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/babysit-tick-watchdog.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/pause-all-relay.sh",
             "timeout": 5
           }
         ]
