@@ -160,6 +160,90 @@ dir_inode() {
   printf '%s\n' "$ino"
 }
 
+# Publish this process into directory fd 8, opened on the mkdir inode. The
+# pause happens after that check. A replacement at the same path is not the
+# write target, and a recycled inode number is not this fd. Python writes
+# with dir_fd. Without Python, /proc/self/fd/8/pid is the same openat. A
+# path write is only the last resort, where neither of those exists.
+_publish_pid() {
+  local path="$1" born="$2" start_line="$3" hold fd_ino path_ino
+  hold="${THREAD_BOUNDARY_ACQUIRE_PUBLISH_HOLD_SEC:-0}"
+  [[ "$hold" =~ ^[0-9]+$ ]] || hold=0
+  [[ "$hold" -le 30 ]] || hold=0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, sys, time
+path, born, hold, marker, pid, start = sys.argv[1:]
+fd = 8
+flags = os.O_RDONLY
+if hasattr(os, "O_DIRECTORY"):
+    flags |= os.O_DIRECTORY
+try:
+    ours = os.fstat(fd)
+except OSError:
+    raise SystemExit(1)
+if str(ours.st_ino) != born:
+    raise SystemExit(1)
+def same_path():
+    try:
+        live = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        return os.path.samestat(ours, os.fstat(live))
+    finally:
+        os.close(live)
+if not same_path():
+    raise SystemExit(1)
+seconds = int(hold)
+if seconds > 0:
+    open(marker, "w").close()
+    time.sleep(seconds)
+if not same_path():
+    raise SystemExit(1)
+try:
+    out = os.open("pid", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600, dir_fd=fd)
+except OSError:
+    raise SystemExit(1)
+try:
+    if start.isdigit():
+        data = ("%s\n%s\n" % (pid, start)).encode()
+    else:
+        data = ("%s\n" % pid).encode()
+    os.write(out, data)
+finally:
+    os.close(out)
+' "$path" "$born" "$hold" "${path}.publish-holding" "$$" "$start_line" || return 1
+    return 0
+  fi
+  path_ino=$(dir_inode "$path" || true)
+  [[ "$path_ino" == "$born" ]] || return 1
+  if [[ -e /proc/self/fd/8 ]]; then
+    fd_ino=$(stat -L -c %i /proc/self/fd/8 2>/dev/null || true)
+    [[ "$fd_ino" == "$born" ]] || return 1
+  fi
+  if [[ "$hold" -gt 0 ]]; then
+    : >"${path}.publish-holding"
+    sleep "$hold"
+  fi
+  path_ino=$(dir_inode "$path" || true)
+  [[ "$path_ino" == "$born" ]] || return 1
+  if [[ -e /proc/self/fd/8 ]]; then
+    fd_ino=$(stat -L -c %i /proc/self/fd/8 2>/dev/null || true)
+    [[ "$fd_ino" == "$born" ]] || return 1
+    if [[ "$start_line" =~ ^[0-9]+$ ]]; then
+      printf '%s\n%s\n' "$$" "$start_line" > /proc/self/fd/8/pid || return 1
+    else
+      printf '%s\n' "$$" > /proc/self/fd/8/pid || return 1
+    fi
+    return 0
+  fi
+  if [[ "$start_line" =~ ^[0-9]+$ ]]; then
+    printf '%s\n%s\n' "$$" "$start_line" >"$path/pid" || return 1
+  else
+    printf '%s\n' "$$" >"$path/pid" || return 1
+  fi
+}
+
 # 0 when the directory should be removed. A dead PID is removed immediately.
 # No readable PID is stale once the directory is five seconds old, so a crash
 # between mkdir and the pid write cannot wedge the session. One second is not
@@ -454,6 +538,9 @@ acquire() {
   i=0
   while true; do
     if mkdir "$lock" 2>/dev/null; then
+      # Hold the directory open so its inode cannot be recycled while this
+      # caller decides whether it still owns the path.
+      exec 8<"$lock" || { rm -rf "$lock" 2>/dev/null || true; continue; }
       born=$(dir_inode "$lock" || true)
       # A test may pause here, before the gate check. The lock path is not
       # vacant during a live restore, so this mkdir does not succeed then.
@@ -461,6 +548,7 @@ acquire() {
       # The previous directory may be aside for its pid check. Keeping this
       # one would let two owners update the session.
       if _gate_blocks_acquire "$lock.reclaim"; then
+        exec 8<&-
         rm -rf "$lock" 2>/dev/null || true
       else
         # A pidless owner can be swapped out before it publishes. The pid
@@ -468,17 +556,14 @@ acquire() {
         # does not own the session.
         _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_GATE_HOLD_SEC:-}" "${lock}.gate-holding"
         now_ino=$(dir_inode "$lock" || true)
-        if [[ -n "$born" && "$now_ino" == "$born" ]]; then
-          if [[ "$start" =~ ^[0-9]+$ ]]; then
-            printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || true
-          else
-            printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
-          fi
+        if [[ -n "$born" && "$now_ino" == "$born" ]] && _publish_pid "$lock" "$born" "$start"; then
           now_ino=$(dir_inode "$lock" || true)
           if [[ "$now_ino" == "$born" && "$(lock_pid "$lock")" == "$$" ]]; then
+            exec 8<&-
             break
           fi
         fi
+        exec 8<&-
         now_ino=$(dir_inode "$lock" || true)
         if [[ -n "$born" && "$now_ino" == "$born" ]]; then
           rm -rf "$lock" 2>/dev/null || true

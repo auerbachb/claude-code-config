@@ -452,4 +452,41 @@ wait "$reclaimer" || fail "reclaimer failed"
 jq -e '.last_merged_issue == 34' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "reclaim during pid publication recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
+# The owner has confirmed its directory inode and is paused before the write.
+# The reclaimer installs a replacement. The owner's write must not replace
+# that live pid, or a later caller would reclaim it when the owner exits.
+sid="reclaim-publish-write"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 35 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.publish-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.publish-holding" ]] || fail "owner did not pause after opening its lock directory"
+[[ ! -s "$lockdir/pid" ]] || fail "owner published a pid before the write pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=10 "$SCRIPT" note-merge --session "$sid" --issue 36 >/dev/null &
+reclaimer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.held-holding" ]] || fail "reclaimer did not hold the replacement lock"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "replacement pid was overwritten before the owner resumed"
+wait "$owner" || fail "paused writer failed"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "resumed owner overwrote the replacement pid"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "paused writer recorded a merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+"$SCRIPT" note-merge --session "$sid" --issue 37 >/dev/null &
+thief=$!
+sleep 0.4
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a third caller reclaimed the live replacement"
+kill "$thief" 2>/dev/null || true
+wait "$thief" 2>/dev/null || true
+wait "$reclaimer" || fail "replacement holder failed"
+jq -e '.last_merged_issue == 36' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "replacement holder recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
 printf '%s\n' "ok   — thread-boundary.sh"
