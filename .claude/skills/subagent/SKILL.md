@@ -74,7 +74,7 @@ The Step 4 too-big criteria need no fallback — they are written inline in this
 
 Step 5.1's decomposition has two reads of its own, and they fail in opposite directions:
 
-- `/issue-maker` SKILL.md (Steps 5/8/9a — the increment shape) unreadable → **required for Step 5.1 only**. Print `DEGRADED: /issue-maker not found — pick-time decomposition unavailable, routing criterion-3 issues to threads` and fall back to the pre-#1193 behavior: emit the thread prompt. That is the safe failure here — filing a chain whose shape you cannot check risks a malformed chain that strands work, while routing out is merely the older, worse-but-correct outcome. It is the opposite of the `chip-launching.md` rule above because the risk is opposite: there, failing toward inline costs nothing.
+- The issue-maker dispatcher, or any of the modules Step 5.1 reads (`create increment-draft`, `create crossrefs`, `create coherence`, `update edit`), unreadable → **required for Step 5.1 only**. Resolve the dispatcher with the guarded candidate order in `/issue-maker`'s Dispatch step and request those four paths before any remote write (the block in Step 5.1). A missing dispatcher or path prints `DEGRADED: /issue-maker not found — pick-time decomposition unavailable, routing criterion-3 issues to threads` and, when the dispatcher resolved, names the missing module. File nothing and fall back to the pre-#1193 behavior: emit the thread prompt for that criterion-3 parent. That is the safe failure here — filing a chain whose shape you cannot check risks a malformed chain that strands work, while routing out is merely the older, worse-but-correct outcome. It is the opposite of the `chip-launching.md` rule above because the risk is opposite: there, failing toward inline costs nothing.
 - `ISSUE_DEDUP` empty → **required for Step 5.1 only**, same fallback. Print `DEGRADED: issue-dedup.sh not found (checked all three paths) — pick-time decomposition unavailable, routing criterion-3 issues to threads`. An autonomous filer that cannot check for duplicates must not file (`autofile-dedup.md`).
 
 ---
@@ -268,9 +268,50 @@ Apply Step 4's verdict per issue. **Being too big is not a failure.** Every issu
 
 The parent is too big because it holds several single-PR deliverables. Split it into those deliverables, file them as children, and run them inline as one ordered chain.
 
-**Reuse the capture-time machinery — do not invent a second one.** The increment shape is already defined by `/issue-maker` for the capture-time reading of this same bar (#1192): **Step 5** for the increment body (title `{Parent theme} {i}/{n}: {what this slice delivers}`, the standard 7-section body, and the mandatory `## Acceptance Criteria` boundary line — with the final increment's terminal variant), **Step 8** for the `- Depends on #<previous increment>` links and the 5-increment cap, **Step 9a** for the report shape.
+**Reuse the capture-time machinery — do not invent a second one.** The increment shape is already defined by `/issue-maker` modules for the capture-time reading of this same bar (#1192). Read and apply them here — never invoke `/issue-maker` itself: `create:increment-draft` for the increment body (title `{Parent theme} {i}/{n}: {what this slice delivers}`, the standard 7-section body, and the mandatory `## Acceptance Criteria` boundary line — with the final increment's terminal variant), `create:crossrefs` for the `- Depends on #<previous increment>` links and the 5-increment cap, and `create:coherence` for the read-back of the finished child set. The per-child report stays the shape in sub-step 8.
 
-> **Read those steps and apply them here — never invoke `/issue-maker` itself.** That skill puts the whole thread into capture-only mode (no implementation, no worktrees), which would shut down the very pipeline this decomposition exists to feed.
+> **Read those modules and apply them here — never invoke `/issue-maker` itself.** That skill puts the whole thread into capture-only mode (no implementation, no worktrees), which would shut down the very pipeline this decomposition exists to feed.
+
+Resolve the modules before the first remote write. A missing path uses the route-out above: file nothing, and route the criterion-3 parent to a thread with the reason.
+
+<!-- test-anchor: subagent-split-module-preflight -->
+
+```bash
+DISPATCHER=""
+for candidate in \
+  "${HOME:+$HOME/.claude/skills-worktree/.claude/skills/issue-maker/scripts/dispatch-module.sh}" \
+  "${HOME:+$HOME/.claude/skills/issue-maker/scripts/dispatch-module.sh}" \
+  ".claude/skills/issue-maker/scripts/dispatch-module.sh"; do
+  [ -n "$candidate" ] && [ -x "$candidate" ] && { DISPATCHER="$candidate"; break; }
+done
+if [ -z "$DISPATCHER" ]; then
+  printf '%s\n' 'DEGRADED: /issue-maker not found — pick-time decomposition unavailable, routing criterion-3 issues to threads'
+  exit 4
+fi
+INCREMENT_DRAFT_MD=""
+CROSSREFS_MD=""
+COHERENCE_MD=""
+UPDATE_EDIT_MD=""
+SPLIT_MODULE_MISSING=""
+for spec in "create:increment-draft" "create:crossrefs" "create:coherence" "update:edit"; do
+  op=${spec%%:*}
+  phase=${spec#*:}
+  if ! MODULE=$(bash "$DISPATCHER" "$op" "$phase"); then
+    SPLIT_MODULE_MISSING="$spec"
+    break
+  fi
+  case "$spec" in
+    create:increment-draft) INCREMENT_DRAFT_MD=$MODULE ;;
+    create:crossrefs) CROSSREFS_MD=$MODULE ;;
+    create:coherence) COHERENCE_MD=$MODULE ;;
+    update:edit) UPDATE_EDIT_MD=$MODULE ;;
+  esac
+done
+if [ -n "$SPLIT_MODULE_MISSING" ] || [ -z "$INCREMENT_DRAFT_MD" ] || [ -z "$CROSSREFS_MD" ] || [ -z "$COHERENCE_MD" ] || [ -z "$UPDATE_EDIT_MD" ]; then
+  printf 'DEGRADED: /issue-maker not found — pick-time decomposition unavailable, routing criterion-3 issues to threads (%s)\n' "${SPLIT_MODULE_MISSING:-module path empty}"
+  exit 4
+fi
+```
 
 > **The three ways decomposition can decline, and the one line they all emit.** Sub-steps 1 and 2 below, plus an unresolved Step 0 dependency, all end the same way: **file nothing** and route the parent to a thread. The reason line must name **criterion 3 *and* why decomposition was unavailable** — e.g. "criterion 3; needs 7 increments, past the 5 cap". That pairing is the only shape in which criterion 3 is a valid route-to-thread verdict (`chip-launching.md`). A bare "criterion 3" is rejected as invalid, and the issue would then neither route out nor decompose — it would stall. Never file a partial chain on the way out.
 
@@ -325,7 +366,49 @@ esac
 
    A genuine duplicate *outside* the chain still pauses normally, and every suppressed filing is reported naming the issue it deferred to.
 
-4. **File the children in order, head first**, so each can reference the number of the one before it. Every child after the head carries `- Depends on #<previous increment>` in `## Related Issues` — the existing marker, reused deliberately: `/pm` Step 1B.3 collects it and `/wave` Step 5.1 excludes any candidate blocked by an open, unmerged issue, so the chain already reads as serialized everywhere. **Inventing a new marker would leave the chain looking parallelizable.** Add one pick-time line the capture-time shape has no use for — `- Parent: #{PARENT}` — and record each child in the session log with the same `chain_id`/`position`/`total` object `/issue-maker` Step 9 writes.
+4. **File the children in order, head first**, so each can reference the number of the one before it. Every child after the head carries `- Depends on #<previous increment>` in `## Related Issues` — the existing marker, reused deliberately: `/pm` Step 1B.3 collects it and `/wave` Step 5.1 excludes any candidate blocked by an open, unmerged issue, so the chain already reads as serialized everywhere. **Inventing a new marker would leave the chain looking parallelizable.** Add one pick-time line the capture-time shape has no use for — `- Parent: #{PARENT}` — and record each confirmed child on `.repos[<repo>].splits[<parent>]` with `{number, position}` plus the `chain_id` / `position` / `total` coordinates.
+
+   Before the first child create, open that record with `session-state.sh --cas` against an absent slot. The owner is the parent claim holder. A record already at the slot is this split — leave it and do not file a child whose number is already listed. A lost compare, a lock timeout or a type error stops the filing. Do not retry the remote creates.
+
+   <!-- test-anchor: subagent-split-record-create -->
+
+   ```bash
+   : "${PARENT:?}"
+   : "${SESSION_STATE_SH:?}"
+   : "${SPLIT_ID:?}"
+   : "${SPLIT_EXPECTED:?}"
+   : "${SPLIT_OWNER:?}"
+   : "${CHAIN_ID:?}"
+   REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
+   if [[ -z "$REPO_KEY" || "$REPO_KEY" == "_unknown" ]]; then
+     printf 'ERROR: repo key unresolved — nothing filed for #%s\n' "$PARENT" >&2
+     exit 5
+   fi
+   SPLIT_PATH=".repos[\"$REPO_KEY\"].splits[\"$PARENT\"]"
+   SPLIT_READ_RC=0
+   SPLIT_JSON=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH" 2>/dev/null) || SPLIT_READ_RC=$?
+   if [[ "$SPLIT_READ_RC" -eq 3 ]]; then SPLIT_JSON=null; SPLIT_READ_RC=0; fi
+   if [[ "$SPLIT_READ_RC" -ne 0 ]]; then
+     printf 'ERROR: split record for #%s unreadable (rc=%s) — nothing filed\n' "$PARENT" "$SPLIT_READ_RC" >&2
+     exit 5
+   fi
+   if [[ "$SPLIT_JSON" != null ]]; then
+     exit 0
+   fi
+   RECORD=$(jq -cn \
+     --arg id "$SPLIT_ID" \
+     --argjson parent "$PARENT" \
+     --argjson total "$SPLIT_EXPECTED" \
+     --arg owner "$SPLIT_OWNER" \
+     --arg chain "$CHAIN_ID" \
+     '{split_id:$id, parent:$parent, expected_total:$total, phase:"filing", children:[], applied_fixes:[], report:[], owner:$owner, chain_id:$chain, completed_at:null}') || exit 5
+   CAS_RC=0
+   "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$RECORD" --expect null >/dev/null || CAS_RC=$?
+   if [[ "$CAS_RC" -ne 0 ]]; then
+     printf 'ERROR: split record for #%s was not created (rc=%s) — nothing filed\n' "$PARENT" "$CAS_RC" >&2
+     exit 5
+   fi
+   ```
 
    Immediately before each child write, after deduplication, re-run the parent ownership check above with the same caller context. Require it to pass and then require a fresh native state of OPEN. Do not reuse an ownership verdict from a previous child or a state read from Step 1. A claim verdict does not establish issue state.
 
@@ -338,7 +421,52 @@ esac
    fi
    ```
 
-   If either check stops filing, report any children already created and their links. Do not create more children or write the checklist.
+   If either check stops filing, report any children already created and their links. Do not create more children or write the checklist. On a lost compare, a lock timeout or a type error while recording a child, stop the same way: name the children already filed, do not retry the remote creates, and do not launch the head. A partial chain stays `phase:"filing"`.
+
+   After each confirmed create, append that child with a whole-slot compare. A number already on the record is not appended again.
+
+   <!-- test-anchor: subagent-split-record-append -->
+
+   ```bash
+   : "${PARENT:?}"
+   : "${SESSION_STATE_SH:?}"
+   : "${CHILD_NUMBER:?}"
+   : "${CHILD_POSITION:?}"
+   : "${CHAIN_ID:?}"
+   : "${SPLIT_EXPECTED:?}"
+   REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
+   if [[ -z "$REPO_KEY" || "$REPO_KEY" == "_unknown" ]]; then
+     printf 'ERROR: repo key unresolved — #%s was filed but not recorded. No further children filed and the head is not launched\n' "$CHILD_NUMBER" >&2
+     exit 5
+   fi
+   SPLIT_PATH=".repos[\"$REPO_KEY\"].splits[\"$PARENT\"]"
+   SPLIT_READ_RC=0
+   SPLIT_JSON=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || SPLIT_READ_RC=$?
+   if [[ "$SPLIT_READ_RC" -ne 0 || "$SPLIT_JSON" == null ]]; then
+     printf 'ERROR: chain incomplete for #%s — #%s was filed but not recorded. No further children filed and the head is not launched\n' "$PARENT" "$CHILD_NUMBER" >&2
+     exit 5
+   fi
+   if printf '%s' "$SPLIT_JSON" | jq -e --argjson n "$CHILD_NUMBER" 'any(.children[]?; .number == $n)' >/dev/null; then
+     exit 0
+   fi
+   NEXT=$(printf '%s' "$SPLIT_JSON" | jq -c \
+     --argjson n "$CHILD_NUMBER" --argjson pos "$CHILD_POSITION" --arg chain "$CHAIN_ID" --argjson total "$SPLIT_EXPECTED" \
+     'if .phase != "filing" then error("split is not filing") else .children += [{number:$n, position:$pos, chain_id:$chain, total:$total}] end') || {
+     printf 'ERROR: chain incomplete for #%s — #%s was filed but not recorded. No further children filed and the head is not launched\n' "$PARENT" "$CHILD_NUMBER" >&2
+     exit 5
+   }
+   CAS_RC=0
+   "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$NEXT" --expect "$SPLIT_JSON" >/dev/null || CAS_RC=$?
+   if [[ "$CAS_RC" -ne 0 ]]; then
+     NAMES=$(printf '%s' "$SPLIT_JSON" | jq -r '[.children[].number | "#"+tostring] | join(", ")')
+     if [[ -n "$NAMES" ]]; then
+       printf 'ERROR: chain incomplete for #%s — children %s already filed; #%s was not recorded (rc=%s). No further children filed and the head is not launched\n' "$PARENT" "$NAMES" "$CHILD_NUMBER" "$CAS_RC" >&2
+     else
+       printf 'ERROR: split record for #%s could not record #%s (rc=%s) — nothing further filed\n' "$PARENT" "$CHILD_NUMBER" "$CAS_RC" >&2
+     fi
+     exit 5
+   fi
+   ```
 
 5. **Write the tracking checklist into the parent body.** `gh issue edit --body` replaces the entire body, so fetch, strip any checklist a previous run wrote, append, then edit — otherwise a re-run stacks a second chain section:
 
@@ -360,6 +488,42 @@ esac
 
    **Write the checklist before launching the chain head.** The checklist is the only durable record that these children belong together; a head that starts first can merge before the parent knows it exists, and Phase C Completion would then tick a box that is not there.
 
+   After that write succeeds, and only when every expected child is on the record, set `phase:"filed"`. A stopped or partial chain stays `"filing"`. The pass never runs for a `"filing"` record, and the head still does not launch.
+
+   <!-- test-anchor: subagent-split-record-filed -->
+
+   ```bash
+   : "${PARENT:?}"
+   : "${SESSION_STATE_SH:?}"
+   REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
+   if [[ -z "$REPO_KEY" || "$REPO_KEY" == "_unknown" ]]; then
+     printf 'ERROR: repo key unresolved — checklist for #%s is not marked filed. The head is not launched\n' "$PARENT" >&2
+     exit 5
+   fi
+   SPLIT_PATH=".repos[\"$REPO_KEY\"].splits[\"$PARENT\"]"
+   SPLIT_READ_RC=0
+   SPLIT_JSON=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || SPLIT_READ_RC=$?
+   if [[ "$SPLIT_READ_RC" -ne 0 || "$SPLIT_JSON" == null ]]; then
+     printf 'ERROR: chain incomplete for #%s — the split record is missing. The head is not launched\n' "$PARENT" >&2
+     exit 5
+   fi
+   if printf '%s' "$SPLIT_JSON" | jq -e '(.phase == "filed" or .phase == "reviewing" or .phase == "done") and (.children | length) == .expected_total and .expected_total > 0' >/dev/null; then
+     exit 0
+   fi
+   if ! printf '%s' "$SPLIT_JSON" | jq -e '.phase == "filing" and (.children | length) == .expected_total and .expected_total > 0' >/dev/null; then
+     NAMES=$(printf '%s' "$SPLIT_JSON" | jq -r '[.children[]?.number | "#"+tostring] | join(", ")')
+     printf 'ERROR: chain incomplete for #%s — recorded %s. The coherence pass does not run and the head is not launched\n' "$PARENT" "${NAMES:-none}" >&2
+     exit 5
+   fi
+   NEXT=$(printf '%s' "$SPLIT_JSON" | jq -c '.phase = "filed"') || exit 5
+   CAS_RC=0
+   "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$NEXT" --expect "$SPLIT_JSON" >/dev/null || CAS_RC=$?
+   if [[ "$CAS_RC" -ne 0 ]]; then
+     printf 'ERROR: chain incomplete for #%s — the filed mark was not recorded (rc=%s). The head is not launched\n' "$PARENT" "$CAS_RC" >&2
+     exit 5
+   fi
+   ```
+
 6. **The parent is tracking-only.** It is never claimed (Step 6.0 claims each child individually), never spawned against, and never counted as a pipeline. It stays open until the last child merges, at which point Phase C Completion closes it.
 
 7. **Re-check every child against Step 4, then queue the chain.** A child that is itself criterion 1 or 2 routes to a thread on its own line; the rest are inline-eligible and enter Step 6.0b as one chain. **Decomposition never recurses:** a child that still fires criterion 3 means the split was wrong — do not decompose it again. Fix the boundaries, or route the parent out per sub-step 1. (Epic-wave mode below cuts later waves from the *parent's* remaining scope; it never splits a child either.)
@@ -376,6 +540,245 @@ esac
 
    The user re-cuts a wrong boundary with `/update #N` or by closing a child — issues are cheap to change. Retracting a chain member has a strand hazard: `/issue-maker` Step 12 owns that procedure.
 
+9. **Read the finished child set back** (`create:coherence`) after the report above and before the head launch. Criterion 3, the deadline split, `/pm` launch and `/pm` refill all reach this sub-step because they run Step 5.1. Epic-wave mode does not: a wave is not the finished set.
+
+   Read `COHERENCE_MD` and apply its four checks to the fetched bodies. Do not copy the checks and do not invoke `/issue-maker`. A requirement in the parent source that no open child's acceptance criterion or body sentence quotes is a gap. Report the gap. Do not file an issue for it. Clear fixes go through `update:edit` under its split-child exception. Anything that changes scope is reported, not applied.
+
+   The block below is the record, the reads, the fix writes and the report. Run it once without `SPLIT_JUDGED`. If it prints one `SPLIT_FETCH=` line, apply the four checks to that JSON (its `source` is the parent body with `## Increment chain` removed; `children` are the open members in position order). Then run it again with `SPLIT_JUDGED=true`, `SPLIT_FINDINGS` set to the report-only lines (one per line; empty when there are none) and `SPLIT_FIXES` set to a JSON array of clear fixes. Each fix is `{number, fix, title, body, snapshot}` where `fix` is `depends`, `parent`, `boundary` or `marker`, `title` and `body` are the proposed replacement, and `snapshot` is the `{title, body}` the fix was built from. A second fix on the same issue uses the verified post-write `{title, body}` as its snapshot.
+
+   Recovery, from the record, before any new begin:
+
+   - `done` — do not rerun the pass and do not reprint the report. Continue a head launch that is still pending.
+   - `reviewing`, and the parent claim is `mine` — rerun the reads, skip fixes already in `applied_fixes`, and before an unrecorded fix compare it with the fresh body. If that body is already the proposed title and body, record the receipt and do not write.
+   - `filed` — run the pass. The begin compare moves the record to `reviewing` only while the parent claim check returns `mine`. A lost begin compare means another runner owns the pass: stop silently, with no report.
+   - `filing` — the chain is incomplete. Do not run the pass and do not launch the head.
+
+   The report is one clean line, or at most five lines naming applied fixes, decision items and affected issues. Print it directly after the split report above. The clean line is the requested report, so decision-only output does not suppress it. A closed child is left out of the checks and named in the report. A parent or child read that fails stops the checks and prints `Coherence pass could not read #<n> (<reason>) — set not checked`.
+
+   The report is printed before `phase:"done"` is recorded, so an interruption in that window can print the report once more on the next run. A remote fix is written before its receipt, so recovery checks the remote body. This is not exactly-once output.
+
+   Then continue the existing launch, including the deadline-path `split` decision and the head's own deadline recheck. When a fix touched the head child, the block fetches that body again so the Phase A prompt uses the verified body.
+
+   <!-- test-anchor: subagent-split-coherence-pass -->
+
+   ```bash
+   : "${PARENT:?}"
+   : "${SESSION_STATE_SH:?}"
+   : "${ISSUE_CLAIM:?}"
+   REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
+   if [[ -z "$REPO_KEY" || "$REPO_KEY" == "_unknown" ]]; then
+     printf 'ERROR: repo key unresolved — coherence pass for #%s not run; head not launched\n' "$PARENT" >&2
+     exit 5
+   fi
+   SPLIT_PATH=".repos[\"$REPO_KEY\"].splits[\"$PARENT\"]"
+   SPLIT_READ_RC=0
+   SPLIT_JSON=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || SPLIT_READ_RC=$?
+   if [[ "$SPLIT_READ_RC" -eq 3 ]]; then SPLIT_JSON=null; SPLIT_READ_RC=0; fi
+   if [[ "$SPLIT_READ_RC" -ne 0 || "$SPLIT_JSON" == null ]]; then
+     printf 'ERROR: split record for #%s unreadable — coherence pass not run; head not launched\n' "$PARENT" >&2
+     exit 5
+   fi
+   if ! printf '%s' "$SPLIT_JSON" | jq -e --argjson p "$PARENT" '
+     type == "object" and (.split_id | type == "string" and length > 0) and .parent == $p
+     and (.expected_total | type == "number") and (.phase | type == "string")
+     and (.children | type == "array") and (.applied_fixes | type == "array")
+     and (.report | type == "array") and (.owner | type == "string") and (.chain_id | type == "string")
+     and (.completed_at == null or (.completed_at | type == "string"))' >/dev/null; then
+     printf 'ERROR: split record for #%s is malformed — coherence pass not run; head not launched\n' "$PARENT" >&2
+     exit 5
+   fi
+   PHASE=$(printf '%s' "$SPLIT_JSON" | jq -r '.phase')
+   case "$PHASE" in
+     filing) exit 0 ;;
+     done) exit 0 ;;
+     filed|reviewing) ;;
+     *)
+       printf 'ERROR: split record for #%s has unknown phase — head not launched\n' "$PARENT" >&2
+       exit 5
+       ;;
+   esac
+   PARENT_CLAIM_ARGS=("$PARENT" --check)
+   if [[ -n "${INHERITED_PARENT_HOLDER:-}" ]]; then
+     if [[ "${INHERITED_PARENT_NUMBER:-}" != "$PARENT" ]]; then
+       printf 'ERROR: inherited claim does not identify tracking parent #%s; coherence pass stopped\n' "$PARENT" >&2
+       exit 5
+     fi
+     PARENT_CLAIM_ARGS+=(--holder "$INHERITED_PARENT_HOLDER")
+   fi
+   if ! PARENT_CLAIM=$("$ISSUE_CLAIM" "${PARENT_CLAIM_ARGS[@]}"); then
+     printf 'ERROR: cannot verify the claim on tracking parent #%s; coherence pass stopped\n' "$PARENT" >&2
+     exit 4
+   fi
+   if [[ "$PARENT_CLAIM" != mine ]]; then
+     printf 'ERROR: coherence pass requires the claim on tracking parent #%s; stopped\n' "$PARENT" >&2
+     exit 5
+   fi
+   if [[ "$PHASE" == filed ]]; then
+     NEXT=$(printf '%s' "$SPLIT_JSON" | jq -c '.phase = "reviewing"') || exit 5
+     CAS_RC=0
+     "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$NEXT" --expect "$SPLIT_JSON" >/dev/null || CAS_RC=$?
+     if [[ "$CAS_RC" -eq 7 ]]; then
+       exit 0
+     fi
+     if [[ "$CAS_RC" -ne 0 ]]; then
+       printf 'ERROR: coherence pass for #%s could not start (rc=%s) — head not launched\n' "$PARENT" "$CAS_RC" >&2
+       exit 5
+     fi
+     SPLIT_JSON=$NEXT
+   fi
+   split_read_reason() {
+     local err_file="$1" reason
+     reason=$(tr '\n' ' ' <"$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')
+     [[ -n "$reason" ]] || reason="read failed"
+     printf '%s' "${reason:0:160}"
+   }
+   ERR=$(mktemp) || exit 5
+   UNCHECKED=""
+   PARENT_RC=0
+   PARENT_VIEW=$(gh issue view "$PARENT" --json body,state 2>"$ERR") || PARENT_RC=$?
+   if [[ "$PARENT_RC" -ne 0 || -z "$PARENT_VIEW" ]]; then
+     UNCHECKED="Coherence pass could not read #${PARENT} ($(split_read_reason "$ERR")) — set not checked"
+   else
+     PARENT_BODY=$(printf '%s' "$PARENT_VIEW" | jq -r '.body // empty') || UNCHECKED="Coherence pass could not read #${PARENT} (unreadable body) — set not checked"
+   fi
+   OPEN_JSON='[]'
+   CLOSED_JSON='[]'
+   if [[ -z "$UNCHECKED" ]]; then
+     while read -r CHILD_N; do
+       [[ -n "$CHILD_N" ]] || continue
+       CHILD_RC=0
+       CHILD_VIEW=$(gh issue view "$CHILD_N" --json number,title,body,state 2>"$ERR") || CHILD_RC=$?
+       if [[ "$CHILD_RC" -ne 0 || -z "$CHILD_VIEW" ]]; then
+         UNCHECKED="Coherence pass could not read #${CHILD_N} ($(split_read_reason "$ERR")) — set not checked"
+         break
+       fi
+       CHILD_STATE=$(printf '%s' "$CHILD_VIEW" | jq -r '.state | ascii_upcase') || CHILD_STATE=""
+       if [[ "$CHILD_STATE" == CLOSED ]]; then
+         CLOSED_JSON=$(printf '%s' "$CLOSED_JSON" | jq -c --argjson n "$CHILD_N" '. + [$n]') || exit 5
+       else
+         OPEN_JSON=$(printf '%s' "$OPEN_JSON" | jq -c --argjson row "$CHILD_VIEW" '. + [$row]') || exit 5
+       fi
+     done < <(printf '%s' "$SPLIT_JSON" | jq -r '.children | sort_by(.position) | .[].number')
+   fi
+   if [[ -z "$UNCHECKED" && "${SPLIT_JUDGED:-}" != true ]]; then
+     PARENT_SOURCE=$(printf '%s\n' "$PARENT_BODY" | awk '/^## Increment chain$/{f=1} !f')
+     FETCH=$(jq -nc --argjson parent "$PARENT" --arg source "$PARENT_SOURCE" --argjson children "$OPEN_JSON" --argjson closed "$CLOSED_JSON" \
+       '{parent:$parent, source:$source, children:$children, closed:$closed}') || { rm -f "$ERR"; exit 5; }
+     rm -f "$ERR"
+     printf 'SPLIT_FETCH=%s\n' "$FETCH"
+     exit 0
+   fi
+   NOTE_LINES=""
+   if [[ -z "$UNCHECKED" ]]; then
+     FIXES=${SPLIT_FIXES:-[]}
+     if ! printf '%s' "$FIXES" | jq -e 'type == "array"' >/dev/null; then
+       rm -f "$ERR"
+       echo "ERROR: SPLIT_FIXES must be a JSON array" >&2
+       exit 1
+     fi
+     FIX_COUNT=$(printf '%s' "$FIXES" | jq -r 'length')
+     FIX_I=0
+     while [[ "$FIX_I" -lt "$FIX_COUNT" ]]; do
+       FIX_JSON=$(printf '%s' "$FIXES" | jq -c ".[$FIX_I]") || exit 5
+       FIX_I=$((FIX_I + 1))
+       N=$(printf '%s' "$FIX_JSON" | jq -r '.number')
+       FIX=$(printf '%s' "$FIX_JSON" | jq -r '.fix')
+       NEW_TITLE=$(printf '%s' "$FIX_JSON" | jq -r '.title')
+       NEW_BODY=$(printf '%s' "$FIX_JSON" | jq -r '.body')
+       SNAPSHOT=$(printf '%s' "$FIX_JSON" | jq -c '.snapshot')
+       case "$FIX" in
+         depends|parent|boundary|marker) ;;
+         *)
+           NOTE_LINES+=$'Rejected fix on #'"$N"$' — reported, not applied\n'
+           continue
+           ;;
+       esac
+       if printf '%s' "$SPLIT_JSON" | jq -e --argjson n "$N" --arg fix "$FIX" 'any(.applied_fixes[]?; .number == $n and .fix == $fix)' >/dev/null; then
+         continue
+       fi
+       FRESH_RC=0
+       FRESH=$(gh issue view "$N" --json title,body 2>"$ERR") || FRESH_RC=$?
+       if [[ "$FRESH_RC" -ne 0 || -z "$FRESH" ]]; then
+         UNCHECKED="Coherence pass could not read #${N} ($(split_read_reason "$ERR")) — set not checked"
+         break
+       fi
+       if printf '%s' "$FRESH" | jq -e --arg t "$NEW_TITLE" --arg b "$NEW_BODY" '.title == $t and .body == $b' >/dev/null; then
+         :
+       elif printf '%s' "$FRESH" | jq -e --argjson before "$SNAPSHOT" '.title == $before.title and .body == $before.body' >/dev/null; then
+         if ! PARENT_CLAIM=$("$ISSUE_CLAIM" "${PARENT_CLAIM_ARGS[@]}"); then
+           NOTE_LINES+=$'Claim check failed before fixing #'"$N"$' — reported, not applied\n'
+           continue
+         fi
+         if [[ "$PARENT_CLAIM" != mine ]]; then
+           NOTE_LINES+=$'Claim on #'"$PARENT"$' was not mine before fixing #'"$N"$' — reported, not applied\n'
+           continue
+         fi
+         BODY_FILE=$(mktemp) || exit 5
+         printf '%s' "$NEW_BODY" >"$BODY_FILE"
+         EDIT_RC=0
+         gh issue edit "$N" --title "$NEW_TITLE" --body-file "$BODY_FILE" || EDIT_RC=$?
+         rm -f "$BODY_FILE"
+         VERIFIED=$(gh issue view "$N" --json title,body,state 2>"$ERR") || VERIFIED=""
+         if [[ "$EDIT_RC" -ne 0 || -z "$VERIFIED" ]] || ! printf '%s' "$VERIFIED" | jq -e --arg t "$NEW_TITLE" --arg b "$NEW_BODY" '.title == $t and .body == $b' >/dev/null; then
+           NOTE_LINES+=$'Fix #'"$N"$' ('"$FIX"$') did not verify — reported, not applied\n'
+           continue
+         fi
+       else
+         NOTE_LINES+=$'Freshness refused #'"$N"$' ('"$FIX"$') — reported, not applied\n'
+         continue
+       fi
+       CUR=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || {
+         NOTE_LINES+=$'Receipt for #'"$N"$' ('"$FIX"$') was not recorded — reported\n'
+         continue
+       }
+       RECEIPT_NEXT=$(printf '%s' "$CUR" | jq -c --argjson n "$N" --arg fix "$FIX" \
+         '.applied_fixes = ((.applied_fixes // []) | if any(.[]; .number == $n and .fix == $fix) then . else . + [{number:$n, fix:$fix}] end)') || continue
+       RCPT_RC=0
+       "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$RECEIPT_NEXT" --expect "$CUR" >/dev/null || RCPT_RC=$?
+       if [[ "$RCPT_RC" -ne 0 ]]; then
+         NOTE_LINES+=$'Receipt for #'"$N"$' ('"$FIX"$') was not recorded (rc='"$RCPT_RC"$') — reported\n'
+         continue
+       fi
+       SPLIT_JSON=$RECEIPT_NEXT
+     done
+   fi
+   if [[ -n "$UNCHECKED" ]]; then
+     REPORT_JSON=$(jq -nc --arg line "$UNCHECKED" '[$line]')
+   else
+     FIX_LINES=$(printf '%s' "$SPLIT_JSON" | jq -r '.applied_fixes[]? | "Fixed #\(.number): \(.fix)"')
+     CLOSED_LINES=$(printf '%s' "$CLOSED_JSON" | jq -r '.[] | "Closed #\(.) left out of the checks."')
+     FINDINGS=${SPLIT_FINDINGS:-}
+     REPORT_JSON=$(jq -n --arg fixes "$FIX_LINES" --arg notes "$NOTE_LINES" --arg findings "$FINDINGS" --arg closed "$CLOSED_LINES" \
+       '[ $fixes, $notes, $findings, $closed ] | map(split("\n") | map(select(length > 0))) | add // []') || { rm -f "$ERR"; exit 5; }
+     if [[ "$REPORT_JSON" == "[]" ]]; then
+       FIRST=$(printf '%s' "$OPEN_JSON" | jq -r '.[0].number // empty')
+       LAST=$(printf '%s' "$OPEN_JSON" | jq -r '.[-1].number // empty')
+       COUNT=$(printf '%s' "$OPEN_JSON" | jq -r 'length')
+       if [[ "$COUNT" == 1 ]]; then RANGE="#${FIRST}"; else RANGE="#${FIRST}–#${LAST}"; fi
+       if [[ -z "$FIRST" ]]; then RANGE="none"; fi
+       CLEAN="Coherence pass: read ${RANGE} back against #${PARENT} — no gaps, overlaps, or order problems."
+       REPORT_JSON=$(jq -nc --arg line "$CLEAN" '[$line]')
+     fi
+     REPORT_JSON=$(printf '%s' "$REPORT_JSON" | jq -c 'if length > 5 then .[0:4] + ["… and \((length - 4) | tostring) more"] else . end')
+   fi
+   REPORT_LINES=$(printf '%s' "$REPORT_JSON" | jq -r '.[]')
+   printf '%s\n' "$REPORT_LINES"
+   TS=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+   CUR=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || { rm -f "$ERR"; printf 'ERROR: coherence pass for #%s was not recorded — head not launched\n' "$PARENT" >&2; exit 5; }
+   DONE_NEXT=$(printf '%s' "$CUR" | jq -c --argjson report "$REPORT_JSON" --arg ts "$TS" '.phase = "done" | .report = $report | .completed_at = $ts') || { rm -f "$ERR"; exit 5; }
+   DONE_RC=0
+   "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$DONE_NEXT" --expect "$CUR" >/dev/null || DONE_RC=$?
+   rm -f "$ERR"
+   if [[ "$DONE_RC" -ne 0 ]]; then
+     printf 'ERROR: coherence pass for #%s was not recorded (rc=%s) — chain incomplete; head not launched\n' "$PARENT" "$DONE_RC" >&2
+     exit 5
+   fi
+   HEAD_N=$(printf '%s' "$DONE_NEXT" | jq -r '.children | sort_by(.position) | .[0].number // empty')
+   if [[ -n "$HEAD_N" ]] && printf '%s' "$DONE_NEXT" | jq -e --argjson n "$HEAD_N" 'any(.applied_fixes[]?; .number == $n)' >/dev/null; then
+     gh issue view "$HEAD_N" --json title,body >/dev/null || printf 'ERROR: head #%s body was not re-read after a fix\n' "$HEAD_N" >&2
+   fi
+   ```
+
 **Epic-wave mode (`/pm epic #N` only, issue #2546).** When `/pm`'s `shared:epic` §Waves calls this step for the epic the operator named, the steps above run with these differences and no others. It is the only caller allowed to split a parent more than once: a plain pick-time split stays one level and one time, and no wave ever decomposes a child.
 
 - **Items come from the parent's `## Epic scope` record**, not a fresh split: sub-step 1 cut them when the record was written, and a remaining scope with no clean seam is recorded with `pm-epic.sh stop`, not routed to a thread — the operator asked for this epic here.
@@ -383,6 +786,7 @@ esac
 - **Sub-step 3's exclusions add every child already in the record or the checklist**, from every wave; a strong match carrying `- Parent: #{PARENT}` is recorded for its item instead of filed again.
 - **Sub-step 5 is replaced by `pm-epic.sh record`** right after each create. It adds the box to `## Increment chain` without stripping earlier waves' boxes or the `## Epic scope` section above it; the strip-and-rewrite above would lose both.
 - **Sub-step 8's report is one message per wave** naming the children; it never waits for approval.
+- **Sub-step 9 does not run.** A wave is not the finished child set, and this mode does not write `.repos[<repo>].splits[<parent>]`.
 
 ## Step 6: Pre-Spawn Setup
 
@@ -1023,8 +1427,8 @@ B→C, queued-head, and refill launches. Only `/end-resume` or
 
   **Choosing it does four things, in this order:**
 
-  1. **Run Step 5.1 in full** — its dedup ladder, its 5-child cap, its parent checklist, its
-     `Depends on #prev` links, and its `INCREMENT_BOUND_MIN` bound on every child.
+   1. **Run Step 5.1 in full** — its dedup ladder, its 5-child cap, its parent checklist, its
+     coherence pass, its `Depends on #prev` links, and its `INCREMENT_BOUND_MIN` bound on every child.
   2. **Record `{"decision":"split","deadline_epoch":…}` for the parent, before launching anything.**
      This is the same "record the answer before acting on it" ordering the block below already
      uses, and here it is load-bearing rather than tidy: the parent is decomposed the moment the
@@ -2180,8 +2584,34 @@ fi
    - **A parent whose body carries the `<!-- pm-epic-scope v1 -->` marker or a `## Epic scope` heading (either one; a damaged record still counts) is an epic split in waves: do not edit or close it here.** Run only `pm-epic.sh close-if-done {owner}/{repo} {PARENT}`. It keeps the parent open while scope remains and fails closed on an unreadable or malformed record (`scope malformed`: report it, leave the parent open). A fetch-then-edit tick here could overwrite a concurrent `pm-epic.sh record` and lose a recorded child; the issue states, not the box, are the fact. **That call is the whole of this step for an epic parent: skip every bullet below**, including the close — `close-if-done` alone decides it, so a parent whose children are all closed but whose scope still has remaining items stays open for its next wave.
    - Otherwise (no marker), tick that child's box in the parent's `## Increment chain` checklist (`gh issue edit --body`, fetch-then-edit as in Step 5.1).
    - **Then re-read the parent's children from GitHub**, don't trust the checklist you just wrote: close the parent only when every child issue is actually `CLOSED`. A child can be closed by hand, or its box ticked while its PR later reverts — the issue states are the fact, the checklist is the display.
-   - When the last one closes, `gh issue close` the parent with a comment naming the merged children, and emit one line: `closed parent #N — all {n} increments merged`. Report the closure; never close silently.
-   - A child that ends `blocked` leaves the parent open with its box unticked. That is the correct resting state — the parent is what makes the unfinished slice findable.
+   - When the last one closes, `gh issue close` the parent with a comment naming the merged children, and emit one line: `closed parent #N — all {n} increments merged`. Report the closure; never close silently. Then delete `.repos[<repo>].splits[<parent>]` with one compare against the record just read. An absent slot is already gone. A lost compare, a lock timeout or a type error is reported once and not retried.
+     <!-- test-anchor: subagent-split-record-delete -->
+     ```bash
+     : "${PARENT:?}"
+     : "${SESSION_STATE_SH:?}"
+     REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
+     if [[ -z "$REPO_KEY" || "$REPO_KEY" == "_unknown" ]]; then
+       printf 'ERROR: repo key unresolved — split record for #%s not removed\n' "$PARENT" >&2
+       exit 5
+     fi
+     SPLIT_PATH=".repos[\"$REPO_KEY\"].splits[\"$PARENT\"]"
+     SPLIT_READ_RC=0
+     SPLIT_JSON=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || SPLIT_READ_RC=$?
+     if [[ "$SPLIT_READ_RC" -eq 3 || "$SPLIT_JSON" == null ]]; then
+       exit 0
+     fi
+     if [[ "$SPLIT_READ_RC" -ne 0 ]]; then
+       printf 'ERROR: split record for #%s unreadable — not removed\n' "$PARENT" >&2
+       exit 5
+     fi
+     CAS_RC=0
+     "$SESSION_STATE_SH" --cas "$SPLIT_PATH=null" --expect "$SPLIT_JSON" >/dev/null || CAS_RC=$?
+     if [[ "$CAS_RC" -ne 0 ]]; then
+       printf 'ERROR: split record for #%s not removed (rc=%s)\n' "$PARENT" "$CAS_RC" >&2
+       exit 5
+     fi
+     ```
+   - A child that ends `blocked` leaves the parent open with its box unticked. That is the correct resting state — the parent is what makes the unfinished slice findable. Do not delete the split record while the parent stays open.
 5. **Report to user** with timestamp.
 
 ## Step 10: Auto-merge via Phase C (gate + AC required)

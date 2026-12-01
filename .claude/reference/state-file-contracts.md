@@ -280,6 +280,38 @@ The representative schema carries both forms. Native controls execute the real
 writer/clear fences and locked state writer with two sessions, and verify own,
 observer, legacy, tombstone and repo-isolation reads. Generic CAS is unchanged.
 
+#### Split membership: `.repos["<key>"].splits["<parent>"]` (issue #2571)
+
+`/subagent` Step 5.1 owns this slot. One record per tracking parent, in the
+repo that filed the children. There is no `_field_types` entry: enforcement
+covers `top_level` and `pr_nested`, not these repo siblings. The writer and
+every reader validate the shape they use. A malformed record stops the pass
+and does not launch the head.
+
+Fields: `split_id` (string), `parent` (number), `expected_total` (number),
+`phase` (`filing`, `filed`, `reviewing`, `done`), `children` (ordered array of
+`{number, position, chain_id, total}`), `applied_fixes` (array of
+`{number, fix}` with `fix` one of `depends`, `parent`, `boundary`, `marker`),
+`report` (array of strings), `owner` (the parent claim holder), `chain_id`
+(string), `completed_at` (null until `done`, then an ISO-8601 UTC stamp).
+
+Phases: `filing` from the create until the checklist write marks `filed`. A
+stopped or partial chain stays `filing`, and the coherence pass does not run.
+`reviewing` is the in-flight pass. `done` stores the report. A `done` pass is
+not rerun and its report is not reprinted. A `reviewing` pass reruns its reads
+and skips recorded fixes.
+
+Every write is one `session-state.sh --cas` of the whole slot. The create
+compares against an absent slot. Later writes compare against the object just
+read. There is no separate get-then-set. A lost compare, a lock timeout or a
+type error stops the filing or the pass; remote creates are not retried.
+Phase C deletes the slot with a compare to null after the parent issue is
+closed, and reports a lost compare once.
+
+The owner is the holder of the parent claim. The pass begins only while that
+claim check returns `mine`. Readers that do not validate the fields above
+must not treat the slot as membership.
+
 
 Membership selection requires an explicit valid session ID. An empty, default,
 null or malformed identity is a usage error; `/board` labels the degradation and
