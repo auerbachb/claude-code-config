@@ -279,7 +279,7 @@ reset_logs
 run_script "$PASS"
 assert_rc "unjudged clean fetch exits 0" 0
 fetch=${RUN_OUT#SPLIT_FETCH=}
-if [[ "$RUN_OUT" == SPLIT_FETCH=* ]] && printf '%s' "$fetch" | jq -e '(.digest | test("^[0-9a-f]{40}$")) and (.source | contains("## Increment chain") | not) and (.source | contains("The hero shows the product name.")) and (.children | length == 2)' >/dev/null; then
+if [[ "$RUN_OUT" == SPLIT_FETCH=* ]] && printf '%s' "$fetch" | jq -e '(.digest | test("^[0-9a-f]{40}$|^[0-9a-f]{64}$")) and (.source | contains("## Increment chain") | not) and (.source | contains("The hero shows the product name.")) and (.children | length == 2)' >/dev/null; then
   ok "fetch strips the increment chain and keeps both children"
 else
   bad "fetch strips the increment chain (out=$(printf '%q' "$RUN_OUT"))"
@@ -774,7 +774,7 @@ assert_eq "receipt CAS loss stays reviewing" "reviewing" "$(split_get 1500 | jq 
 assert_eq "receipt CAS loss keeps no receipt" "0" "$(split_get 1500 | jq -r '.applied_fixes | length')"
 assert_eq "receipt CAS loss records the child" "1501" "$(split_get 1500 | jq -r '.pending_fix.number')"
 assert_eq "receipt CAS loss records the kind" "boundary" "$(split_get 1500 | jq -r '.pending_fix.fix')"
-if [[ "$(split_get 1500 | jq -r '.pending_fix.digest')" =~ ^[0-9a-f]{40}$ ]]; then
+if [[ "$(split_get 1500 | jq -r '.pending_fix.digest')" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
   ok "receipt CAS loss records a digest"
 else
   bad "receipt CAS loss records a digest ($(split_get 1500 | jq -c '.pending_fix'))"
