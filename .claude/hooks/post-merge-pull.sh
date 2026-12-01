@@ -29,6 +29,50 @@ EOF
   exit 0
 fi
 
+# The text of the first simple command that could be gh, after assignments,
+# reserved words, and earlier commands. Empty when nothing is left.
+_nopy_command_start() {
+  local c="$1" word
+  while [[ -n "$c" ]]; do
+    c="${c#"${c%%[![:space:]]*}"}"
+    [[ -n "$c" ]] || break
+    case "$c" in
+      "||"*) c="${c#"||"}"; continue ;;
+      "&&"*) c="${c#"&&"}"; continue ;;
+      ";"*) c="${c#;}"; continue ;;
+      "|"*) c="${c#|}"; continue ;;
+      "&"*) c="${c#&}"; continue ;;
+      "if "*|"then "*|"elif "*|"else "*|"while "*|"until "*|"do "*|"time "*)
+        word="${c%%[[:space:]]*}"
+        c="${c#"$word"}"
+        continue
+        ;;
+      "!"*) c="${c#!}"; continue ;;
+    esac
+    word="${c%%[[:space:]]*}"
+    if [[ "$word" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+      c="${c#"$word"}"
+      continue
+    fi
+    if [[ "$word" == "gh" || "$word" == */gh ]]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+    c="${c#"$word"}"
+    while [[ -n "$c" ]]; do
+      c="${c#"${c%%[![:space:]]*}"}"
+      case "$c" in
+        "||"*|"&&"*|";"*|"|"*|"&"*|"") break ;;
+        *)
+          word="${c%%[[:space:]]*}"
+          c="${c#"$word"}"
+          ;;
+      esac
+    done
+  done
+  printf '\n'
+}
+
 input=$(cat)
 
 command=$(echo "$input" | jq -r '.tool_input.command')
@@ -78,40 +122,52 @@ import re, sys
 command = sys.argv[1] if len(sys.argv) > 1 else ""
 
 def tokenize(text):
-    """Words plus whether each word was quoted.
+    """Words plus whether each word was entirely quoted.
 
-    A quoted ';' is an argument. An unquoted ';' is a command boundary.
-    shlex.split drops that distinction, so this does not use it.
+    Adjacent quoted and unquoted fragments are one shell word, so
+    --body="Release notes" stays one option. A quoted '|' is an argument.
+    An unquoted | is a command boundary. A digit run glued to > is one
+    redirection, so 2>file is not a second selector.
     """
     out = []
     i = 0
     n = len(text)
     buf = []
+    buf_quoted = None
 
     def flush():
+        nonlocal buf_quoted
         if buf:
-            out.append(("".join(buf), False))
+            out.append(("".join(buf), buf_quoted is True))
             del buf[:]
+            buf_quoted = None
+
+    def add(fragment, was_quoted):
+        nonlocal buf_quoted
+        buf.append(fragment)
+        if buf_quoted is None:
+            buf_quoted = was_quoted
+        elif not was_quoted:
+            buf_quoted = False
 
     while i < n:
         ch = text[i]
         if ch in ("'", '"'):
-            flush()
             quote = ch
             i += 1
-            quoted = []
+            quoted_chars = []
             while i < n:
                 c = text[i]
                 if c == quote:
                     i += 1
                     break
                 if c == "\\" and quote != "'" and i + 1 < n:
-                    quoted.append(text[i + 1])
+                    quoted_chars.append(text[i + 1])
                     i += 2
                     continue
-                quoted.append(c)
+                quoted_chars.append(c)
                 i += 1
-            out.append(("".join(quoted), True))
+            add("".join(quoted_chars), True)
             continue
         if ch.isspace():
             flush()
@@ -122,16 +178,31 @@ def tokenize(text):
             out.append((text[i:i + 2], False))
             i += 2
             continue
-        if ch in ";&|<>":
+        redir = None
+        if text.startswith(">>", i) or text.startswith("<<", i) or text.startswith(">&", i) or text.startswith("<&", i) or text.startswith("&>", i):
+            redir = text[i:i + 2]
+        elif ch in "<>":
+            redir = ch
+        if redir is not None:
+            if buf and all(c.isdigit() for c in buf):
+                add(redir, False)
+                i += len(redir)
+                flush()
+                continue
+            flush()
+            out.append((redir, False))
+            i += len(redir)
+            continue
+        if ch in ";&|":
             flush()
             out.append((ch, False))
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
-            buf.append(text[i + 1])
+            add(text[i + 1], False)
             i += 2
             continue
-        buf.append(ch)
+        add(ch, False)
         i += 1
     flush()
     return out
@@ -150,14 +221,18 @@ introducers = separators | {
     "if", "then", "elif", "else", "while", "until", "do", "time", "!",
     "{", "}", "(", ")",
 }
-redirect_re = re.compile(r"^[0-9]*[<>]")
+redirect_re = re.compile(r"^(?:[0-9]*(?:>>|<<|[<>])|&[<>]|[<>]&)$")
 duration_re = re.compile(r"^[0-9]+(?:\.[0-9]+)?[smhd]?$")
 
 def is_stop(i):
     if quoted[i]:
         return False
-    tok = tokens[i]
-    return tok in separators or redirect_re.match(tok) is not None
+    return tokens[i] in separators
+
+def is_redirect(i):
+    if quoted[i]:
+        return False
+    return redirect_re.match(tokens[i]) is not None
 
 def unsafe_at(i):
     if quoted[i]:
@@ -171,11 +246,21 @@ def is_gh(tok):
     return tok == "gh" or tok.endswith("/gh")
 
 def command_boundary(i):
-    if i == 0:
-        return True
-    if quoted[i - 1]:
-        return False
-    return tokens[i - 1] in introducers or is_assignment(tokens[i - 1])
+    """True when token i is where a command word can start.
+
+    `if` and an assignment count only in that position, so `echo if gh pr
+    merge 77` does not see a merge. `if gh pr merge 77; then` still does.
+    """
+    at = True
+    reserved = {"if", "then", "elif", "else", "while", "until", "do", "time", "!", "{", "}", "(", ")"}
+    for k in range(i):
+        if not quoted[k] and tokens[k] in separators:
+            at = True
+            continue
+        if at and not quoted[k] and (tokens[k] in reserved or is_assignment(tokens[k])):
+            continue
+        at = False
+    return at
 
 def wrapper_command(i):
     """True for `timeout 60 gh` and `timeout --foreground 60 gh`."""
@@ -302,7 +387,7 @@ def apply_flag(name, attached, consume_next):
     if name in TAKES:
         if attached is None:
             j += 1
-            if j >= len(tokens) or is_stop(j) or (tokens[j].startswith("-") and not quoted[j]):
+            if j >= len(tokens) or is_stop(j) or is_redirect(j):
                 ambiguous = True
                 return
             attached = tokens[j]
@@ -323,6 +408,13 @@ def apply_flag(name, attached, consume_next):
 
 while j < len(tokens):
     tok = tokens[j]
+    if is_redirect(j):
+        j += 1
+        if j >= len(tokens) or is_stop(j) or is_redirect(j):
+            ambiguous = True
+            break
+        j += 1
+        continue
     if is_stop(j) or unsafe_at(j):
         if unsafe_at(j):
             ambiguous = True
@@ -394,25 +486,26 @@ PY
         delete_branch=*) delete_branch="${line#delete_branch=}" ;;
       esac
     done <<<"$parsed"
-  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
-    # No Python: only a bare number, or one that ends the command (`77||true`).
-    # `77-fix` is a branch. `77 --repo other/repo` belongs to that repository,
-    # which this fallback cannot name, so it records nothing.
-    suffix="${BASH_REMATCH[2]}"
+  elif nopy_merge=$(_nopy_command_start "$command") && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
+    # No Python: only a merge that starts a command. `echo gh pr merge 77`
+    # does not. A bare number, or one that ends the command (`77||true`),
+    # counts. `77-fix` is a branch. `77 --repo other/repo` belongs to that
+    # repository, which this fallback cannot name, so it records nothing.
+    suffix="${BASH_REMATCH[3]}"
     trimmed="${suffix#"${suffix%%[![:space:]]*}"}"
     case "$trimmed" in
       ""|"||"*|"&&"*|";"*|"|"*|"&"*)
         parse_status="ok"
         kind="number"
-        selector="${BASH_REMATCH[1]}"
+        selector="${BASH_REMATCH[2]}"
         expect="$selector"
         ;;
     esac
-  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+(https://[^[:space:]]+/pull/([1-9][0-9]*))($|[[:space:]]) ]]; then
+  elif nopy_merge=$(_nopy_command_start "$command") && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+(https://[^[:space:]]+/pull/([1-9][0-9]*))($|[[:space:]]) ]]; then
     parse_status="ok"
     kind="url"
-    selector="${BASH_REMATCH[1]}"
-    expect="${BASH_REMATCH[2]}"
+    selector="${BASH_REMATCH[2]}"
+    expect="${BASH_REMATCH[3]}"
   fi
   [[ "$parse_status" == "ok" ]] || return 0
   if [[ "$kind" == "implicit" && "$delete_branch" == "1" ]]; then

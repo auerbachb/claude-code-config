@@ -250,6 +250,12 @@ merge_case timeout-gh "timeout 60 gh pr merge 77" 2700 77
 merge_case echo-gh "echo gh pr merge 77" "" ""
 merge_case quoted-semi "printf '%s\n' ';' gh pr merge 77" "" ""
 merge_case body-pipe "gh pr merge --body '|' 77" 2700 77
+merge_case body-attached 'gh pr merge --squash --body="Release notes" 77' 2700 77
+merge_case body-hyphen 'gh pr merge --squash --body -draft 77' 2700 77
+merge_case echo-if 'echo if gh pr merge 77' "" ""
+: >"$GH_CALLS"
+merge_case redirect-repo 'gh pr merge 77 2>merge.log --repo other/repo' 2700 77
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "redirect hid --repo: $(cat "$GH_CALLS")"
 merge_case help-skips "gh pr merge 77 --help" "" ""
 : >"$GH_CALLS"
 merge_case gh-repo "GH_REPO=other/repo gh pr merge 77" 2700 77
@@ -298,6 +304,9 @@ merge_case nopy-url "gh pr merge https://github.com/other/repo/pull/61" 6100 61
 merge_case nopy-or "gh pr merge 77||true" 2700 77
 merge_case nopy-branch-suffix "gh pr merge 77-fix" "" ""
 merge_case nopy-trailing-repo "gh pr merge 77 --repo other/repo" "" ""
+: >"$GH_CALLS"
+merge_case nopy-echo "echo gh pr merge 77" "" ""
+[[ ! -s "$GH_CALLS" ]] || fail "echo gh pr merge called gh: $(cat "$GH_CALLS")"
 PATH="$saved_path"
 
 printf '%s\n' "ok   — post-merge thread boundary"
