@@ -119,7 +119,13 @@ except ValueError:
     raise SystemExit(0)
 
 separators = {"&&", "||", ";", "|", "&"}
+# Words that begin a command, so `if gh pr merge` is still a merge.
+introducers = separators | {
+    "if", "then", "elif", "else", "while", "until", "do", "time", "!",
+    "{", "}", "(", ")",
+}
 redirect_re = re.compile(r"^[0-9]*[<>]")
+duration_re = re.compile(r"^[0-9]+(?:\.[0-9]+)?[smhd]?$")
 
 def is_stop(tok):
     return tok in separators or redirect_re.match(tok) is not None
@@ -127,14 +133,29 @@ def is_stop(tok):
 def is_assignment(tok):
     return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) is not None
 
+def is_gh(tok):
+    return tok == "gh" or tok.endswith("/gh")
+
+def command_boundary(i):
+    return i == 0 or tokens[i - 1] in introducers or is_assignment(tokens[i - 1])
+
+def wrapper_command(i):
+    """True for `timeout 60 gh` and `timeout --foreground 60 gh`."""
+    j = i - 1
+    if j >= 0 and duration_re.match(tokens[j]):
+        j -= 1
+    while j >= 0 and tokens[j].startswith("-") and tokens[j] != "-":
+        j -= 1
+    return j >= 0 and tokens[j] == "timeout" and command_boundary(j)
+
 start = None
 for i, tok in enumerate(tokens):
     if (
-        tok == "gh"
+        is_gh(tok)
         and i + 2 < len(tokens)
         and tokens[i + 1] == "pr"
         and tokens[i + 2] == "merge"
-        and (i == 0 or tokens[i - 1] in separators or is_assignment(tokens[i - 1]))
+        and (command_boundary(i) or wrapper_command(i))
     ):
         start = i + 3
         break

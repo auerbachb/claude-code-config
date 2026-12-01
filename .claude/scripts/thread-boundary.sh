@@ -162,10 +162,12 @@ lock_has_live_owner() {
 }
 
 # 0 when the directory should be removed. A dead PID is removed immediately.
-# No readable PID is stale once the directory is a second old, so a crash
-# between mkdir and the pid write cannot wedge the session. A live PID whose
-# start time is not the one recorded, or that started after the directory,
-# has been reused (issue #2663).
+# No readable PID is stale once the directory is five seconds old, so a crash
+# between mkdir and the pid write cannot wedge the session. One second is not
+# enough: directory mtimes are whole seconds, so a lock a millisecond old can
+# already look a second old and be stolen while its owner is still writing
+# the pid (issue #2663). A live PID whose start time is not the one recorded,
+# or that started after the directory, has been reused.
 lock_is_stale() {
   local lock="$1" pid start live now mtime age
   pid=$(lock_pid "$lock")
@@ -179,7 +181,7 @@ lock_is_stale() {
     now=$(date +%s 2>/dev/null || true)
     if [[ "$mtime" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]]; then
       age=$((now - mtime))
-      [[ "$age" -ge 1 ]] && return 0
+      [[ "$age" -ge 5 ]] && return 0
     fi
     return 1
   fi
@@ -205,6 +207,11 @@ acquire() {
   mkdir -p "$root" 2>/dev/null || return 1
   chmod 700 "$root" 2>/dev/null || true
   lock="$root/.lock-$sid"
+  # The start time does not depend on the lock. Computing it before mkdir
+  # keeps the gap between the winning mkdir and the pid write to one printf.
+  # On macOS that computation spawns python3 and ps, long enough for a waiter
+  # to steal the lock if it happens while the lock is already held.
+  start=$(proc_start_epoch "$$" || true)
   i=0
   forced=0
   while ! mkdir "$lock" 2>/dev/null; do
@@ -215,7 +222,9 @@ acquire() {
       fi
     fi
     i=$((i + 1))
-    if [[ "$i" -gt 40 ]]; then
+    # 0.05s * 120 is past the five-second pidless threshold, so one call
+    # still recovers a lock whose owner died before writing a pid.
+    if [[ "$i" -gt 120 ]]; then
       # Last chance for a lock that still has no live owner, so a missing
       # pid cannot block this session after the wait budget.
       if [[ "$forced" -eq 0 ]] && ! lock_has_live_owner "$lock"; then
@@ -229,7 +238,6 @@ acquire() {
     fi
     sleep 0.05
   done
-  start=$(proc_start_epoch "$$" || true)
   if [[ "$start" =~ ^[0-9]+$ ]]; then
     printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || true
   else

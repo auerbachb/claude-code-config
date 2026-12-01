@@ -244,6 +244,10 @@ grep -F "selector=issue-4321-other" "$GH_CALLS" >/dev/null \
 merge_case flags-tail "gh pr merge --squash 61 || true" 6100 61
 merge_case attached-or "gh pr merge 77||true" 2700 77
 merge_case env-prefix "GH_PROMPT_DISABLED=1 gh pr merge 77" 2700 77
+merge_case path-gh "/opt/homebrew/bin/gh pr merge 77" 2700 77
+merge_case if-gh "if gh pr merge 77; then true; fi" 2700 77
+merge_case timeout-gh "timeout 60 gh pr merge 77" 2700 77
+merge_case echo-gh "echo gh pr merge 77" "" ""
 merge_case quoted-or 'gh pr merge -b "done||skip" 61' 6100 61
 merge_case branch-plus "gh pr merge _plus+lane" 6300 63
 grep -F "selector=_plus+lane" "$GH_CALLS" >/dev/null \

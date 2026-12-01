@@ -198,8 +198,8 @@ printf '%s\n%s\n' "$$" 1 >"$lockdir/pid"
 run note-merge --session "$sid" --issue 8 >/dev/null
 [[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "start-time mismatch was not recovered"
 
-# A fresh lock with no pid is recovered once it is a second old, so one call
-# does not give up forever.
+# A fresh lock with no pid is recovered once it is five seconds old, so one
+# call does not give up forever.
 sid="lock-fresh"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 mkdir -p "$lockdir"
