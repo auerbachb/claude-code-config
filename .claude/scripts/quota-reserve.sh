@@ -159,7 +159,7 @@ notify() { # <message> — best effort, never fatal
 
 # Use a bounded projection of the same provider read, never another poll.
 next_account_notice() {
-  local rows="$1" source="$2" threshold="$3" observed="$4" helper result launcher
+  local rows="$1" source="$2" threshold="$3" observed="$4" helper result launcher extra
   helper="${HERE:+$HERE/}quota-resume-roster.sh"
   if [[ -z "$HERE" || ! -x "$helper" ]]; then
     printf ' Next account unknown.'; return 0

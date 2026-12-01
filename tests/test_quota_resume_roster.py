@@ -467,6 +467,17 @@ class QuotaResumeRosterTests(unittest.TestCase):
         self.assertNotIn("SECRET_TRANSCRIPT_TEXT", notice)
         self.assertIn("full price", roster.format_move_notice([]))
 
+    def test_old_compaction_is_not_just_compacted(self):
+        sid = "66666666-ffff-4fff-8fff-666666666666"
+        project = self.projects / "project-key"
+        project.mkdir(exist_ok=True)
+        rows = [{"type": "system", "subtype": "compact_boundary"}]
+        for _ in range(6):
+            rows.append({"type": "assistant", "message": {"role": "assistant", "usage": {
+                "input_tokens": 100, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 300}}})
+        (project / (sid + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.assertEqual(roster.context_estimate(self.projects, sid), (600, False))
+
     def test_omitted_token_field_is_unknown_and_an_explicit_zero_counts(self):
         complete = {"type": "assistant", "message": {"usage": {
             "input_tokens": 10, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}

@@ -289,6 +289,9 @@ def _tail_records(path):
             yield record
 
 
+RECENT_COMPACT_USAGES = 3
+
+
 def context_estimate(projects, session):
     """Approximate context size from the transcript tail. Returns (tokens or None, just compacted).
 
@@ -299,23 +302,24 @@ def context_estimate(projects, session):
     if len(matches) != 1:
         return None, False
     last_tokens = None
-    usage_after_compact = False
-    seen_compact = False
+    usages_since_compact = None  # None: no compact boundary in the tail
     compact_is_last = False
     for record in _tail_records(matches[0]):
         if _is_compact(record):
-            seen_compact = True
+            usages_since_compact = 0
             compact_is_last = True
             continue
         tokens = _usage_tokens(record)
         if tokens is None:
             continue
         last_tokens = tokens
-        usage_after_compact = seen_compact
+        if usages_since_compact is not None:
+            usages_since_compact += 1
         compact_is_last = False
-    if seen_compact and compact_is_last:
+    if usages_since_compact is not None and compact_is_last:
         return None, True
-    return last_tokens, usage_after_compact
+    # A boundary followed by many measured turns is old news, not a fresh compaction.
+    return last_tokens, usages_since_compact is not None and usages_since_compact <= RECENT_COMPACT_USAGES
 
 
 def context_label(tokens, compacted):

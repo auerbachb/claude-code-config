@@ -22,10 +22,10 @@ Routing only; `/leave-by` owns the source gate, countermand, and check-in wordin
 
 - Route a wall-clock stop stated in chat to `/leave-by`, from **any** orchestration thread. Arming one is not becoming a `/pm` thread. Only a live user message arms, changes, or cancels one; a message during the runway **re-plans**.
 - **With none armed, ask** (#1679): attended threads elicit it via `/leave-by --elicit` before the first new-pipeline launch; an overrun asks once per issue per deadline. Never headless, in `/pm day`/`--window`, or at phase transitions.
-- The deadline is repo-scoped (`.window.deadline_epoch`); read it through `session-state.sh` and decline over-running pipelines at every launch (`/subagent` Step 7, `phase-protocols.md` §Launch gate) against the pause point `deadline_epoch − lead_minutes×60`.
-- **At session start and after compaction, recover it explicitly** — `--session-view` projects no `.leave`, so an unrecovered declaration dies with its Monitor and the wind-down never fires. Run `/leave-by` Step 11 whenever `.repos["<key>"].leave` exists.
+- The deadline is repo-scoped (`.window.deadline_epoch`); read it through `session-state.sh` and decline over-running pipelines each launch (`/subagent` Step 7, `phase-protocols.md` §Launch gate) against the pause point `deadline_epoch − lead_minutes×60`.
+- **At session start and after compaction, recover it** — `--session-view` projects no `.leave`, so an unrecovered declaration dies with its Monitor and the wind-down never fires. Run `/leave-by` Step 11 whenever `.repos["<key>"].leave` exists.
 
-Mechanism and rationale: `.claude/reference/leave-time.md`.
+Mechanism, rationale: `.claude/reference/leave-time.md`.
 
 ## PM Monitoring Primitive
 
@@ -35,7 +35,7 @@ Division (`.claude/reference/pm-monitoring-decision.md`):
 - `/pr-monitor-and-manage` owns PR-fleet between-message polling (`Monitor`, including `--auto-wake`).
 - `CronCreate` — **never**: see contract below.
 
-Skill-owned polling updates `session-state.json` per skill's contract; stale state → `monitor-mode.md` PM Monitoring Recovery.
+Skill-owned polling updates `session-state.json` per its contract; stale → `monitor-mode.md` PM Monitoring Recovery.
 
 ### Recurring scheduler contract (authoritative)
 
@@ -54,7 +54,7 @@ Before any polling turn ends (`Monitor`, legacy one-shot, or a turn ending with 
 
 ## Stable-State Backoff
 
-Hash each tick's `(head_sha, cr_state, bugbot_state, greptile_state, ci_blocking_conclusions_sorted, blocker_kind)` into `prs.{N}.digest_streak` (exclude free text). Widen at ≥3 to `max(15m, 3×base)`; 51–75m narrows to 45m (`prompt-cache-expiry.md`). At ≥9, keep polling pending CI/review, stop known frozen PRs, and pause `/pm day` resumably. Stop on user input required. Cap the next tick at `eligible_at` while `window_running`. Resume base cadence on progress. The advisory hook sees Bash calls only. Ceiling watches stay separate.
+Hash each tick's `(head_sha, cr_state, bugbot_state, greptile_state, ci_blocking_conclusions_sorted, blocker_kind)` into `prs.{N}.digest_streak` (exclude free text). Widen at ≥3 to `max(15m, 3×base)`; 51–75m narrows to 45m (`prompt-cache-expiry.md`). At ≥9, keep polling pending CI/review, stop known frozen PRs, and pause `/pm day` resumably. Stop on user input required. Cap the next tick at `eligible_at` while `window_running`. Resume base on progress. The advisory hook sees Bash calls only. Ceiling watches stay separate.
 
 ## Failure Recovery
 
