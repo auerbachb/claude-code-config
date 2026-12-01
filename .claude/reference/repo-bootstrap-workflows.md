@@ -37,7 +37,13 @@ Not provisioned: `session-state.sh` and `issue-claim-batch.sh`. Both are optiona
 
 A write failure on any file (failed `mkdir -p`, `mktemp`, content write, or `ln`) exits `5` immediately, before the report is printed. This ensures a mid-set failure cannot make any other file or the overall run appear clean.
 
-The aggregate exit follows the documented contract: `0` (all clean), `1` (gaps remaining — either a missing file in `--check`, or branch protection in both modes), `5` (write failure in `--apply`).
+The aggregate exit follows the documented contract: `0` (all clean), `1` (gaps remaining — a missing file or a stale plan trigger in `--check`, or branch protection in both modes; a stale plan trigger also remains after `--apply`), `5` (write failure in `--apply`).
+
+## Stale plan trigger (issue #2554)
+
+`--apply` does not replace an existing `.github/workflows/cr-plan-on-issue.yml`. A copy installed before PR #2548 still requests a CodeRabbit plan on an issue labelled `human-tasks`. When the file is that workflow (`Trigger CodeRabbit Plan on New Issues`) and its text lacks `!contains(github.event.issue.labels.*.name, 'human-tasks')`, `--check` and `--apply` report `[STALE]` and exit 1. The fix is one edit of the job `if`: append `&& !contains(github.event.issue.labels.*.name, 'human-tasks')`. Leave triggers, permissions, the action pin, and the comment body as they are.
+
+Find copies with `gh search code "Trigger CodeRabbit Plan on New Issues" --owner auerbachb --filename cr-plan-on-issue.yml`, then `gh api repos/<owner>/<repo>/contents/.github/workflows/cr-plan-on-issue.yml --jq .content | base64 -d | grep -c human-tasks` (`0` needs the fix). Each repo needs its own one-line PR. This script does not open those PRs and does not overwrite the file.
 
 ## AGENTS.md claim block (issue #2285)
 
