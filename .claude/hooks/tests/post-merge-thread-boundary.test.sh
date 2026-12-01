@@ -21,23 +21,82 @@ BIN="$TMP/bin"
 mkdir -p "$BIN"
 cat >"$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
-if [[ "$1" == "pr" && "$2" == "view" && "$3" == "77" ]]; then
-  printf '%s\n' '{"state":"MERGED","headRefName":"issue-2605-widget","closingIssuesReferences":[{"number":2605}]}'
-  exit 0
+selector=""
+repo=""
+prev=""
+for arg in "$@"; do
+  if [[ -n "$prev" ]]; then
+    if [[ "$prev" == "repo" ]]; then
+      repo="$arg"
+    fi
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    --repo|-R) prev=repo ;;
+    --json|--jq) prev=ignore ;;
+    pr|view) ;;
+    --*) ;;
+    *)
+      if [[ -z "$selector" ]]; then
+        selector="$arg"
+      fi
+      ;;
+  esac
+done
+if [[ -n "${GH_CALLS:-}" ]]; then
+  printf 'cwd=%s selector=%s repo=%s\n' "$PWD" "$selector" "$repo" >> "$GH_CALLS"
 fi
-if [[ "$1" == "pr" && "$2" == "view" && "$3" == "99" ]]; then
-  printf '%s\n' '{"state":"MERGED","headRefName":"issue-4321-other","closingIssuesReferences":[]}'
-  exit 0
-fi
-if [[ "$1" == "pr" && "$2" == "view" && "$3" == "98" ]]; then
-  printf '%s\n' '{"state":"MERGED","headRefName":"cursor/x","closingIssuesReferences":[{"number":5150}]}'
-  exit 0
-fi
-printf '%s\n' '{"state":"OPEN","headRefName":"issue-2605-widget","closingIssuesReferences":[]}'
-exit 0
+case "$selector" in
+  77)
+    printf '{"state":"%s","number":77,"headRefName":"issue-2700-notcwd","closingIssuesReferences":[{"number":2700}]}\n' "${GH_PR_77_STATE:-MERGED}"
+    exit 0
+    ;;
+  99|issue-4321-other)
+    printf '%s\n' '{"state":"MERGED","number":99,"headRefName":"issue-4321-other","closingIssuesReferences":[]}'
+    exit 0
+    ;;
+  98)
+    printf '%s\n' '{"state":"MERGED","number":98,"headRefName":"cursor/x","closingIssuesReferences":[{"number":5150}]}'
+    exit 0
+    ;;
+  61)
+    printf '%s\n' '{"state":"MERGED","number":61,"headRefName":"issue-6100-url","closingIssuesReferences":[{"number":6100}]}'
+    exit 0
+    ;;
+  https://github.com/other/repo/pull/61|https://github.com/other/repo/pull/61/files)
+    printf '%s\n' '{"state":"MERGED","number":61,"headRefName":"issue-6100-url","closingIssuesReferences":[{"number":6100}]}'
+    exit 0
+    ;;
+  https://github.com/other/repo/pull/62)
+    printf '%s\n' '{"state":"MERGED","number":99,"headRefName":"issue-4321-other","closingIssuesReferences":[{"number":4321}]}'
+    exit 0
+    ;;
+  bad)
+    exit 1
+    ;;
+  nonum)
+    printf '%s\n' '{"state":"MERGED","headRefName":"issue-1-x","closingIssuesReferences":[{"number":1}]}'
+    exit 0
+    ;;
+  "")
+    if [[ -n "${GH_IMPLICIT_JSON:-}" ]]; then
+      printf '%s\n' "$GH_IMPLICIT_JSON"
+      exit 0
+    fi
+    printf '%s\n' '{"state":"OPEN","number":1,"headRefName":"issue-2605-widget","closingIssuesReferences":[]}'
+    exit 0
+    ;;
+  *)
+    printf '%s\n' '{"state":"OPEN","number":1,"headRefName":"issue-2605-widget","closingIssuesReferences":[]}'
+    exit 0
+    ;;
+esac
 EOF
 chmod +x "$BIN/gh"
 export PATH="$BIN:$PATH"
+export GH_CALLS="$TMP/gh-calls"
+: >"$GH_CALLS"
 
 repo="$TMP/repo"
 mkdir -p "$repo"
@@ -60,7 +119,8 @@ printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext | test("POST-M
 
 state="$THREAD_BOUNDARY_DIR/merge-session.json"
 [[ -f "$state" ]] || fail "merge was not recorded"
-jq -e '.last_merged_issue == 2605 and .last_merged_pr == 77' "$state" >/dev/null \
+# Checkout is issue-2605-widget. PR 77 closes 2700, so a cwd fallback cannot pass.
+jq -e '.last_merged_issue == 2700 and .last_merged_pr == 77' "$state" >/dev/null \
   || fail "recorded state mismatch: $(cat "$state")"
 
 # The recorded issue can produce the one close hint.
@@ -118,5 +178,76 @@ for case in "99 4321" "98 5150"; do
     "$THREAD_BOUNDARY_DIR/other-pr-session.json" >/dev/null \
     || fail "PR $num recorded the wrong issue: $(cat "$THREAD_BOUNDARY_DIR/other-pr-session.json")"
 done
+
+# Flags before the PR number (issue #2663). The checkout's issue is 2605;
+# recording 2700 proves the selector was 77 and that it was MERGED.
+merge_case() {
+  local sid="$1" cmd="$2" issue="$3" prnum="$4"
+  local file="$THREAD_BOUNDARY_DIR/$sid.json"
+  rm -f "$file"
+  : >"$GH_CALLS"
+  payload=$(jq -n --arg cwd "$repo" --arg cmd "$cmd" --arg sid "$sid" '{
+    cwd: $cwd,
+    session_id: $sid,
+    tool_input: {command: $cmd},
+    tool_response: {exitCode: 0}
+  }')
+  printf '%s' "$payload" | bash "$HOOK" >/dev/null
+  if [[ -z "$issue" ]]; then
+    [[ ! -f "$file" ]] || fail "command recorded a merge it should have skipped ($cmd): $(cat "$file")"
+    return 0
+  fi
+  [[ -f "$file" ]] || fail "command recorded nothing ($cmd)"
+  jq -e --argjson i "$issue" --argjson p "$prnum" '.last_merged_issue == $i and .last_merged_pr == $p' "$file" >/dev/null \
+    || fail "command recorded the wrong merge ($cmd): $(cat "$file")"
+}
+
+merge_case flags-squash "gh pr merge --squash 77" 2700 77
+grep -F "selector=77" "$GH_CALLS" >/dev/null || fail "squash lookup did not view 77: $(cat "$GH_CALLS")"
+grep -F "cwd=$repo" "$GH_CALLS" >/dev/null || fail "lookup did not run in the payload cwd: $(cat "$GH_CALLS")"
+
+export GH_PR_77_STATE=OPEN
+merge_case flags-auto-open "gh pr merge --auto 77" "" ""
+unset GH_PR_77_STATE
+merge_case flags-auto-merged "gh pr merge --auto 77" 2700 77
+
+merge_case flags-repo "gh pr merge -R other/repo 77" 2700 77
+grep -F "selector=77" "$GH_CALLS" >/dev/null || fail "-R lookup did not view 77: $(cat "$GH_CALLS")"
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "-R lookup did not forward the repo: $(cat "$GH_CALLS")"
+
+merge_case flags-repo-attached "gh pr merge --repo=other/repo 61" 6100 61
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "attached --repo was not forwarded: $(cat "$GH_CALLS")"
+
+merge_case flags-operand "gh pr merge --match-head-commit 12345 77" 2700 77
+grep -F "selector=77" "$GH_CALLS" >/dev/null || fail "commit operand was viewed as the PR: $(cat "$GH_CALLS")"
+if grep -F "selector=12345" "$GH_CALLS" >/dev/null; then
+  fail "commit SHA was used as the PR selector"
+fi
+
+merge_case flags-body 'gh pr merge -b "say 77" 61' 6100 61
+grep -F "selector=61" "$GH_CALLS" >/dev/null || fail "body text hid the PR number: $(cat "$GH_CALLS")"
+
+merge_case flags-url "gh pr merge https://github.com/other/repo/pull/61" 6100 61
+grep -F "selector=https://github.com/other/repo/pull/61" "$GH_CALLS" >/dev/null \
+  || fail "PR URL was not viewed intact: $(cat "$GH_CALLS")"
+
+merge_case flags-url-mismatch "gh pr merge https://github.com/other/repo/pull/62" "" ""
+
+merge_case flags-branch "gh pr merge issue-4321-other" 4321 99
+grep -F "selector=issue-4321-other" "$GH_CALLS" >/dev/null \
+  || fail "branch selector was not viewed: $(cat "$GH_CALLS")"
+
+merge_case flags-tail "gh pr merge --squash 61 || true" 6100 61
+merge_case flags-ambiguous "gh pr merge 77 61" "" ""
+merge_case flags-bad "gh pr merge bad" "" ""
+merge_case flags-nonum "gh pr merge nonum" "" ""
+
+export GH_IMPLICIT_JSON='{"state":"OPEN","number":55,"headRefName":"issue-5555-implicit","closingIssuesReferences":[{"number":5555}]}'
+merge_case implicit-open "gh pr merge --squash" "" ""
+export GH_IMPLICIT_JSON='{"state":"MERGED","number":55,"headRefName":"issue-5555-implicit","closingIssuesReferences":[{"number":5555}]}'
+merge_case implicit-merged "gh pr merge --squash" 5555 55
+grep -F "selector= repo=" "$GH_CALLS" >/dev/null || fail "implicit lookup invented a selector: $(cat "$GH_CALLS")"
+merge_case implicit-delete "gh pr merge --squash --delete-branch" "" ""
+unset GH_IMPLICIT_JSON
 
 printf '%s\n' "ok   — post-merge thread boundary"

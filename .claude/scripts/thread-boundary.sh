@@ -100,25 +100,141 @@ require_jq() {
   command -v jq >/dev/null 2>&1
 }
 
+# Start epoch of a live process, or empty when it cannot be proven.
+# /proc is the Linux clock. Elsewhere ps lstart is read as local time.
+# A missing answer never steals a lock.
+proc_start_epoch() {
+  local pid="$1" rest ticks btime clk epoch
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+  if [[ -r "/proc/$pid/stat" && -r /proc/stat ]]; then
+    rest=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null || true)
+    ticks=$(printf '%s\n' "$rest" | awk '{print $20}' 2>/dev/null || true)
+    btime=$(awk '/^btime /{print $2; exit}' /proc/stat 2>/dev/null || true)
+    clk=$(getconf CLK_TCK 2>/dev/null || true)
+    if [[ "$ticks" =~ ^[0-9]+$ && "$btime" =~ ^[0-9]+$ ]]; then
+      [[ "$clk" =~ ^[1-9][0-9]*$ ]] || clk=100
+      printf '%s\n' $((btime + ticks / clk))
+    fi
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    epoch=$(python3 -c '
+import datetime, subprocess, sys
+pid = sys.argv[1]
+try:
+    raw = subprocess.check_output(["ps", "-o", "lstart=", "-p", pid], stderr=subprocess.DEVNULL)
+except Exception:
+    raise SystemExit(0)
+text = " ".join(raw.decode("utf-8", "replace").split())
+try:
+    dt = datetime.datetime.strptime(text, "%a %b %d %H:%M:%S %Y")
+except ValueError:
+    raise SystemExit(0)
+sys.stdout.write(str(int(dt.timestamp())))
+' "$pid" 2>/dev/null || true)
+    if [[ "$epoch" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "$epoch"
+    fi
+  fi
+  return 0
+}
+
+lock_mtime() {
+  local dir="$1" mtime
+  mtime=$(stat -c %Y "$dir" 2>/dev/null || stat -f %m "$dir" 2>/dev/null || true)
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$mtime"
+}
+
+lock_pid() {
+  local lock="$1" pid
+  pid=$(sed -n '1p' "$lock/pid" 2>/dev/null || true)
+  pid=${pid//$'\r'/}
+  printf '%s\n' "$pid"
+}
+
+# 0 when a live process owns the lock. A missing or dead pid is not an owner.
+lock_has_live_owner() {
+  local lock="$1" pid
+  pid=$(lock_pid "$lock")
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+# 0 when the directory should be removed. A dead PID is removed immediately.
+# No readable PID is stale once the directory is a second old, so a crash
+# between mkdir and the pid write cannot wedge the session. A live PID whose
+# start time is not the one recorded, or that started after the directory,
+# has been reused (issue #2663).
+lock_is_stale() {
+  local lock="$1" pid start live now mtime age
+  pid=$(lock_pid "$lock")
+  start=$(sed -n '2p' "$lock/pid" 2>/dev/null || true)
+  start=${start//$'\r'/}
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    mtime=$(lock_mtime "$lock" || true)
+    now=$(date +%s 2>/dev/null || true)
+    if [[ "$mtime" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]]; then
+      age=$((now - mtime))
+      [[ "$age" -ge 1 ]] && return 0
+    fi
+    return 1
+  fi
+  live=$(proc_start_epoch "$pid" || true)
+  if [[ "$live" =~ ^[0-9]+$ ]]; then
+    if [[ "$start" =~ ^[0-9]+$ && "$live" != "$start" ]]; then
+      return 0
+    fi
+    if [[ ! "$start" =~ ^[0-9]+$ ]]; then
+      mtime=$(lock_mtime "$lock" || true)
+      if [[ "$mtime" =~ ^[0-9]+$ && "$live" -gt "$mtime" ]]; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
 # Read-modify-write under a mkdir lock. Prints the file path on stdout.
 # Returns 1 when the directory or the lock cannot be taken.
 acquire() {
-  local root="$1" sid="$2" lock i
+  local root="$1" sid="$2" lock i start forced
   mkdir -p "$root" 2>/dev/null || return 1
   chmod 700 "$root" 2>/dev/null || true
   lock="$root/.lock-$sid"
   i=0
+  forced=0
   while ! mkdir "$lock" 2>/dev/null; do
-    owner=$(cat "$lock/pid" 2>/dev/null || true)
-    if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
+    if lock_is_stale "$lock"; then
       rm -rf "$lock" 2>/dev/null || true
-      continue
+      if [[ ! -d "$lock" ]]; then
+        continue
+      fi
     fi
     i=$((i + 1))
-    [[ "$i" -gt 40 ]] && return 1
+    if [[ "$i" -gt 40 ]]; then
+      # Last chance for a lock that still has no live owner, so a missing
+      # pid cannot block this session after the wait budget.
+      if [[ "$forced" -eq 0 ]] && ! lock_has_live_owner "$lock"; then
+        forced=1
+        rm -rf "$lock" 2>/dev/null || true
+        if [[ ! -d "$lock" ]]; then
+          continue
+        fi
+      fi
+      return 1
+    fi
     sleep 0.05
   done
-  printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
+  start=$(proc_start_epoch "$$" || true)
+  if [[ "$start" =~ ^[0-9]+$ ]]; then
+    printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || true
+  else
+    printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
+  fi
   printf '%s\n' "$root/$sid.json"
 }
 

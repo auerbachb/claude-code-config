@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 SCRIPT="$ROOT/.claude/scripts/thread-boundary.sh"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'if [[ -f "$TMP/holder.pid" ]]; then kill -9 "$(cat "$TMP/holder.pid")" 2>/dev/null || true; fi; rm -rf "$TMP"' EXIT
 
 export HOME="$TMP/home"
 export THREAD_BOUNDARY_DIR="$TMP/state"
@@ -138,11 +138,110 @@ close_hint_for() {
 [[ "$(close_hint_for 'not-json')" == "in-flight=1" ]] \
   || fail "unparseable inventory must stay in flight"
 
-# A lock whose recorded owner is gone is recovered. A missing pid is not.
+# A lock whose recorded owner is gone is recovered.
 sid="lock-dead"
 mkdir -p "$THREAD_BOUNDARY_DIR/.lock-$sid"
 printf '%s\n' 999999 >"$THREAD_BOUNDARY_DIR/.lock-$sid/pid"
 run note-merge --session "$sid" --issue 3 >/dev/null
 [[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "dead lock was not recovered"
+
+# A holder that dies without removing the directory is the same recovery.
+sid="lock-killed"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+python3 -c 'import os,sys,time; p=sys.argv[1]; os.makedirs(p); open(os.path.join(p,"pid"),"w").write(str(os.getpid())+"\n"); time.sleep(60)' "$lockdir" &
+printf '%s\n' "$!" >"$TMP/holder.pid"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [[ -s "$lockdir/pid" ]] && break
+  sleep 0.05
+done
+[[ -s "$lockdir/pid" ]] || fail "holder did not write a pid"
+kill -9 "$(cat "$TMP/holder.pid")" 2>/dev/null || true
+wait "$(cat "$TMP/holder.pid")" 2>/dev/null || true
+rm -f "$TMP/holder.pid"
+run note-merge --session "$sid" --issue 4 >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "killed holder lock was not recovered"
+jq -e '.last_merged_issue == 4' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "killed holder lock recorded the wrong state"
+
+# No pid file, old enough to be abandoned: recover instead of wedging the session.
+sid="lock-nopid"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+run note-merge --session "$sid" --issue 5 >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "pidless lock was not recovered"
+
+# A pid file that is not a PID is the same abandoned lock.
+sid="lock-badpid"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' 'not-a-pid' >"$lockdir/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+run note-merge --session "$sid" --issue 6 >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "unreadable pid lock was not recovered"
+
+# A live PID whose process started after the lock was created has been reused.
+sid="lock-reuse"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' "$$" >"$lockdir/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+run note-merge --session "$sid" --issue 7 >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "reused pid lock was not recovered"
+
+# Recorded start time disagrees with the live process: reuse, even if the
+# directory mtime is recent.
+sid="lock-start"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n%s\n' "$$" 1 >"$lockdir/pid"
+run note-merge --session "$sid" --issue 8 >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "start-time mismatch was not recovered"
+
+# A fresh lock with no pid is recovered once it is a second old, so one call
+# does not give up forever.
+sid="lock-fresh"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+run note-merge --session "$sid" --issue 9 >/dev/null
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "fresh pidless lock was not recovered"
+
+# A live owner keeps the lock. The waiter must not remove it or write state.
+sid="lock-live"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' "$$" >"$lockdir/pid"
+"$SCRIPT" note-merge --session "$sid" --issue 13 >/dev/null 2>&1 &
+printf '%s\n' "$!" >"$TMP/holder.pid"
+sleep 0.4
+kill -0 "$(cat "$TMP/holder.pid")" 2>/dev/null || fail "live-lock waiter exited early"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "live lock was stolen"
+[[ -d "$lockdir" ]] || fail "live lock was removed"
+kill "$(cat "$TMP/holder.pid")" 2>/dev/null || true
+wait "$(cat "$TMP/holder.pid")" 2>/dev/null || true
+rm -f "$TMP/holder.pid"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "live lock was stolen after the waiter stopped"
+[[ -d "$lockdir" ]] || fail "live lock was removed after the waiter stopped"
+
+# One ready advisory, two concurrent callers: one notice and valid state.
+sid="thread-race"
+run note-merge --session "$sid" --issue 10 >/dev/null
+"$SCRIPT" advise --session "$sid" --issue 11 >"$TMP/race1" 2>/dev/null &
+race1=$!
+"$SCRIPT" advise --session "$sid" --issue 11 >"$TMP/race2" 2>/dev/null &
+race2=$!
+wait "$race1" || fail "concurrent advise 1 failed"
+wait "$race2" || fail "concurrent advise 2 failed"
+want="A fresh thread would be cheaper — issue #10 already merged. Continuing here."
+line1=$(cat "$TMP/race1")
+line2=$(cat "$TMP/race2")
+if [[ "$line1" == "$want" && -z "$line2" ]] || [[ "$line2" == "$want" && -z "$line1" ]]; then
+  :
+else
+  fail "concurrent advisory mismatch: [$line1] [$line2]"
+fi
+jq -e '.advisory_emitted == true and .last_merged_issue == 10 and .close_hint_emitted == false' \
+  "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "concurrent advisory left bad state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json")"
 
 printf '%s\n' "ok   — thread-boundary.sh"
