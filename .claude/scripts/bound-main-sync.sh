@@ -12,8 +12,9 @@
 #       [--pr-owner OWNER --pr-name NAME --pr-number N]
 #
 #   WRAP_BOUND_PR_URL or WRAP_PR_URL supplies the URL when the three --pr-*
-#   flags are absent. When WRAP_BOUND_ROOT is set, the resolved physical
-#   root must equal it or no local mutation runs.
+#   flags are absent. Quarantine and reset run only when the resolved
+#   physical root is non-empty and exactly WRAP_BOUND_ROOT. An unset or
+#   different WRAP_BOUND_ROOT skips local mutation.
 #
 #   MERGE_TARGET_ROOT_SH, DIRTY_MAIN_GUARD_SH and MAIN_SYNC_SH override the
 #   sibling helpers. An unset variable uses the sibling; an empty one is
@@ -109,10 +110,10 @@ elif [[ -n "${WRAP_PR_URL:-}" ]]; then
 fi
 
 ROOT_REPO=""
-if [[ -n "$MERGE_TARGET_ROOT_SH" && -n "$repo_path" && -n "$url" ]]; then
-  ROOT_REPO=$("$MERGE_TARGET_ROOT_SH" --repo-path "$repo_path" --pr-url "$url" 2>/dev/null) || ROOT_REPO=""
-  if [[ -n "${WRAP_BOUND_ROOT:-}" && "$ROOT_REPO" != "$WRAP_BOUND_ROOT" ]]; then
-    ROOT_REPO=""
+if [[ -n "$MERGE_TARGET_ROOT_SH" && -n "$repo_path" && -n "$url" && -n "${WRAP_BOUND_ROOT:-}" ]]; then
+  RESOLVED=$("$MERGE_TARGET_ROOT_SH" --repo-path "$repo_path" --pr-url "$url" 2>/dev/null) || RESOLVED=""
+  if [[ -n "$RESOLVED" && "$RESOLVED" == "$WRAP_BOUND_ROOT" ]]; then
+    ROOT_REPO="$RESOLVED"
   fi
 fi
 

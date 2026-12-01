@@ -44,7 +44,7 @@ Two corollaries:
 | `until [ "$(gh run view <id> … )" = "completed" ]; do sleep 10; done` | `gh run watch <id> --exit-status` — **preferred** for a CI run; it is already one command. For any other condition: `.claude/scripts/wait-until.sh --interval 10 --timeout 900 --expect completed -- gh run view <id> --json status --jq .status`. |
 | `cd <dir> && bash …/admin-merge.sh … \| head -5` | `.claude/scripts/admin-merge.sh --repo-path <dir> …` — it enters the path itself. No repo call site wraps it in a `cd`; do not add one. |
 | `(cd "$ROOT_REPO" && dirty-main-guard.sh --check)` | `.claude/scripts/dirty-main-guard.sh --check --repo "$ROOT_REPO"` (issue #1411). |
-| `merge-target-root.sh --repo-path <worktree> --pr-url https://github.com/…` | `.claude/scripts/bound-main-sync.sh --repo-path <worktree>` (issue #2496). The PR URL stays in `WRAP_BOUND_PR_URL` or `WRAP_PR_URL`. The script resolves the worktree to its physical root and syncs that root. |
+| `merge-target-root.sh --repo-path <worktree> --pr-url https://github.com/…` | `.claude/scripts/bound-main-sync.sh --repo-path <worktree>` (issue #2496). The PR URL stays in `WRAP_BOUND_PR_URL` or `WRAP_PR_URL`. The script resolves the worktree to its physical root and syncs that root only when it equals `WRAP_BOUND_ROOT`. |
 | Any other multi-command block | Write it to the scratchpad, then `bash <file>`. |
 
 ## Boundaries

@@ -173,6 +173,14 @@ for SITE in wrap merge; do
     OUT=$(WRAP_SOURCE_PATH="$LINKED" bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
     check 'wrap: worktree path syncs the physical root, not the linked checkout' \
       "$(printf 'guard|--check|--repo|%s\nsync|--reset|--repo|%s' "$A" "$A")" "$(cat "$CALLS")"
+    : > "$CALLS"
+    OUT=$(env -u WRAP_BOUND_ROOT WRAP_SOURCE_PATH="$A" bash -c "$SYNC" 2>&1)
+    check 'wrap: missing WRAP_BOUND_ROOT skips quarantine and reset' '' "$(cat "$CALLS")"
+    case "$OUT" in
+      *'MAIN_SYNC_STATUS=failed: bound clone unavailable or identity changed; local mutation skipped')
+        check 'wrap: missing bound root keeps the identity status' yes yes ;;
+      *) check 'wrap: missing bound root keeps the identity status' 'bound clone unavailable' "$OUT" ;;
+    esac
   fi
   for STATUS in 'skipped: fixture' 'aborted: fixture'; do
     if [[ "$SITE" == wrap ]]; then
