@@ -22,19 +22,21 @@ CLAUDE_CONFIG_DIR="$profile_dir" claude
 # codex
 CODEX_HOME="$profile_dir" codex login
 
-# cursor — there is NO command. Open the Cursor IDE and sign in there.
+# cursor — the Agent CLI has `agent login`. The IDE sign-in remains the alternative.
 ```
 
-Cursor is the exception and stays one: `add cursor` and `relogin … cursor` launch
-nothing, create no profile directory, and simply confirm afterwards that the IDE holds a
-token, printing `open the Cursor IDE and sign in` when it does not. Nothing else can
-create that credential — cursor.com refuses automation browsers (#1703).
+`add cursor` and `relogin … cursor` launch nothing and create no profile directory.
+They confirm a CLI login first (Keychain attributes or an `auth.json` file, never the
+token value) and otherwise the IDE token, printing `agent login` and then `open the
+Cursor IDE and sign in` when neither is present. cursor.com still refuses automation
+browsers (#1703).
 
 The `claude` and `codex` logins are interactive: they open the provider's normal
 magic-link or SSO flow. The tool launches the command and waits; it never types or reads
 credentials. If the CLI is not installed, `ai-quotas-setup.sh` exits `6` and prints
-exactly the command above — for `cursor` the missing tool is `sqlite3`, and the message
-says so rather than naming a `cursor` login binary that has never existed.
+exactly the command above — for `cursor`, a missing `sqlite3` is named only when no CLI
+login is present either, because `sqlite3` is what reads the IDE store. The tracker never
+runs `agent login` itself.
 
 **Two `claude` alternatives were rejected, so nobody re-introduces them.**
 `claude auth login` does not exist — there is no `auth` subcommand. `claude setup-token`

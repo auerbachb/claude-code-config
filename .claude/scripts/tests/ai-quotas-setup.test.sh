@@ -650,9 +650,33 @@ run add cursor quitter@example.com
 check_eq "$RC" "1" "add cursor against a signed-out IDE exits 1"
 check_eq "$(account_count)" "READ-ERROR" "and nothing is registered"
 check_contains "$OUT" "not signed in" "the message says the IDE is not signed in"
+check_contains "$OUT" "Run \`agent login\`" "signed-out guidance names agent login first"
 check_contains "$OUT" "open the Cursor IDE and sign in" \
-  "and gives the only instruction that can fix it"
+  "and still names the IDE alternative"
 CURSOR_DB_UNDER_TEST=""
+
+# A CLI login is enough. The IDE store is signed out, and the probe must not
+# ask security(1) for the password value.
+new_case "cursor-cli-only"
+CURSOR_DB_UNDER_TEST="$CURSOR_DB_SIGNED_OUT"
+printf 'cursor-access-token\n' >> "$STUB_KEYCHAIN_DB"
+run add cursor cli-only@example.com
+check_eq "$RC" "0" "a CLI-only login registers Cursor with no IDE token"
+check_contains "$OUT" "Cursor CLI" "add says the CLI login was found"
+check_eq "$(status_of cli-only@example.com cursor)" "ok" "list treats the CLI login as signed in"
+check_contains "$(detail_of cli-only@example.com cursor)" "Cursor CLI is signed in" "the note names the CLI login"
+run list
+check_contains "$OUT" "sources: cli,ide-token,browser" "list shows the default cli,ide-token,browser order"
+
+new_case "cursor-cli-auth-file"
+CURSOR_DB_UNDER_TEST="$CURSOR_DB_SIGNED_OUT"
+printf '{}\n' > "$CASE_DIR/auth.json"
+chmod 600 "$CASE_DIR/auth.json"
+export AI_QUOTAS_CURSOR_CLI_AUTH_FILE="$CASE_DIR/auth.json"
+run add cursor file-only@example.com
+unset AI_QUOTAS_CURSOR_CLI_AUTH_FILE
+check_eq "$RC" "0" "an auth.json file registers Cursor without an IDE token"
+check_contains "$OUT" "Cursor CLI" "add names the file login"
 
 # Nothing about the IDE store may reach the tool's output or the config. The
 # fixture token is token-shaped, so this is a real detector rather than a
@@ -1770,6 +1794,14 @@ jq '.accounts[0].sources="bad-type"' "$CONFIG" > "$CASE_DIR/bad-config"
 mv "$CASE_DIR/bad-config" "$CONFIG"
 run list
 check_eq "$RC" "5" "setup validator refuses wrong-type source order"
+
+new_case "cursor-cli-sources"
+run add cursor src-cursor@example.com
+run sources src-cursor@example.com cli,browser
+check_eq "$RC" "0" "cursor accepts a cli,browser source order"
+check_eq "$(jq -r '.accounts[0].sources|join(",")' "$CONFIG")" "cli,browser" "the cli order is stored"
+run sources src-cursor@example.com cli,nope
+check_eq "$RC" "3" "an unknown cursor source is rejected"
 
 new_case "source-label-edge-cases"
 run add codex threshold --no-login

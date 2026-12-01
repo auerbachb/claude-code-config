@@ -205,7 +205,7 @@ stamp_snapshot_field() {
   if jq --arg v "$iso" --argjson threshold "$threshold" --argjson config "$CONFIG" --slurpfile reliability "$RELIABILITY" \
       '. + {last_scheduled_snapshot_at: (if $v == "" then null else $v end), account_reliability: ($reliability[0] // []), recommendations: [($reliability[0] // [])[] |
        . as $r | ($config.accounts | map(select(.provider == $r.provider and .label == $r.label)) | first) as $a |
-       ($a.sources // (if .provider == "claude" then ["oauth-usage"] elif .provider == "codex" then ["app-server","http"] elif .provider == "antigravity" then ["observation"] else ["ide-token","browser"] end)) as $order |
+       ($a.sources // (if .provider == "claude" then ["oauth-usage"] elif .provider == "codex" then ["app-server","http"] elif .provider == "antigravity" then ["observation"] else ["cli","ide-token","browser"] end)) as $order |
        (.sources | map(select(.source == $order[0] and .consecutive_failures >= $threshold)) | first) as $failed |
        select($failed != null) |
        {provider:.provider,label:.label,source:$failed.source,failures:$failed.consecutive_failures,
@@ -227,7 +227,7 @@ stamp_snapshot_field() {
 # that instant is kept exactly in `fetched_at`. A figure older than that is SAVED
 # and shows its date, as does any last-known reading apply_last_known attached.
 # A row with a number from a source that is by construction a network read made
-# in this run (oauth-usage, app-server, http, ide-token) is LIVE at this run's
+# in this run (oauth-usage, app-server, http, cli, ide-token) is LIVE at this run's
 # own time. Every other source needs an explicit `fetched_at_epoch` or stays
 # blank: a default of `now` would claim a read nobody made.
 # Reads the epoch the provider already holds; invents no second clock. `live` and
@@ -266,7 +266,7 @@ stamp_fetched_field() { # <doc-json-file>
             stamp("live"; .fetched_at_epoch)
           elif ($saved | num) then stamp("saved"; $saved)
           elif (.status == "ok" and (.used_pct | num)
-                and ((.source // "") as $s | ["oauth-usage","app-server","http","ide-token"] | index($s) != null)) then
+                and ((.source // "") as $s | ["oauth-usage","app-server","http","cli","ide-token"] | index($s) != null)) then
             stamp("live"; $now)
           else blank end)' "$doc" > "$out" 2>/dev/null && [[ -s "$out" ]]; then
     mv "$out" "$doc" 2>/dev/null || warn "could not stamp fetched times onto the report"
@@ -493,7 +493,8 @@ render_quota_table() {
             #
             # NO APOSTROPHES ANYWHERE IN THIS jq PROGRAM. It is a single-quoted shell
             # string, so one apostrophe in a comment closes it.
-            note: ([ (if (.status // "ok") != "ok" then .status else empty end),
+            note: ([ (if (.login_hint | type) == "string" and .login_hint != "" then .login_hint else empty end),
+                     (if (.status // "ok") != "ok" then .status else empty end),
                      (if .label != .reported_email then "registered as \(.label)" else empty end),
                      (if .account_primary != false and (.paid_currency | type) == "string" and .paid_currency != "USD"
                       then "paid amounts are in \(.paid_currency), not shown" else empty end),

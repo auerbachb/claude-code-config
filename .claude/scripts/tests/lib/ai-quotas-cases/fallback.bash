@@ -56,11 +56,11 @@ check_eq "$RC" "0" "interactive browser fallback completes"
 check_eq "$(printf '%s' "$OUT" | jq -r '.[0].source')" "browser" "interactive Cursor fallback labels browser source"
 check_eq "$(printf '%s' "$OUT" | jq -r '.[0].used_pct')" "37" "interactive bridge returns observed usage"
 OUTCOMES_LEDGER="$CASE_HOME/.claude/ai-quotas-history.outcomes.jsonl"
-check_eq "$(jq -s 'length' "$OUTCOMES_LEDGER")" "2" "ledger records primary and browser attempts"
+check_eq "$(jq -s 'length' "$OUTCOMES_LEDGER")" "3" "ledger records cli, ide-token, and browser attempts"
 check_eq "$(printf '%s' "$DOC" | jq -r '.account_reliability[0].attempts_7d')" "1" "source attempts count as one terminal account read"
 run --json --browser
 run --json --browser
-check_eq "$(printf '%s' "$DOC" | jq -r '.recommendations[0].source')" "ide-token" "three primary failures recommend source change despite successful fallback"
+check_eq "$(printf '%s' "$DOC" | jq -r '.recommendations[0].source')" "cli" "three primary failures recommend source change despite successful fallback"
 check_eq "$(printf '%s' "$DOC" | jq -r '.account_reliability[0].streak_count')" "0" "successful fallback leaves account failure streak clear"
 check_eq "$(wc -l < "$BROWSER_STUB_LOG" | tr -d ' ')" "3" "three interactive runs invoke actual bridge adapter"
 run --json --quiet --browser
