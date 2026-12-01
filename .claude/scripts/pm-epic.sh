@@ -220,7 +220,8 @@
 #      does not match this session's active number.
 #   9  binding: no usable session id (stdout names it)
 #   11 binding: the repo key, a slot, or the legacy epic value is unreadable
-#      (stdout: unreadable). A compare-and-set that loses after retries is 7.
+#      (stdout: unreadable). A compare-and-set that loses after retries is 7;
+#      a state-lock timeout (session-state exit 6) is retried the same way.
 
 set -uo pipefail
 
@@ -1358,7 +1359,7 @@ cmd_claim() {
       if [[ "$mig" == yes ]]; then bind_finish 0 "claimed $n migrated"; fi
       bind_finish 0 "claimed $n"
     fi
-    if [[ "$rc" -ne 7 ]]; then
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
       bind_finish 1 unreadable "could not save the epic binding (session-state exit $rc)"
     fi
   done
@@ -1380,7 +1381,7 @@ cmd_unbind() {
     rc=0
     bind_cas "$new_json" || rc=$?
     if [[ "$rc" -eq 0 ]]; then bind_finish 0 cleared; fi
-    if [[ "$rc" -ne 7 ]]; then
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
       bind_finish 1 unreadable "could not clear the epic binding (session-state exit $rc)"
     fi
   done
@@ -1417,7 +1418,7 @@ cmd_complete() {
       --expect-at "$BIND_EPICS_PATH" "$epics_json" \
       --expect-at "$BIND_LEGACY_PATH" "$legacy_json" >/dev/null || rc=$?
     if [[ "$rc" -eq 0 ]]; then bind_finish 0 "completed $n"; fi
-    if [[ "$rc" -ne 7 ]]; then
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
       bind_finish 1 unreadable "could not mark the epic complete (session-state exit $rc)"
     fi
   done
@@ -1533,7 +1534,7 @@ cmd_takeover() {
       printf 'took %s from %s\n' "$n" "$foreign"
       exit 0
     fi
-    if [[ "$rc" -ne 7 ]]; then
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
       bind_finish 1 unreadable "could not take over the epic binding (session-state exit $rc)"
     fi
   done

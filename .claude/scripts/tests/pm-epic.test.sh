@@ -14,6 +14,8 @@ TMP="$(mktemp -d)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 export HOME="$TMP/home"
+# The host session's ids would leak into every unpinned call; each test sets its own.
+unset CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID
 mkdir -p "$HOME/.claude"
 
 PASS=0
@@ -852,6 +854,18 @@ cold_out=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a CLAUDE_CODE_SESSI
 check_contains "cold start: clears this session only" "Epic scope cleared for this session" "$cold_out"
 check_eq "cold start: session A is cleared" "cleared" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a "$SCRIPT" binding 2>/dev/null)"
 check_eq "cold start: session B still holds epic B" "active 50" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-b "$SCRIPT" binding 2>/dev/null)"
+before=$(state_bytes)
+cold_out=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-a CLAUDE_CODE_SESSION_ID= PM_EPIC_SH="$SCRIPT" \
+  bash -c "$COLD" 2>"$TMP/epic.err") || true
+check_eq "cold start: an already cleared session prints nothing" "" "$cold_out"
+check_eq "cold start: an already cleared session writes nothing" "$before" "$(state_bytes)"
+check_eq "cold start: a session with no slot reads none" "none" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-fresh "$SCRIPT" binding 2>/dev/null)"
+before=$(state_bytes)
+cold_out=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=sess-fresh CLAUDE_CODE_SESSION_ID= PM_EPIC_SH="$SCRIPT" \
+  bash -c "$COLD" 2>"$TMP/epic.err") || true
+check_eq "cold start: a session that never bound an epic prints nothing" "" "$cold_out"
+check_eq "cold start: a session that never bound an epic writes no tombstone" "$before" "$(state_bytes)"
+check_eq "cold start: no slot appears for the unbound session" "false" "$(jq -r '.repos["acme/w"].epics | has("sess-fresh")' "$STATE")"
 day_out=$(CLAUDE_SESSION_REPO=acme/w env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID "$SCRIPT" binding 2>/dev/null) || day_rc=$?
 day_rc=${day_rc:-0}
 check_eq "day tick: no session id while an epic is bound pauses" "9" "$day_rc"
@@ -920,7 +934,28 @@ race=$(mktemp -d)
 wait
 race_rcs=$(printf '%s\n' "$(cat "$race/r1")" "$(cat "$race/r2")" | sort | paste -sd' ' -)
 check_eq "claim: two sessions racing one epic have one winner" "0 8" "$race_rcs"
-check_eq "claim: the race leaves one active slot" "1" "$(jq '[.repos["acme/w"].epics | to_entries[] | select(.value.number == 50 and (.completed_at | type) != "string")] | length' "$STATE")"
+check_eq "claim: the race leaves one active slot" "1" "$(jq '[.repos["acme/w"].epics | to_entries[] | select(.value.number == 50 and (.value.completed_at | type) != "string")] | length' "$STATE")"
+
+# A state-lock timeout (session-state exit 6) on the write is retried, not a save failure.
+lockdir=$(mktemp -d)
+cp "$SCRIPT" "$lockdir/pm-epic.sh"
+cat > "$lockdir/session-state.sh" <<LOCKSTUB
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = --cas ] && [ ! -f "$lockdir/timed-out" ]; then touch "$lockdir/timed-out"; exit 6; fi
+done
+exec "$SS" "\$@"
+LOCKSTUB
+chmod +x "$lockdir/pm-epic.sh" "$lockdir/session-state.sh"
+for verb in "claim 60" unbind; do
+  rm -f "$lockdir/timed-out"
+  LOCK_RC=0
+  LOCK_OUT=$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=lock-a "$lockdir/pm-epic.sh" $verb 2>"$TMP/epic.err") || LOCK_RC=$?
+  check_eq "$verb: a lock timeout on the write is retried" "0" "$LOCK_RC"
+  check_eq "$verb: the lock-timeout stub fired" "yes" "$([[ -f "$lockdir/timed-out" ]] && echo yes || echo no)"
+done
+check_eq "unbind: after a retried lock timeout the slot is cleared" "cleared" "$(CLAUDE_SESSION_REPO=acme/w CLAUDE_SESSION_ID=lock-a "$SCRIPT" binding 2>/dev/null)"
+rm -rf "$lockdir"
 
 LAUNCH=$(awk -v a='<!-- test-anchor: pm-epic-launch-recheck -->' '$0 == a {f = 1; next} f && /^```bash/ {b = 1; next} b && /^```/ {exit} b {print}' "$SKILL/modules/flow/launch.md")
 printf '%s\n' 'active 40' > "$TMP/bind-status"

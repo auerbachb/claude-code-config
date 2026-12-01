@@ -69,22 +69,29 @@ fi
 
 An epic that already has children keeps the claim and works them.
 
-**A plain cold start ends this session's epic.** A cold start (`PM_ENTRY_MODE=cold`) with no `epic` argument is the operator asking for the whole backlog in this session. It clears only this session's slot. Other sessions' slots and the legacy `.repos[<key>].epic` value stay. Resume, `/pm day resume`, day ticks and refill never clear it. With no usable session id, skip the clear: nothing could have been bound.
+**A plain cold start ends this session's epic.** A cold start (`PM_ENTRY_MODE=cold`) with no `epic` argument is the operator asking for the whole backlog in this session. It clears only this session's slot. Other sessions' slots and the legacy `.repos[<key>].epic` value stay. Resume, `/pm day resume`, day ticks and refill never clear it. With no usable session id, skip the clear: nothing could have been bound. A session with no binding (`none`) or one already cleared (`cleared`) skips it too and prints nothing, so a plain `/pm` start in a repo that never used an epic stays silent and writes no tombstone.
 
 <!-- test-anchor: pm-epic-cold-clear -->
 ```bash
 EPIC_BEFORE_RC=0
 EPIC_BEFORE=$("$PM_EPIC_SH" binding 2>/dev/null) || EPIC_BEFORE_RC=$?
-if [[ "$EPIC_BEFORE_RC" -eq 9 ]]; then
-  :
-else
+EPIC_CLEAR=no
+if [[ "$EPIC_BEFORE_RC" -eq 0 ]]; then
+  case "$EPIC_BEFORE" in
+    active\ *|completed\ *|released|legacy-pending\ *) EPIC_CLEAR=yes ;;
+    *) ;;   # none, cleared: nothing to clear, say nothing, write nothing
+  esac
+elif [[ "$EPIC_BEFORE_RC" -ne 9 ]]; then
+  EPIC_CLEAR=yes   # unreadable slot: try to replace it with the tombstone
+fi
+if [[ "$EPIC_CLEAR" == yes ]]; then
   EPIC_CLEAR_RC=0
   "$PM_EPIC_SH" unbind >/dev/null 2>&1 || EPIC_CLEAR_RC=$?
   if [[ "$EPIC_CLEAR_RC" -eq 0 ]]; then
     echo "Epic scope cleared for this session — working the whole backlog."
     case "$EPIC_BEFORE" in
       legacy-pending\ *) echo "Epic #${EPIC_BEFORE#legacy-pending } is still recorded from an older version. This session will not work it unless you run /pm epic #${EPIC_BEFORE#legacy-pending }." ;;
-      active\ *|completed\ *) ;;
+      *) ;;
     esac
   elif [[ "$EPIC_CLEAR_RC" -ne 9 ]]; then
     echo "DEGRADED: this session's epic binding could not be cleared"
