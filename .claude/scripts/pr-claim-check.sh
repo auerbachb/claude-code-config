@@ -19,10 +19,16 @@
 #     unknown, not_found, closed issue, unreadable claim or PR line -> unverifiable
 #     two different claim-holder lines in the PR body -> unverifiable (fails closed)
 #   A claim-holder line counts only when it stands alone on its line, outside
-#   fenced code blocks; a mention inside a sentence is ignored. Fences follow
-#   GFM: an opener or closer is indented at most three spaces (a tab or four
-#   spaces is not a fence), and a backtick opener whose info string holds a
-#   backtick is not a fence.
+#   code; a mention inside a sentence is ignored. Code is a GFM fence or an
+#   indented code block. A fence opens and closes at most three columns from
+#   the current container (column 0 at the root, or the list item content
+#   column), so a fence nested under a list can sit at four or more absolute
+#   spaces and still be code. A backtick opener whose info string holds a
+#   backtick is not a fence. Indented code is a line four or more columns, or
+#   a tab, past that container, and not a paragraph continuation. A closing
+#   keyword indented only 0-3 columns from its container stays prose.
+#   Block quotes, HTML blocks, setext headings, and the rule that only an
+#   ordered list starting at 1 interrupts a paragraph are not modeled.
 #   Overall skipped: a PR that is not open (pr_not_open: merged or closed, so
 #   finished work never draws a comment), a bot author (bot_author), no closing
 #   keyword (no_linked_issue), or closing keywords that all name another
@@ -252,42 +258,196 @@ fi
 
 jq -r '.body // ""' "$TMPD/pr.json" >"$TMPD/body.md"
 
-# strip_body <keep_comments 0|1> <infile> <outfile>: drop fenced code blocks
-# (and, when keep_comments is 0, HTML comments) so neither can carry a keyword
-# or a claim line the author did not mean.
+# strip_body <keep_comments 0|1> <infile> <outfile>: drop fenced and indented
+# code (and, when keep_comments is 0, HTML comments) so neither can carry a
+# keyword or a claim line the author did not mean. Fences are relative to the
+# current list-item content column, not only column 0. A keyword indented
+# only 0-3 columns from that container, including paragraph continuation,
+# stays visible. Block quotes, HTML blocks, setext headings, and the
+# ordered-list paragraph-interruption rule are not modeled.
 strip_body() {
   awk -v keep="$1" '
-    # GFM fences (the rules review-tier.sh strip_hidden uses): a fence opens
-    # with 3+ backticks or tildes indented at most three spaces (a tab or four
-    # spaces is indented code, not a fence); a backtick opener whose info
-    # string holds a backtick is inline code, not a fence. It closes only on
-    # the same character, at least as long, indented at most three spaces,
-    # with nothing but spaces or tabs after it. An unclosed fence hides the rest.
-    BEGIN { fence = 0; fch = ""; flen = 0; com = 0 }
-    # A CRLF body ends lines in "\r\n"; drop the CR so a closing fence still closes.
-    { sub(/\r$/, "") }
-    {
-      if (fence) {
-        if ($0 ~ /^ ? ? ?[`~]/) {
-          t = $0; sub(/^ */, "", t)
-          n = 0
-          while (substr(t, n + 1, 1) == fch) n++
-          if (n >= flen && substr(t, n + 1) ~ /^[ \t]*$/) fence = 0
-        }
-        next
+    # Columns are 0-based. Tabs advance to the next multiple of 4.
+    # lcol[1..depth] is the content column of each open list item.
+    BEGIN { fence = 0; fch = ""; flen = 0; fcol = 0; com = 0
+            para = 0; icode = 0; depth = 0 }
+    function is_blank_line(s,    i, n, c) {
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c != " " && c != "\t") return 0
       }
-      if (match($0, /^ ? ? ?(```+|~~~+)/)) {
-        t = substr($0, RSTART, RLENGTH); sub(/^ */, "", t)
-        info = substr($0, RSTART + RLENGTH)
-        if (!(substr(t, 1, 1) == "`" && index(info, "`") > 0)) {
-          fence = 1; fch = substr(t, 1, 1); flen = length(t); next
-        }
-      }
+      return 1
     }
-    fence { next }
-    {
-      line = $0
-      if (keep == "1") { print line; next }
+    # IND is the column of the first non-space; REST is the text from there.
+    function measure_at(s, startcol,    i, n, col, ch) {
+      n = length(s)
+      col = startcol
+      i = 1
+      while (i <= n) {
+        ch = substr(s, i, 1)
+        if (ch == " ") { col++; i++ }
+        else if (ch == "\t") { col += 4 - (col % 4); i++ }
+        else break
+      }
+      IND = col
+      if (i > n) { BLANK = 1; REST = "" }
+      else { BLANK = 0; REST = substr(s, i) }
+    }
+    function is_thematic(rest,    i, n, ch, c, seen) {
+      n = length(rest)
+      if (n < 3) return 0
+      ch = substr(rest, 1, 1)
+      if (ch != "-" && ch != "_" && ch != "*") return 0
+      seen = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(rest, i, 1)
+        if (c == ch) seen++
+        else if (c != " " && c != "\t") return 0
+      }
+      return (seen >= 3)
+    }
+    function is_atx(rest,    i, n, c) {
+      n = length(rest)
+      i = 1
+      while (i <= n && i <= 6 && substr(rest, i, 1) == "#") i++
+      if (i == 1) return 0
+      if (i <= n && substr(rest, i, 1) == "#") return 0
+      if (i > n) return 1
+      c = substr(rest, i, 1)
+      return (c == " " || c == "\t")
+    }
+    function is_fence_opener(rest,    i, n, ch, fl, info) {
+      n = length(rest)
+      if (n < 3) return 0
+      ch = substr(rest, 1, 1)
+      if (ch != "`" && ch != "~") return 0
+      i = 1
+      while (i <= n && substr(rest, i, 1) == ch) i++
+      fl = i - 1
+      if (fl < 3) return 0
+      info = substr(rest, i)
+      if (ch == "`" && index(info, "`") > 0) return 0
+      OFCH = ch
+      OFLEN = fl
+      return 1
+    }
+    function is_fence_closer(rest,    i, n, ch) {
+      n = length(rest)
+      i = 1
+      while (i <= n && substr(rest, i, 1) == fch) i++
+      if (i - 1 < flen) return 0
+      while (i <= n) {
+        ch = substr(rest, i, 1)
+        if (ch != " " && ch != "\t") return 0
+        i++
+      }
+      return 1
+    }
+    # A marker at text_col. Sets L_CONTENT, L_TEXT, L_REL. 1-4 columns of
+    # padding belong to the marker; 5 or more leave the extra columns as content.
+    function parse_list(text, text_col,    n, i, ch, width, col_after, sp, add, pos, c, wcol, exceeded) {
+      n = length(text)
+      if (n < 1) return 0
+      ch = substr(text, 1, 1)
+      if (ch == "-" || ch == "+" || ch == "*") {
+        width = 1
+        i = 2
+      } else if (ch >= "0" && ch <= "9") {
+        i = 1
+        while (i <= n && i <= 9 && substr(text, i, 1) >= "0" && substr(text, i, 1) <= "9") i++
+        if (i > n) return 0
+        if (substr(text, i, 1) >= "0" && substr(text, i, 1) <= "9") return 0
+        ch = substr(text, i, 1)
+        if (ch != "." && ch != ")") return 0
+        width = i
+        i++
+      } else return 0
+      col_after = text_col + width
+      if (i > n) {
+        L_CONTENT = col_after + 1
+        L_TEXT = ""
+        L_REL = 0
+        return 1
+      }
+      ch = substr(text, i, 1)
+      if (ch != " " && ch != "\t") return 0
+      sp = 0
+      pos = i
+      exceeded = 0
+      while (pos <= n) {
+        ch = substr(text, pos, 1)
+        if (ch == " ") add = 1
+        else if (ch == "\t") add = 4 - ((col_after + sp) % 4)
+        else break
+        if (sp + add > 4) { exceeded = 1; break }
+        sp += add
+        pos++
+      }
+      if (exceeded) {
+        L_CONTENT = col_after + 1
+        wcol = col_after
+        pos = i
+        while (pos <= n) {
+          c = substr(text, pos, 1)
+          if (c != " " && c != "\t") break
+          if (c == " ") wcol++
+          else wcol += 4 - (wcol % 4)
+          pos++
+        }
+        if (pos > n) L_TEXT = ""
+        else L_TEXT = substr(text, pos)
+        L_REL = wcol - L_CONTENT
+        return 1
+      }
+      L_CONTENT = col_after + sp
+      if (pos > n) { L_TEXT = ""; L_REL = 0 }
+      else { L_TEXT = substr(text, pos); L_REL = 0 }
+      return 1
+    }
+    # Would this outdented line start a block after lists deeper than it close?
+    function would_interrupt(abs, rest,    d, c, rel) {
+      d = depth
+      while (d > 0 && lcol[d] > abs) d--
+      c = 0
+      if (d > 0) c = lcol[d]
+      rel = abs - c
+      if (rel > 3) return 0
+      if (is_thematic(rest)) return 1
+      if (is_atx(rest)) return 1
+      if (index(rest, "<!--") == 1) return 1
+      if (is_fence_opener(rest)) return 1
+      if (parse_list(rest, abs)) return 1
+      return 0
+    }
+    # Classify text whose first character sits rel columns past container.
+    function classify_content(text, rel, container,    nt, nr, nc) {
+      if (rel >= 4) {
+        if (para) return "keep"
+        icode = 1
+        para = 0
+        return "drop"
+      }
+      if (text == "") return "keep"
+      if (is_thematic(text)) { para = 0; return "keep" }
+      if (is_atx(text)) { para = 0; return "keep" }
+      if (index(text, "<!--") == 1) { para = 0; return "keep" }
+      if (is_fence_opener(text)) {
+        fence = 1; fch = OFCH; flen = OFLEN; fcol = container
+        para = 0; icode = 0
+        return "drop"
+      }
+      if (parse_list(text, container + rel)) {
+        nt = L_TEXT; nr = L_REL; nc = L_CONTENT
+        depth++; lcol[depth] = nc
+        para = 0; icode = 0
+        return classify_content(nt, nr, nc)
+      }
+      para = 1
+      return "keep"
+    }
+    function emit(line,    out, p) {
+      if (keep == "1" || keep == 1) { print line; return }
       out = ""
       while (length(line) > 0) {
         if (com) {
@@ -300,6 +460,41 @@ strip_body() {
         }
       }
       print out
+    }
+    # A CRLF body ends lines in "\r\n"; drop the CR so a closing fence still closes.
+    { sub(/\r$/, "") }
+    {
+      if (fence) {
+        if (is_blank_line($0)) next
+        measure_at($0, 0)
+        if (BLANK) next
+        if (IND < fcol) fence = 0
+        else {
+          if ((IND - fcol) <= 3 && is_fence_closer(REST)) fence = 0
+          next
+        }
+      }
+      if (icode) {
+        if (is_blank_line($0)) next
+        measure_at($0, 0)
+        if (BLANK) next
+        ccol = 0
+        if (depth > 0) ccol = lcol[depth]
+        if (IND >= ccol && (IND - ccol) >= 4) next
+        icode = 0
+      }
+      if (is_blank_line($0)) { para = 0; emit($0); next }
+      measure_at($0, 0)
+      if (BLANK) { para = 0; emit($0); next }
+      ccol = 0
+      if (depth > 0) ccol = lcol[depth]
+      if (IND < ccol) {
+        if (para && !would_interrupt(IND, REST)) { emit($0); next }
+        while (depth > 0 && lcol[depth] > IND) depth--
+        ccol = 0
+        if (depth > 0) ccol = lcol[depth]
+      }
+      if (classify_content(REST, IND - ccol, ccol) == "keep") emit($0)
     }' "$2" >"$3"
 }
 
