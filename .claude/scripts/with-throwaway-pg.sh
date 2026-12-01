@@ -33,6 +33,7 @@ PGDATA=""
 PG_PID=""
 CMD_PID=""
 WATCH_PID=""
+RUNTIME=""
 WATCH_SCRIPT=""
 PIDFILE=""
 PWFILE=""
@@ -158,15 +159,25 @@ cleanup() {
   fi
   registry_remove
   remove_datadir
-  if [[ -n $WATCH_SCRIPT ]]; then
-    rm -f -- "$WATCH_SCRIPT"
-  fi
-  if [[ -n $PIDFILE ]]; then
-    rm -f -- "$PIDFILE"
-  fi
-  if [[ -n $PWFILE ]]; then
-    rm -f -- "$PWFILE"
-  fi
+  remove_runtime
+}
+
+# The watchdog files live in one pgwatch-* directory. BSD mktemp only
+# randomises X's at the end of a template, so a suffix such as .py is a
+# fixed name and the next run in this scratchpad fails.
+remove_runtime() {
+  [[ -n $RUNTIME && -n $SCRATCH ]] || return 0
+  local base parent real_run real_scratch
+  base=$(basename "$RUNTIME")
+  parent=$(dirname "$RUNTIME")
+  [[ $base == pgwatch-* && $parent == "$SCRATCH" && -d $RUNTIME && ! -L $RUNTIME ]] || return 0
+  real_scratch=$(cd "$SCRATCH" && pwd -P) || return 0
+  real_run=$(cd "$RUNTIME" && pwd -P) || return 0
+  case "$real_run" in
+    "$real_scratch"/*) ;;
+    *) return 0 ;;
+  esac
+  rm -rf -- "$RUNTIME"
 }
 
 # Skip the signal when this pid no longer has our -D argument. /proc is
@@ -200,12 +211,17 @@ trap 'cleanup; exit 143' TERM
 start_data_watchdog() {
   LAUNCHER_PID=$PPID
   REGISTRY=$(registry_file) || die "HOME is unset and THROWAWAY_PG_REGISTRY was not given"
-  WATCH_SCRIPT=$(mktemp "$SCRATCH/pgwatch-XXXXXXXX.py") || exit 1
-  PIDFILE=$(mktemp "$SCRATCH/pgwatch-XXXXXXXX.pid") || exit 1
+  RUNTIME=$(mktemp -d "$SCRATCH/pgwatch-XXXXXXXX") || exit 1
+  chmod 700 "$RUNTIME" || exit 1
+  WATCH_SCRIPT=$RUNTIME/watch.py
+  PIDFILE=$RUNTIME/server.pid
+  PWFILE=$RUNTIME/password
   printf '0\n' >"$PIDFILE"
+  : >"$PWFILE"
+  chmod 600 "$PWFILE" || exit 1
   cat >"$WATCH_SCRIPT" <<'PY'
 import fcntl, json, os, signal, sys, time
-launcher, wrapper, server, datadir, registry, scratch, interval, pidfile = sys.argv[1:]
+launcher, wrapper, server, datadir, registry, scratch, interval, pidfile, runtime = sys.argv[1:]
 launcher, wrapper, server = int(launcher), int(wrapper), int(server)
 interval = float(interval)
 
@@ -275,6 +291,21 @@ def remove_tree():
     import shutil
     shutil.rmtree(datadir, ignore_errors=True)
 
+def remove_runtime():
+    if alive(wrapper) or not runtime:
+        return
+    base = os.path.basename(runtime.rstrip("/"))
+    if not base.startswith("pgwatch-") or os.path.dirname(runtime) != scratch:
+        return
+    if os.path.islink(runtime) or not os.path.isdir(runtime):
+        return
+    real_scratch = os.path.realpath(scratch)
+    real_run = os.path.realpath(runtime)
+    if real_run != real_scratch and not real_run.startswith(real_scratch + os.sep):
+        return
+    import shutil
+    shutil.rmtree(runtime, ignore_errors=True)
+
 def drop_registry():
     if not registry or not os.path.isfile(registry):
         return
@@ -324,12 +355,14 @@ while alive(wrapper):
             stop_server()
         remove_tree()
         drop_registry()
+        remove_runtime()
         sys.exit(0)
     time.sleep(interval)
 if alive(current_server()):
     stop_server()
 remove_tree()
 drop_registry()
+remove_runtime()
 PY
   [[ -s $WATCH_SCRIPT ]] || exit 1
   # setsid detaches the watchdog into its own session. macOS often has no setsid
@@ -341,7 +374,7 @@ PY
     fi
     exec nohup "$@"
   }
-  start_watchdog python3 "$WATCH_SCRIPT" "$LAUNCHER_PID" "$$" "0" "$PGDATA" "$REGISTRY" "$SCRATCH" "$WATCH_INTERVAL" "$PIDFILE" \
+  start_watchdog python3 "$WATCH_SCRIPT" "$LAUNCHER_PID" "$$" "0" "$PGDATA" "$REGISTRY" "$SCRATCH" "$WATCH_INTERVAL" "$PIDFILE" "$RUNTIME" \
     >/dev/null 2>&1 &
   WATCH_PID=$!
 }
@@ -389,11 +422,9 @@ case "$real_data" in
   *) die "data directory escaped the scratchpad" ;;
 esac
 
-PWFILE=$(mktemp "$SCRATCH/pgwatch-XXXXXXXX.pw") || exit 1
-chmod 600 "$PWFILE" || exit 1
+start_data_watchdog
 python3 -c 'import secrets; print(secrets.token_urlsafe(18))' >"$PWFILE" || exit 1
 [[ -s $PWFILE ]] || exit 1
-start_data_watchdog
 # TCP on loopback cannot rely on directory mode. A per-run password is the
 # credential, and trust authentication is not used for host connections.
 "$INITDB" -D "$PGDATA" --username=test --pwfile="$PWFILE" \

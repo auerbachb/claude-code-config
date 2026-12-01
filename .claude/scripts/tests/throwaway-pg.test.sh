@@ -204,7 +204,7 @@ rc=$?
 [[ $rc -eq 0 ]] || fail "success run exited $rc ($(cat "$TMP/ok.err"))"
 [[ $(cat "$TMP/server-ppid") == $(cat "$TMP/self-ppid") ]] || fail "postgres parent is $(cat "$TMP/server-ppid"), command parent is $(cat "$TMP/self-ppid")"
 [[ $(cat "$TMP/server-ppid") != 1 ]] || fail "postgres was reparented to pid 1"
-grep -q '^postgresql://test:[^@][^@]*@127.0.0.1:[0-9][0-9]*/postgres$' "$TMP/url" || fail "DATABASE_URL was $(cat "$TMP/url")"
+grep -q '^postgresql://test:[^@][^@]*@127.0.0.1:[0-9][0-9]*/postgres$' "$TMP/url" || fail "DATABASE_URL did not match the expected shape"
 [[ $(cat "$TMP/reg-lines") == 1 ]] || fail "registry did not record the running server"
 [[ -z $(find "$SCRATCH" -mindepth 1 -maxdepth 1 -type d -name 'pgdata-*' 2>/dev/null) ]] || fail "data directory survived a successful command"
 [[ ! -s $THROWAWAY_PG_REGISTRY ]] || fail "registry line survived a successful command"
@@ -215,6 +215,73 @@ grep -q 'unix_socket_directories=$' "$TMP/server-argv" || fail "server was not b
 grep -q -- '-k ' "$TMP/server-argv" && fail "server was given a Unix socket directory"
 grep -E '(^|[[:space:]])flock([[:space:]]|$)' <<<"$(grep -v '^[[:space:]]*#' "$WRAP")" && fail "wrapper shells out to flock"
 ok "wrapper runs the command, keeps postgres as its child, and removes it on success"
+
+# BSD mktemp only randomises X's at the end of the template. A suffix makes
+# the name fixed, so a second wrapper in the same scratchpad must still run.
+BSD="$TMP/bsd-mktemp"
+mkdir -p "$BSD"
+cat >"$BSD/mktemp" <<'EOF'
+#!/bin/bash
+mode=file
+if [[ ${1:-} == -d ]]; then mode=dir; shift; fi
+template=${1:?}
+base=$(basename "$template")
+parent=$(dirname "$template")
+if [[ ! $base =~ X+$ ]]; then
+  printf 'mktemp: too few X'\''s in template\n' >&2
+  exit 1
+fi
+prefix=${base%X*}
+count=${#base}
+count=$((count - ${#prefix}))
+suffix=$(python3 -c 'import secrets,sys; n=int(sys.argv[1]); alphabet="abcdefghijklmnopqrstuvwxyz0123456789"; print("".join(secrets.choice(alphabet) for _ in range(n)))' "$count")
+path="$parent/$prefix$suffix"
+if [[ $mode == dir ]]; then mkdir -m 700 "$path"; else : >"$path"; fi
+printf '%s\n' "$path"
+EOF
+chmod 700 "$BSD/mktemp"
+named_in() { find "$1" -mindepth 1 -maxdepth 1 -name "$2" 2>/dev/null; }
+named_dirs() { find "$1" -mindepth 1 -maxdepth 1 -type d -name "$2" 2>/dev/null; }
+SCRATCH="$TMP/pad-bsd"
+mkdir -p "$SCRATCH"
+mkdir -p "$SCRATCH/pgwatch-keep"
+printf 'leave\n' >"$SCRATCH/pgwatch-fixed.py"
+PATH="$BSD:$PATH" bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-bsd-a" -- true >"$TMP/bsd-a.out" 2>"$TMP/bsd-a.err"
+rc=$?
+[[ $rc -eq 0 ]] || fail "first BSD mktemp run exited $rc ($(cat "$TMP/bsd-a.err"))"
+[[ -z $(named_in "$SCRATCH" 'pgdata-*') ]] || fail "data directory survived the first BSD mktemp run"
+[[ $(named_dirs "$SCRATCH" 'pgwatch-*' | wc -l | tr -d ' ') == 1 ]] || fail "watchdog directory survived the first BSD mktemp run"
+[[ -d $SCRATCH/pgwatch-keep && -f $SCRATCH/pgwatch-fixed.py ]] || fail "cleanup removed a watchdog path it does not own"
+PATH="$BSD:$PATH" bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-bsd-b" -- true >"$TMP/bsd-b.out" 2>"$TMP/bsd-b.err"
+rc=$?
+[[ $rc -eq 0 ]] || fail "second wrapper in the same scratchpad exited $rc ($(cat "$TMP/bsd-b.err"))"
+[[ -z $(named_in "$SCRATCH" 'pgdata-*') ]] || fail "data directory survived the second BSD mktemp run"
+[[ ! -d $SCRATCH/pgwatch-keep ]] && fail "owned keep directory was removed"
+[[ -f $SCRATCH/pgwatch-fixed.py ]] || fail "fixed-suffix watchdog file was removed"
+# Only the keep directory should remain from the pgwatch-* names.
+[[ $(named_dirs "$SCRATCH" 'pgwatch-*' | wc -l | tr -d ' ') == 1 ]] || fail "a watchdog directory survived two BSD mktemp runs"
+ok "a second wrapper reuses the scratchpad when mktemp only randomises a trailing template"
+
+SCRATCH="$TMP/pad-bsd-kill"
+mkdir -p "$SCRATCH"
+pids_before=$(wc -l <"$PIDFILE" | tr -d ' ')
+PATH="$BSD:$PATH" bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-bsd-kill" -- sleep 30 >"$TMP/bsd-kill.out" 2>"$TMP/bsd-kill.err" &
+wrap_pid=$!
+note_pid "$wrap_pid"
+wait_for 50 bash -c '[[ $(wc -l <"$1" | tr -d " ") -gt $2 ]]' _ "$PIDFILE" "$pids_before" \
+  || fail "server did not start before the BSD mktemp SIGKILL ($(cat "$TMP/bsd-kill.err"))"
+server_before=$(tail -n 1 "$PIDFILE")
+kill -KILL "$wrap_pid" 2>/dev/null || true
+wait "$wrap_pid" 2>/dev/null || true
+wait_for 50 bash -c '[[ -z $(find "$1" -mindepth 1 -maxdepth 1 \( -name "pgdata-*" -o -name "pgwatch-*" \) -print) ]]' _ "$SCRATCH" \
+  || fail "watchdog left a data or runtime directory after SIGKILL ($(named_in "$SCRATCH" 'pgwatch-*'; named_in "$SCRATCH" 'pgdata-*'))"
+alive "$server_before" && fail "postgres stub survived the BSD mktemp SIGKILL"
+PATH="$BSD:$PATH" bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-bsd-after" -- true >"$TMP/bsd-after.out" 2>"$TMP/bsd-after.err"
+rc=$?
+[[ $rc -eq 0 ]] || fail "wrapper after SIGKILL exited $rc ($(cat "$TMP/bsd-after.err"))"
+[[ -z $(named_in "$SCRATCH" 'pgwatch-*') ]] || fail "watchdog directory survived the run after SIGKILL"
+[[ -z $(named_in "$SCRATCH" 'pgdata-*') ]] || fail "data directory survived the run after SIGKILL"
+ok "a SIGKILLed wrapper leaves no fixed watchdog files for the next run"
 
 # --- the wrapped command keeps its stdin ------------------------------------
 SCRATCH="$TMP/pad-stdin"
