@@ -27,9 +27,11 @@
 # Exit codes:
 #   0 — all checks pass (--check clean, or --apply succeeded with no remaining
 #       gaps that the script is allowed to fix)
-#   1 — gaps detected. In --check: a required file is missing OR branch
-#       protection not configured. In --apply: branch protection still requires
-#       user confirmation (file gaps were applied successfully).
+#   1 — gaps detected. In --check: a required file is missing, the installed
+#       CodeRabbit plan trigger lacks the human-tasks exclusion, or branch
+#       protection is not configured. In --apply: a stale plan trigger or
+#       branch protection still needs a hand edit (missing files were
+#       installed).
 #   2 — usage error
 #   3 — environment error (not in a git repo, no remote, cannot resolve
 #       owner/repo)
@@ -38,6 +40,9 @@
 #
 # Safety:
 #   - Never overwrites existing files (idempotent-add-only per file).
+#   - An existing cr-plan-on-issue.yml that is the plan trigger but lacks the
+#     human-tasks exclusion is reported [STALE] and left unchanged (#2554).
+#     Add the predicate to its job if by hand.
 #   - Never modifies branch protection — that requires user confirmation per
 #     .claude/rules/repo-bootstrap.md. The script reports status only.
 #   - Read-only gh API calls are used for the branch-protection check.
@@ -3294,6 +3299,9 @@ fi
 #   "missing"   — file not in the repo
 #   "present"   — file exists (was already there)
 #   "installed" — this run's --apply wrote it (implies present)
+#   "stale"     — cr-plan-on-issue.yml is the plan trigger and lacks the
+#                 human-tasks exclusion (#2554); reported [STALE], a gap,
+#                 never overwritten
 #   "symlink"   — a symlink exists at the target path; not provisioned,
 #                 reported as [SYMLINK], treated as a gap (exit 1)
 # State is set only after a confirmed successful operation, never on failure.
@@ -3312,6 +3320,23 @@ for _i in "${!BOOTSTRAP_FILES[@]}"; do
     FILE_STATE[$_i]="present"
   else
     FILE_STATE[$_i]="missing"
+  fi
+done
+
+# Issue #2554: a repo bootstrapped before PR #2548 keeps the old plan trigger,
+# and --apply must not replace it. When that file is the CodeRabbit workflow
+# and it lacks the human-tasks exclusion, report it [STALE] (a gap) until
+# someone adds the predicate to the job if by hand.
+PLAN_TRIGGER_REL=".github/workflows/cr-plan-on-issue.yml"
+PLAN_TRIGGER_MARK='Trigger CodeRabbit Plan on New Issues'
+PLAN_TRIGGER_PREDICATE="!contains(github.event.issue.labels.*.name, 'human-tasks')"
+for _i in "${!BOOTSTRAP_FILES[@]}"; do
+  _rel="${BOOTSTRAP_FILES[$_i]%%|*}"
+  [[ "$_rel" == "$PLAN_TRIGGER_REL" ]] || continue
+  [[ "${FILE_STATE[$_i]}" == "present" ]] || continue
+  if grep -q -F -- "$PLAN_TRIGGER_MARK" "$REPO_TOP/$_rel" \
+    && ! grep -q -F -- "$PLAN_TRIGGER_PREDICATE" "$REPO_TOP/$_rel"; then
+    FILE_STATE[$_i]="stale"
   fi
 done
 
@@ -3539,6 +3564,7 @@ for _i in "${!BOOTSTRAP_FILES[@]}"; do
   case "${FILE_STATE[$_i]}" in
     installed) printf '  [INSTALLED] %s\n' "$_rel" ;;
     present)   printf '  [OK]        %s\n' "$_rel" ;;
+    stale)     printf '  [STALE]     %s — missing the human-tasks plan-trigger exclusion (#2554); --apply will not overwrite it\n' "$_rel" ;;
     symlink)   printf '  [SYMLINK]   %s — symlink at target; remove it to provision the canonical file\n' "$_rel" ;;
     *)         printf '  [MISSING]   %s\n' "$_rel" ;;
   esac
@@ -3596,7 +3622,7 @@ fi
 
 GAPS=0
 for _i in "${!BOOTSTRAP_FILES[@]}"; do
-  if [[ "${FILE_STATE[$_i]}" == "missing" || "${FILE_STATE[$_i]}" == "symlink" ]]; then
+  if [[ "${FILE_STATE[$_i]}" == "missing" || "${FILE_STATE[$_i]}" == "symlink" || "${FILE_STATE[$_i]}" == "stale" ]]; then
     GAPS=1
     break
   fi
@@ -3614,11 +3640,14 @@ if [[ "$GAPS" -eq 1 ]]; then
   # Identify which categories have gaps to print specific messages.
   FILE_GAP=0
   SYM_GAP=0
+  STALE_GAP=0
   for _i in "${!BOOTSTRAP_FILES[@]}"; do
     if [[ "${FILE_STATE[$_i]}" == "missing" ]]; then
       FILE_GAP=1
     elif [[ "${FILE_STATE[$_i]}" == "symlink" ]]; then
       SYM_GAP=1
+    elif [[ "${FILE_STATE[$_i]}" == "stale" ]]; then
+      STALE_GAP=1
     fi
   done
   BP_GAP=0
@@ -3638,15 +3667,21 @@ if [[ "$GAPS" -eq 1 ]]; then
     if [[ "$SYM_GAP" -eq 1 ]]; then
       echo "Symlink at provisioned target path; remove it and re-run."
     fi
+    if [[ "$STALE_GAP" -eq 1 ]]; then
+      echo "Plan trigger lacks the human-tasks exclusion. Add && !contains(github.event.issue.labels.*.name, 'human-tasks') to the job if in .github/workflows/cr-plan-on-issue.yml (#2554). --apply does not overwrite it."
+    fi
     if [[ "$BP_GAP" -eq 1 ]]; then
       echo "Branch protection gap detected. Requires user confirmation — see"
       echo ".claude/rules/repo-bootstrap.md (--apply does not modify branch protection)."
     fi
   else
     # apply mode — "missing" file gaps are resolved before this point (or exit 5).
-    # Remaining GAPS=1 is from symlinks at target paths or branch protection.
+    # Remaining GAPS=1 is from a stale plan trigger, symlinks, or branch protection.
     if [[ "$SYM_GAP" -eq 1 ]]; then
       echo "Symlink at provisioned target path; remove it and re-run."
+    fi
+    if [[ "$STALE_GAP" -eq 1 ]]; then
+      echo "Plan trigger lacks the human-tasks exclusion. Add && !contains(github.event.issue.labels.*.name, 'human-tasks') to the job if in .github/workflows/cr-plan-on-issue.yml (#2554). --apply does not overwrite it."
     fi
     if [[ "$BP_GAP" -eq 1 ]]; then
       echo "Branch protection gap remains. Requires user confirmation — see"

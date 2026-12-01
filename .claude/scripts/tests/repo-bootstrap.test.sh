@@ -3,7 +3,8 @@
 # catalog: tests — Tests for `repo-bootstrap.sh` — file-set check/apply/report behavior and the exit-code contract
 #
 # Covers: all files present, one file missing, all files missing,
-# write failure mid-set, --help output, and exit-code contract.
+# a stale plan trigger left un-overwritten, write failure mid-set,
+# --help output, and exit-code contract.
 #
 # Requires: git, bash. Run from repo root:
 #   bash .claude/scripts/tests/repo-bootstrap.test.sh
@@ -141,6 +142,7 @@ RC=$?
 check_eq "case1: all files present, exits 1 (BP gap from stub 404)" "1" "$RC"
 check_contains "case1: report has [OK] lines" "[OK]" "$OUT"
 check_not_contains "case1: no [INSTALLED] lines" "[INSTALLED]" "$OUT"
+check_not_contains "case1: a stub plan trigger is not [STALE]" "[STALE]" "$OUT"
 # The Provisioned Files section must have no [MISSING] lines
 PROVISIONED_SECTION="$(printf '%s\n' "$OUT" | sed -n '/^Provisioned Files:/,/^[A-Z]/p')"
 check_not_contains "case1: no [MISSING] in Provisioned Files section" "[MISSING]" "$PROVISIONED_SECTION"
@@ -269,6 +271,73 @@ for helper in .claude/scripts/issue-claim.sh .claude/scripts/pr-claim-line.sh; d
     fail "case2d: $helper not reported [MISSING]"
   fi
 done
+
+# --------------------------------------------------------------------------
+# Case 2e (issue #2554): an installed plan trigger that lacks the human-tasks
+# exclusion is [STALE]. --apply reports it and does not overwrite it. A copy
+# that already has the predicate stays [OK]. A stub that is not the workflow
+# is covered by case 1.
+# --------------------------------------------------------------------------
+write_plan_trigger() {
+  local dest="$1" predicate="$2"
+  mkdir -p "$(dirname "$dest")"
+  if [[ "$predicate" == "yes" ]]; then
+    cat >"$dest" <<'EOF'
+name: Trigger CodeRabbit Plan on New Issues
+
+on:
+  issues:
+    types: [opened]
+
+jobs:
+  trigger-cr-plan:
+    if: "!endsWith(github.event.issue.user.login, '[bot]') && !contains(github.event.issue.labels.*.name, 'human-tasks')"
+EOF
+  else
+    cat >"$dest" <<'EOF'
+name: Trigger CodeRabbit Plan on New Issues
+
+on:
+  issues:
+    types: [opened]
+
+jobs:
+  trigger-cr-plan:
+    if: "!endsWith(github.event.issue.user.login, '[bot]')"
+EOF
+  fi
+}
+
+REPO2E="$TMP/repo-stale-plan-trigger"
+make_repo "$REPO2E"
+for f in "${ALL_FILES[@]}"; do
+  mkdir -p "$REPO2E/$(dirname "$f")"
+  printf 'stub\n' > "$REPO2E/$f"
+done
+write_plan_trigger "$REPO2E/.github/workflows/cr-plan-on-issue.yml" no
+BEFORE_STALE="$(file_checksum "$REPO2E/.github/workflows/cr-plan-on-issue.yml")"
+OUT=$(cd "$REPO2E" && bash "$SUT" --check 2>&1)
+RC=$?
+check_eq "case2e: stale plan trigger, --check exits 1" "1" "$RC"
+check_contains "case2e: --check reports [STALE]" "[STALE]     .github/workflows/cr-plan-on-issue.yml" "$OUT"
+check_contains "case2e: --check tells the operator the predicate to add" "Plan trigger lacks the human-tasks exclusion" "$OUT"
+OUT=$(cd "$REPO2E" && bash "$SUT" --apply 2>&1)
+RC=$?
+check_eq "case2e: --apply exits 1 and leaves the stale workflow" "1" "$RC"
+check_contains "case2e: --apply still reports [STALE]" "[STALE]     .github/workflows/cr-plan-on-issue.yml" "$OUT"
+check_not_contains "case2e: --apply does not install over the stale workflow" "[INSTALLED] .github/workflows/cr-plan-on-issue.yml" "$OUT"
+check_eq "case2e: stale workflow bytes unchanged" "$BEFORE_STALE" "$(file_checksum "$REPO2E/.github/workflows/cr-plan-on-issue.yml")"
+
+REPO2E_OK="$TMP/repo-current-plan-trigger"
+make_repo "$REPO2E_OK"
+for f in "${ALL_FILES[@]}"; do
+  mkdir -p "$REPO2E_OK/$(dirname "$f")"
+  printf 'stub\n' > "$REPO2E_OK/$f"
+done
+write_plan_trigger "$REPO2E_OK/.github/workflows/cr-plan-on-issue.yml" yes
+OUT=$(cd "$REPO2E_OK" && bash "$SUT" --check 2>&1)
+check_not_contains "case2e: predicate present is not [STALE]" "[STALE]" "$OUT"
+check_contains "case2e: predicate present is [OK]" "[OK]        .github/workflows/cr-plan-on-issue.yml" "$OUT"
 
 # --------------------------------------------------------------------------
 # Case 3: all files missing → --check exits 1, lists ALL of them
