@@ -14,6 +14,19 @@ export CLAUDE_SESSION_STATE_FILE="$TMP/absent-session-state.json"
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
+# Value of one PRESERVE line. Assertions on state facts read these slots, never
+# the whole output: HEAD, branch and any echoed path vary per run and can hold
+# any digit run by chance (issue #2670).
+slot() { printf '%s\n' "$out" | sed -n "s/^$1: //p" | head -n 1; }
+# Every state-derived slot, one per line (excludes Branch, HEAD, Trigger).
+state_slots() {
+  local l
+  for l in "Issues" "PRs" "Reviewed commit" "Acceptance-check status" "Gate state" \
+           "Active monitors" "Active sub-agents" "Next command"; do
+    printf '%s: %s\n' "$l" "$(slot "$l")"
+  done
+}
+
 python3 - "$SETTINGS" <<'PY' || fail "pre-compact-preserve.sh not registered on PreCompact"
 import json, sys
 with open(sys.argv[1]) as f:
@@ -160,13 +173,16 @@ assert_labels "$out"
 [[ "$out" == *"Acceptance-check status: 3 of 4 checked"* ]] || fail "AC status not collected"
 [[ "$out" == *"Gate state: missing CI"* ]] || fail "gate not collected"
 [[ "$out" == *"Active monitors: PR 7"* ]] || fail "monitor not collected"
-[[ "$out" != *"PR 8"* ]] || fail "inactive monitor was listed: $out"
+[[ "$(slot 'Active monitors')" == "PR 7" ]] || fail "inactive monitor was listed: $out"
 [[ "$out" == *"phase-a-1 issue 42 phase A running"* ]] || fail "sub-agent not collected"
-[[ "$out" != *"phase-b-9"* ]] || fail "completed sub-agent must not be listed"
+[[ "$(slot 'Active sub-agents')" != *"phase-b-9"* ]] || fail "completed sub-agent must not be listed"
 [[ "$out" == *"Next command: /wrap"* ]] || fail "next command not collected"
 [[ "$out" == *"phase-a-stamped issue 43 phase A"* ]] || fail "repo-stamped sub-agent not collected: $out"
+state=$(state_slots)
+[[ "$(slot 'Issues')" == "42" ]] || fail "issue slot is not exactly this repo's issues: $out"
+[[ "$(slot 'PRs')" == "7, 8" ]] || fail "PR slot is not exactly this repo's PRs: $out"
 for leak in 900 901 902 55 66 67 fff000fff000 other-ac other-gate /other-next phase-a-other phase-a-otherpr phase-a-nopr 777; do
-  [[ "$out" != *"$leak"* ]] || fail "other repo's or unattributable state leaked ($leak): $out"
+  [[ "$state" != *"$leak"* ]] || fail "other repo's or unattributable state leaked ($leak): $out"
 done
 
 # No resolvable origin: no state is read, every state slot is unknown.
@@ -181,7 +197,10 @@ assert_labels "$out"
 [[ "$out" == *"PRs: unknown"* ]] || fail "unresolvable repo must print PRs unknown: $out"
 [[ "$out" == *"Active sub-agents: unknown"* ]] || fail "unresolvable repo must print agents unknown: $out"
 [[ "$out" == *"Issues: 5"* ]] || fail "branch issue still collected without origin: $out"
-[[ "$out" != *"42"* ]] || fail "state read without a resolvable repo: $out"
+[[ "$(slot 'Issues')" == "5" ]] || fail "state read without a resolvable repo: $out"
+for name in "Reviewed commit" "Acceptance-check status" "Gate state" "Active monitors" "Next command"; do
+  [[ "$(slot "$name")" == "unknown" ]] || fail "state read without a resolvable repo ($name): $out"
+done
 
 # Readable state with no record: monitors and sub-agents are unknown, not none.
 printf '%s' '{"repos":{"acme/widget":{"prs":{}}}}' >"$HOME/.claude/session-state.json"
@@ -206,8 +225,7 @@ cat >"$HOME/.claude/session-state.json" <<'EOF'
 EOF
 git -C "$repo" checkout -q -b issue-99-widget
 out=$(printf '%s' "$payload" | bash "$HOOK")
-[[ "$out" == *"Issues: 42, 99"* ]] || fail "second issue not listed once: $out"
-[[ "$out" != *"99, 99"* ]] || fail "branch issue duplicated: $out"
+[[ "$(slot 'Issues')" == "42, 99" ]] || fail "second issue not listed once: $out"
 
 # The list itself is not an always-loaded rule.
 if grep -q 'Standing preservation contract' "$REPO_ROOT/CLAUDE.md"; then
