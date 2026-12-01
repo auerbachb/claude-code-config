@@ -244,4 +244,42 @@ jq -e '.advisory_emitted == true and .last_merged_issue == 10 and .close_hint_em
   "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "concurrent advisory left bad state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json")"
 
+# A reclaimer paused after the stale check keeps the gate. Another waiter
+# must not rename the lock that was checked.
+sid="reclaim-paused"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' 999999 >"$lockdir/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_RECLAIM_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 21 >/dev/null &
+holder=$!
+gate="$lockdir.reclaim"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -s "$gate/pid" ]] && break
+  sleep 0.05
+done
+[[ -s "$gate/pid" ]] || fail "paused reclaimer did not record its gate"
+"$SCRIPT" note-merge --session "$sid" --issue 22 >/dev/null &
+thief=$!
+sleep 0.4
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "paused reclaimer lost the lock it had checked"
+kill "$thief" 2>/dev/null || true
+wait "$thief" 2>/dev/null || true
+wait "$holder" || fail "paused reclaimer failed"
+jq -e '.last_merged_issue == 21' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "paused reclaimer recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
+# A gate whose owner is already dead is not a live reclaimer. The next call
+# removes it and still recovers the stale lock.
+sid="reclaim-dead-gate"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.reclaim"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' 999999 >"$lockdir.reclaim/pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+run note-merge --session "$sid" --issue 23 >/dev/null
+jq -e '.last_merged_issue == 23' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "dead reclaim gate was not recovered"
+
 printf '%s\n' "ok   — thread-boundary.sh"

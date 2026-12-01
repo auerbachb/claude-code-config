@@ -198,22 +198,36 @@ lock_is_stale() {
 # reclaim directory. Two waiters used to both pass lock_is_stale and then
 # rm -rf, so the later rm deleted the lock the earlier waiter had just taken.
 reclaim_stale() {
-  local lock="$1" gate="${1}.reclaim" aside mtime now
+  local lock="$1" gate="${1}.reclaim" aside start hold
   if ! mkdir "$gate" 2>/dev/null; then
-    mtime=$(lock_mtime "$gate" || true)
-    now=$(date +%s 2>/dev/null || true)
-    if [[ "$mtime" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]] && (( now - mtime >= 5 )); then
+    # Age alone is not enough. A paused reclaimer still owns this directory,
+    # and removing it lets the next waiter rename whatever lock is there now.
+    if lock_is_stale "$gate"; then
       rm -rf "$gate" 2>/dev/null || true
     fi
     return 1
   fi
+  start=$(proc_start_epoch "$$" || true)
+  if [[ "$start" =~ ^[0-9]+$ ]]; then
+    printf '%s\n%s\n' "$$" "$start" >"$gate/pid" 2>/dev/null || true
+  else
+    printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
+  fi
   if lock_is_stale "$lock"; then
-    aside="${lock}.stale.$$-$RANDOM"
-    if mv "$lock" "$aside" 2>/dev/null; then
-      rm -rf "$aside" 2>/dev/null || true
+    # Tests pause here. The gate names this process, so another waiter cannot
+    # remove it and rename a lock this process already checked.
+    hold="${THREAD_BOUNDARY_RECLAIM_HOLD_SEC:-}"
+    if [[ "$hold" =~ ^[0-9]+$ ]] && [[ "$hold" -le 30 ]]; then
+      sleep "$hold"
+    fi
+    if lock_is_stale "$lock"; then
+      aside="${lock}.stale.$$-$RANDOM"
+      if mv "$lock" "$aside" 2>/dev/null; then
+        rm -rf "$aside" 2>/dev/null || true
+      fi
     fi
   fi
-  rmdir "$gate" 2>/dev/null || true
+  rm -rf "$gate" 2>/dev/null || true
 }
 
 acquire() {

@@ -256,6 +256,12 @@ merge_case echo-if 'echo if gh pr merge 77' "" ""
 : >"$GH_CALLS"
 merge_case redirect-repo 'gh pr merge 77 2>merge.log --repo other/repo' 2700 77
 grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "redirect hid --repo: $(cat "$GH_CALLS")"
+merge_case newline-later $'cd /tmp\ngh pr merge 77' 2700 77
+merge_case newline-after $'gh pr merge 77\necho done' 2700 77
+merge_case dup-fd 'gh pr merge 77 2>&1' 2700 77
+: >"$GH_CALLS"
+merge_case dup-fd-squash 'gh pr merge --squash 2>&1' "" ""
+grep -F 'selector=2 repo=' "$GH_CALLS" >/dev/null && fail "2>&1 was viewed as PR 2: $(cat "$GH_CALLS")"
 merge_case help-skips "gh pr merge 77 --help" "" ""
 : >"$GH_CALLS"
 merge_case gh-repo "GH_REPO=other/repo gh pr merge 77" 2700 77
@@ -307,6 +313,15 @@ merge_case nopy-trailing-repo "gh pr merge 77 --repo other/repo" "" ""
 : >"$GH_CALLS"
 merge_case nopy-echo "echo gh pr merge 77" "" ""
 [[ ! -s "$GH_CALLS" ]] || fail "echo gh pr merge called gh: $(cat "$GH_CALLS")"
+: >"$GH_CALLS"
+merge_case nopy-quoted-semi "printf '%s\n' ';' gh pr merge 77" "" ""
+[[ ! -s "$GH_CALLS" ]] || fail "nopy printf called gh: $(cat "$GH_CALLS")"
+: >"$GH_CALLS"
+merge_case nopy-gh-repo "GH_REPO=other/repo gh pr merge 77" 2700 77
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "nopy GH_REPO was not forwarded: $(cat "$GH_CALLS")"
+: >"$GH_CALLS"
+merge_case nopy-gh-repo-bad "GH_REPO=not-a-repo gh pr merge 77" "" ""
+[[ ! -s "$GH_CALLS" ]] || fail "nopy bad GH_REPO called gh: $(cat "$GH_CALLS")"
 PATH="$saved_path"
 
 printf '%s\n' "ok   — post-merge thread boundary"

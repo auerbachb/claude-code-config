@@ -31,14 +31,33 @@ fi
 
 # The text of the first simple command that could be gh, after assignments,
 # reserved words, and earlier commands. Empty when nothing is left.
+# Spaces and tabs only. A newline separates commands, so it is not trimmed.
+_nopy_ltrim_blank() {
+  local c="$1"
+  while true; do
+    case "$c" in
+      " "*) c="${c# }" ;;
+      $'\t'*) c="${c#$'\t'}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$c"
+}
+
+nopy_repo=""
+nopy_repo_skip=0
+
 _nopy_command_start() {
-  local c="$1" word
+  local c="$1" word name val
+  nopy_repo=""
+  nopy_repo_skip=0
   while [[ -n "$c" ]]; do
-    c="${c#"${c%%[![:space:]]*}"}"
+    c=$(_nopy_ltrim_blank "$c")
     [[ -n "$c" ]] || break
     case "$c" in
       "||"*) c="${c#"||"}"; continue ;;
       "&&"*) c="${c#"&&"}"; continue ;;
+      $'\n'*) c="${c#"$'\n'"}"; continue ;;
       ";"*) c="${c#;}"; continue ;;
       "|"*) c="${c#|}"; continue ;;
       "&"*) c="${c#&}"; continue ;;
@@ -51,18 +70,28 @@ _nopy_command_start() {
     esac
     word="${c%%[[:space:]]*}"
     if [[ "$word" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+      name="${word%%=*}"
+      val="${word#*=}"
+      if [[ "$name" == "GH_REPO" ]]; then
+        if [[ "$val" == *'$'* || "$val" == *'`'* || ! "$val" =~ ^([A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          nopy_repo=""
+          nopy_repo_skip=1
+        else
+          nopy_repo="$val"
+        fi
+      fi
       c="${c#"$word"}"
       continue
     fi
     if [[ "$word" == "gh" || "$word" == */gh ]]; then
-      printf '%s\n' "$c"
+      printf 'skip=%s\trepo=%s\n%s\n' "$nopy_repo_skip" "$nopy_repo" "$c"
       return 0
     fi
     c="${c#"$word"}"
     while [[ -n "$c" ]]; do
-      c="${c#"${c%%[![:space:]]*}"}"
+      c=$(_nopy_ltrim_blank "$c")
       case "$c" in
-        "||"*|"&&"*|";"*|"|"*|"&"*|"") break ;;
+        "||"*|"&&"*|";"*|"|"*|"&"*|$'\n'*|"") break ;;
         *)
           word="${c%%[[:space:]]*}"
           c="${c#"$word"}"
@@ -70,7 +99,19 @@ _nopy_command_start() {
       esac
     done
   done
-  printf '\n'
+  printf 'skip=%s\trepo=%s\n\n' "$nopy_repo_skip" "$nopy_repo"
+}
+
+# Command substitution cannot publish GH_REPO, so the metadata line is copied
+# back into this shell before the caller reads it.
+_nopy_load() {
+  local out meta
+  out=$(_nopy_command_start "$1")
+  meta=${out%%$'\n'*}
+  nopy_merge=${out#*$'\n'}
+  nopy_repo_skip=${meta#skip=}
+  nopy_repo_skip=${nopy_repo_skip%%$'\t'*}
+  nopy_repo=${meta#*$'\trepo='}
 }
 
 input=$(cat)
@@ -169,6 +210,14 @@ def tokenize(text):
                 i += 1
             add("".join(quoted_chars), True)
             continue
+        if ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+            i += 2
+            continue
+        if ch == "\n":
+            flush()
+            out.append((";", False))
+            i += 1
+            continue
         if ch.isspace():
             flush()
             i += 1
@@ -221,7 +270,7 @@ introducers = separators | {
     "if", "then", "elif", "else", "while", "until", "do", "time", "!",
     "{", "}", "(", ")",
 }
-redirect_re = re.compile(r"^(?:[0-9]*(?:>>|<<|[<>])|&[<>]|[<>]&)$")
+redirect_re = re.compile(r"^(?:[0-9]*(?:>>|<<|>&|<&|[<>])|&[<>])$")
 duration_re = re.compile(r"^[0-9]+(?:\.[0-9]+)?[smhd]?$")
 
 def is_stop(i):
@@ -486,26 +535,30 @@ PY
         delete_branch=*) delete_branch="${line#delete_branch=}" ;;
       esac
     done <<<"$parsed"
-  elif nopy_merge=$(_nopy_command_start "$command") && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
+  elif _nopy_load "$command" && [[ "$nopy_repo_skip" == 0 ]] && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
     # No Python: only a merge that starts a command. `echo gh pr merge 77`
     # does not. A bare number, or one that ends the command (`77||true`),
     # counts. `77-fix` is a branch. `77 --repo other/repo` belongs to that
     # repository, which this fallback cannot name, so it records nothing.
+    # GH_REPO is forwarded when it is a plain owner/repo, and skipped when
+    # it is not, so a checkout pull request is not recorded in its place.
     suffix="${BASH_REMATCH[3]}"
     trimmed="${suffix#"${suffix%%[![:space:]]*}"}"
     case "$trimmed" in
-      ""|"||"*|"&&"*|";"*|"|"*|"&"*)
+      ""|"||"*|"&&"*|";"*|"|"*|"&"*|$'\n'*)
         parse_status="ok"
         kind="number"
         selector="${BASH_REMATCH[2]}"
         expect="$selector"
+        repo_arg="$nopy_repo"
         ;;
     esac
-  elif nopy_merge=$(_nopy_command_start "$command") && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+(https://[^[:space:]]+/pull/([1-9][0-9]*))($|[[:space:]]) ]]; then
+  elif _nopy_load "$command" && [[ "$nopy_repo_skip" == 0 ]] && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+(https://[^[:space:]]+/pull/([1-9][0-9]*))($|[[:space:]]) ]]; then
     parse_status="ok"
     kind="url"
     selector="${BASH_REMATCH[2]}"
     expect="${BASH_REMATCH[3]}"
+    repo_arg="$nopy_repo"
   fi
   [[ "$parse_status" == "ok" ]] || return 0
   if [[ "$kind" == "implicit" && "$delete_branch" == "1" ]]; then
