@@ -70,7 +70,15 @@ STUB
 chmod +x "$BIN/fake-sleep"
 cat >"$BIN/date" <<'STUB'
 #!/usr/bin/env bash
-if [ "$1" = "+%s" ] && [ -f "$STUB_DIR/clock-offset" ]; then echo $(( $(/bin/date +%s) + $(cat "$STUB_DIR/clock-offset") )); else exec /bin/date "$@"; fi
+# Freeze the base. Adding the offset to a live clock lets a slow runner cross
+# the poll deadline between the sleep and the next read, so a window that
+# should allow two comment reads records one.
+if [ "$1" = "+%s" ]; then
+  if [ ! -f "$STUB_DIR/clock-base" ]; then /bin/date +%s >"$STUB_DIR/clock-base"; fi
+  echo $(( $(cat "$STUB_DIR/clock-base") + $(cat "$STUB_DIR/clock-offset" 2>/dev/null || echo 0) ))
+else
+  exec /bin/date "$@"
+fi
 STUB
 chmod +x "$BIN/date"
 export PATH="$BIN:$PATH"
