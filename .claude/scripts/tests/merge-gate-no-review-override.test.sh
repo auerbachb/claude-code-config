@@ -799,7 +799,20 @@ check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 body edit leaves the PR o
 check_eq "0" "$(merge_calls)" "#2482 body edit: no gh pr merge call"
 check_eq "sentinel-race" "$(cat "$SNAPSHOT_PATH")" "#2482 body edit leaves the snapshot untouched"
 check_eq "yes" "$(grep -q 'title or body changed' "$TMP/ledger.err" && echo yes || echo no)" "#2482 body edit names the changed text"
-unset FAKE_LIVE_BODY FAKE_CLOSING_BODY FAKE_CLOSING_MESSAGE FAKE_NRO_STATE_PATH FAKE_MERGED_HEAD
+unset FAKE_LIVE_BODY FAKE_CLOSING_BODY FAKE_CLOSING_MESSAGE
+
+printf '%s\n' OPEN >"$FAKE_NRO_STATE_PATH"
+export FAKE_CLOSING_BODY='No closing keyword here.'
+export FAKE_CLOSING_MESSAGE='implement the change'
+export FAKE_LIVE_BODY=$'No closing keyword here.\n'
+export FAKE_NRO_EXPECT_REVIEWED=1
+rm -f "$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "0" "$?" "#2482 a trailing newline on the live body still merges"
+check_eq "MERGED" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 trailing newline: PR merged"
+check_eq "1" "$(merge_calls)" "#2482 trailing newline: one merge call"
+unset FAKE_LIVE_BODY FAKE_CLOSING_BODY FAKE_CLOSING_MESSAGE FAKE_NRO_EXPECT_REVIEWED FAKE_NRO_STATE_PATH FAKE_MERGED_HEAD
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

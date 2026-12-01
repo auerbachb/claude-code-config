@@ -1089,6 +1089,17 @@ else
   ok "a changed title or body leaves the repeat-guard marker unwritten"
 fi
 
+# 44. A trailing newline is how `gh pr view` returns a body. Command
+#     substitution already stripped it from the accepted text, so that alone
+#     is not an edit.
+new_log
+FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
+  FAKE_LIVE_BODY=$'No closing keyword here.\n' \
+  run 44 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
+expect_rc 0 "a trailing newline on the live body still merges (exit 0)"
+log_present "^pr merge 44 --squash --admin --match-head-commit deadbeefcafedeadbeefcafedeadbeefcafedead" "a trailing newline still issues the pinned merge"
+grep_absent "title or body changed" "a trailing newline is not reported as a changed body"
+
 echo "----------------------------------------"
 echo "admin-merge.test.sh: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

@@ -267,8 +267,13 @@ if [[ "$CMD" == snapshot || "$CMD" == merge || "$FROM_SNAPSHOT" == 1 ]]; then
     rm -f "$outfile"
     live="$(gh pr view "$PR" --repo "$REPO_RAW" --json title,body,headRefOid)" \
       || die 10 "cannot re-read the PR title and body; nothing merged"
+    # Command substitution already dropped trailing newlines from the accepted
+    # text. Strip the same newlines from the live text.
     jq -e --arg head "$head" --arg title "$title" --arg body "$body" \
-      '(.headRefOid == $head) and ((.title // "") == $title) and ((.body // "") == $body)' \
+      'def _nl: if type == "string" then sub("\\n+\\z"; "") else "" end;
+       (.headRefOid == $head)
+       and (((.title // "") | _nl) == $title)
+       and (((.body // "") | _nl) == $body)' \
       <<<"$live" >/dev/null \
       || die 10 "PR title or body changed after the closing-reference check; nothing merged"
   }

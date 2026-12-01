@@ -841,8 +841,14 @@ guard_merge_closing_refs() {
   CLOSING_TITLE="$title"
   CLOSING_BODY="$body"
   live="$(gh pr view "$PR_NUMBER" --json title,body,headRefOid 2>/dev/null)" || live=""
+  # Command substitution already dropped trailing newlines from the accepted
+  # text. Strip the same newlines from the live text, or a body that merely
+  # ends in a newline looks like an edit.
   if ! jq -e --arg head "$head" --arg title "$title" --arg body "$body" \
-      '(.headRefOid == $head) and ((.title // "") == $title) and ((.body // "") == $body)' \
+      'def _nl: if type == "string" then sub("\\n+\\z"; "") else "" end;
+       (.headRefOid == $head)
+       and (((.title // "") | _nl) == $title)
+       and (((.body // "") | _nl) == $body)' \
       <<<"$live" >/dev/null 2>&1; then
     echo "REFUSED: unverified-closing-reference — the PR title or body changed after the closing-reference check. Nothing was merged." >&2
     exit 9
@@ -855,7 +861,10 @@ confirm_closing_texts() {
   local head="$1" live
   live="$(gh pr view "$PR_NUMBER" --json title,body,headRefOid 2>/dev/null)" || live=""
   if ! jq -e --arg head "$head" --arg title "$CLOSING_TITLE" --arg body "$CLOSING_BODY" \
-      '(.headRefOid == $head) and ((.title // "") == $title) and ((.body // "") == $body)' \
+      'def _nl: if type == "string" then sub("\\n+\\z"; "") else "" end;
+       (.headRefOid == $head)
+       and (((.title // "") | _nl) == $title)
+       and (((.body // "") | _nl) == $body)' \
       <<<"$live" >/dev/null 2>&1; then
     echo "REFUSED: unverified-closing-reference — the PR title or body changed after the closing-reference check. Nothing was merged." >&2
     exit 9
