@@ -249,6 +249,21 @@ assert_result $'RANK_CONFIG=failed\nLIST_RC=4\nOKR_MODE=false' "$(read_rank_conf
   'a repeated section name is not a ready config'
 assert_no_snapshot
 
+# awk -v would turn the \n in this title into a newline and miss the body.
+cat > "$config" <<'CONFIG'
+# PM config
+## Project
+project body
+## Notes\nkept
+literal body
+CONFIG
+assert_result $'RANK_CONFIG=ready\nLIST_RC=0\nOKR_MODE=false\n## Project\nproject body\n## Notes\\nkept\nliteral body' \
+  "$(read_rank_config "$parser")" \
+  'a backslash in a section title still returns that body'
+assert_result 'literal body' "$("$parser" --section 'Notes\nkept' --file "$config")" \
+  'parser looks up a backslash title literally'
+assert_no_snapshot
+
 write_config 'No OKRs set'
 cat > "$shim" <<'SHIM'
 #!/usr/bin/env bash
