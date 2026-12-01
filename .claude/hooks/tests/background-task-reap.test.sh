@@ -177,6 +177,14 @@ hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$pair" \
   '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
 [[ "$(status_of "$SID" bash-prose)" == "done" ]] || fail "a whitespace-only pair did not close the first task"
 [[ "$(status_of "$SID" bash-between)" == failed ]] || fail "a whitespace-only pair did not close the second task"
+# Two blocks on one line. A greedy tag match would keep only the second id.
+reg --session "$SID" --task-id bash-adj-a --type bash --name adj-a
+reg --session "$SID" --task-id bash-adj-b --type bash --name adj-b
+adjacent='<task-notification><task-id>bash-adj-a</task-id><status>completed</status></task-notification><task-notification><task-id>bash-adj-b</task-id><status>failed</status></task-notification>'
+hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$adjacent" \
+  '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
+[[ "$(status_of "$SID" bash-adj-a)" == "done" ]] || fail "an adjacent first block was left running"
+[[ "$(status_of "$SID" bash-adj-b)" == failed ]] || fail "an adjacent second block was not applied"
 ok "a notification prompt retires tasks only when it is nothing but those blocks"
 
 # The payload checkout is not the only bucket. The same id in another repo

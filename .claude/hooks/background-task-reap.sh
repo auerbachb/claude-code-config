@@ -197,31 +197,27 @@ reap_notification() {
   # Runtime notifications are the whole prompt: only task-notification blocks
   # and whitespace. Any other text means retire nothing.
   prompt_is_notifications_only "$prompt" || return 0
-  while IFS=$'\t' read -r tid status; do
-    [[ -n "$tid" && -n "$status" ]] || continue
+  # Peel one block at a time. A greedy match on a line that holds two blocks
+  # would keep only the last id and leave the earlier task running.
+  local rest="$prompt" block
+  while [[ "$rest" == *"<task-notification>"*"</task-notification>"* ]]; do
+    block="${rest#*<task-notification>}"
+    block="${block%%</task-notification>*}"
+    rest="${rest#*</task-notification>}"
+    [[ "$block" == *"<task-id>"*"</task-id>"* && "$block" == *"<status>"*"</status>"* ]] || continue
+    tid="${block#*<task-id>}"
+    tid="${tid%%</task-id>*}"
+    status="${block#*<status>}"
+    status="${status%%</status>*}"
+    tid="${tid#"${tid%%[![:space:]]*}"}"
+    tid="${tid%"${tid##*[![:space:]]}"}"
+    status="${status#"${status%%[![:space:]]*}"}"
+    status="${status%"${status##*[![:space:]]}"}"
+    [[ -n "$tid" && -n "$status" && "$tid" != *"<"* && "$tid" != *$'\t'* ]] || continue
+    [[ "$status" != *"<"* && "$status" != *$'\t'* ]] || continue
     target="$(notification_status "$status")" || continue
     transition_notified_task "$tid" "$target"
-  done < <(printf '%s\n' "$prompt" | awk '
-    function flush() {
-      if (in_block && id != "" && status != "") print id "\t" status
-      id = ""; status = ""
-    }
-    /<task-notification>/ { flush(); in_block = 1 }
-    in_block && /<task-id>/ {
-      line = $0
-      sub(/.*<task-id>[[:space:]]*/, "", line)
-      sub(/[[:space:]]*<\/task-id>.*/, "", line)
-      if (line !~ /[<\t]/ && length(line) > 0) id = line
-    }
-    in_block && /<status>/ {
-      line = $0
-      sub(/.*<status>[[:space:]]*/, "", line)
-      sub(/[[:space:]]*<\/status>.*/, "", line)
-      if (line !~ /[<\t]/ && length(line) > 0) status = line
-    }
-    /<\/task-notification>/ { if (in_block) { flush(); in_block = 0 } }
-    END { if (in_block) flush() }
-  ')
+  done
 }
 
 case "$EVENT" in
