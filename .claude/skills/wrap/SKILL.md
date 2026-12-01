@@ -109,6 +109,7 @@ PAID_GRANT_SH=$(resolve_script paid-review-grant.sh || true)  # optional: owner-
 DIRTY_MAIN_GUARD_SH=$(resolve_script dirty-main-guard.sh || true)
 MAIN_SYNC_SH=$(resolve_script main-sync.sh || true)
 MERGE_TARGET_ROOT_SH=$(resolve_script merge-target-root.sh || true)
+BOUND_MAIN_SYNC_SH=$(resolve_script bound-main-sync.sh || true)
 HHG_STATE_SH=$(resolve_script hhg-state.sh || true)
 CYCLE_COUNT_SH=$(resolve_script cycle-count.sh || true)
 PR_AUTHORSHIP_SH=$(resolve_script pr-authorship.sh || true)
@@ -212,28 +213,25 @@ Proceed immediately to Phase 2 — do not ask.
 
 ### Bind the physical clone before merge work
 
-Use the absolute invocation/worktree path from this chat's workspace context, an explicit caller path, or a validated delegated handoff that matches this PR, repository, HEAD and holder. Set `WRAP_SOURCE_PATH` from that trusted context; never recover it from a later `pwd` or a shared per-repository/per-PR `.root_repo` hint. A remote identity cannot distinguish two clones of the same repository. Resolve `WRAP_PR_URL` from the identified PR's native `url` field, using that exact PR/repository rather than a later current-branch lookup.
+Use the absolute invocation/worktree path from this chat's workspace context, an explicit caller path, or a validated delegated handoff that matches this PR, repository, HEAD and holder. That path is `<WRAP_SOURCE_PATH>`; never recover it from a later `pwd` or a shared per-repository/per-PR `.root_repo` hint. A remote identity cannot distinguish two clones of the same repository. `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` are the identified PR's own repository and number (`CURRENT_REPO`, `PR_NUM`), never a later current-branch lookup.
+
+**The binding is one plain command with every value typed on it** (issue #2496). Each Bash tool call starts a fresh shell, so a variable set by an earlier call is empty here. A worktree-isolated agent is refused a multi-line block with `$(…)`, and a command whose text holds a `github` URL, so neither appears below. Replace each `<…>` with its literal value before running. `<BOUND_MAIN_SYNC_SH>` is the absolute path `resolve_script bound-main-sync.sh` prints: the first executable of `$HOME/.claude/skills-worktree/.claude/scripts/bound-main-sync.sh`, `$HOME/.claude/scripts/bound-main-sync.sh`, `.claude/scripts/bound-main-sync.sh`.
 
 <!-- test-anchor: wrap-merge-root-binding -->
 
 ```bash
-WRAP_BOUND_ROOT=""
-WRAP_BOUND_PR_URL="${WRAP_PR_URL:-}"
-WRAP_ROOT_BINDING_STATUS="failed: explicit clone binding unavailable"
-if [[ -n "$MERGE_TARGET_ROOT_SH" ]]; then
-  WRAP_BIND_RC=0
-  WRAP_BOUND_ROOT=$("$MERGE_TARGET_ROOT_SH" --repo-path "${WRAP_SOURCE_PATH:-}" \
-    --pr-url "${WRAP_BOUND_PR_URL:-}" 2>/dev/null) || WRAP_BIND_RC=$?
-  if [[ "$WRAP_BIND_RC" -eq 0 && -n "$WRAP_BOUND_ROOT" ]]; then
-    WRAP_ROOT_BINDING_STATUS="bound"
-  else
-    WRAP_BOUND_ROOT=""
-    WRAP_ROOT_BINDING_STATUS="failed: explicit clone binding invalid or unreadable (rc=$WRAP_BIND_RC)"
-  fi
-fi
+"<BOUND_MAIN_SYNC_SH>" --print-root --repo-path "<WRAP_SOURCE_PATH>" --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
 
-Carry `WRAP_BOUND_ROOT` and `WRAP_BOUND_PR_URL` unchanged across later tool calls and delegated `/fixpr` work; persist them in the validated run handoff when handing off this invocation. On resume without that binding, keep local mutations skipped. Never repopulate it from whatever clone the tool happens to enter. Binding failure does not undo or bypass the remote merge gate; it makes post-merge local cleanup/sync report a failure without mutating a guessed clone.
+It prints `WRAP_BOUND_ROOT=<physical root>` and `WRAP_ROOT_BINDING_STATUS=bound` (exit 0), or an empty `WRAP_BOUND_ROOT=` and `WRAP_ROOT_BINDING_STATUS=failed: …` (exit 1). It mutates nothing. When no `bound-main-sync.sh` resolves, do not run it; record this instead:
+
+<!-- test-anchor: wrap-merge-root-binding-unavailable -->
+
+```bash
+printf '%s\n' 'WRAP_BOUND_ROOT=' 'WRAP_ROOT_BINDING_STATUS=failed: explicit clone binding unavailable'
+```
+
+Record the printed `WRAP_BOUND_ROOT` value, empty or not, and carry it unchanged across later tool calls and delegated `/fixpr` work; persist it with `<WRAP_SOURCE_PATH>`, `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` in the validated run handoff when handing off this invocation. On resume without that binding, keep local mutations skipped. Never repopulate it from whatever clone the tool happens to enter. Binding failure does not undo or bypass the remote merge gate; it makes post-merge local cleanup/sync report a failure without mutating a guessed clone.
 
 ## Phase 2: Merge
 
@@ -577,62 +575,29 @@ Do NOT use `--delete-branch`. The current worktree is still checked out on the f
 
 ### Step 2.5: Sync the bound root repo main (aggressive reset)
 
-**Both helpers take `--repo "$ROOT_REPO"`; neither may be wrapped in a `cd`.** A worktree-isolated Phase C agent — the caller on the normal A/B/C merge path — is refused both `(cd "$ROOT_REPO" && …)` ("too complex to verify that it stays inside the worktree") and `git -C "$ROOT_REPO" …`. A plain script call is an allowed shape, so passing the path as a flag is what makes this step reachable at all; the earlier `cd` form made every Phase C merge take the degraded branch below and leave root `main` unsynced (issue #1411). Keep the two calls symmetric — do not reintroduce a `cd`. Full catalog of refused vs allowed shapes, and the wrapper for each recurring case: `.claude/reference/worktree-isolation-command-shapes.md` (issue #1470).
+**Step 2.5 is one plain call with every value typed on it, and the path it names is the worktree.** A worktree-isolated Phase C agent is refused `(cd "$ROOT_REPO" && …)` ("too complex to verify that it stays inside the worktree") and `git -C "$ROOT_REPO" …` (issue #1411). It is also refused a multi-line block with `$(…)` and any command whose text holds a `github` URL, so the root-main sync never ran (issue #2496). Each Bash tool call starts a fresh shell, so nothing from the binding call is still set: type the same `<BOUND_MAIN_SYNC_SH>`, `<WRAP_SOURCE_PATH>`, `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` used to bind, and `<WRAP_BOUND_ROOT>` as the value the binding printed (empty if it failed). `bound-main-sync.sh` re-checks the worktree path against the PR and resolves the physical root. It runs `dirty-main-guard.sh` and `main-sync.sh --reset` only when that root is non-empty and exactly `--bound-root`. A missing or different binding skips local mutation and reports `failed: bound clone unavailable or identity changed; local mutation skipped`. Full catalog: `.claude/reference/worktree-isolation-command-shapes.md` (issue #1470). The repo's model of that harness check is a test-only script; `/wrap` never runs it.
+
+**If no `bound-main-sync.sh` resolves, do not invoke it.** Print the same two stdout lines the helper prints, both valued `unavailable`, and continue. A failed sync does not stop `/wrap` after the merge, and a missing helper does not either: do not `exit`.
+
+<!-- test-anchor: wrap-bound-main-sync-unavailable -->
+
+```bash
+printf '%s\n' 'QUARANTINE_STATUS=unavailable' 'MAIN_SYNC_STATUS=unavailable'
+```
+
+Run that printf only in the missing-helper case. Otherwise run this one plain call instead, and do not also run the printf:
 
 <!-- test-anchor: wrap-bound-main-sync -->
 
 ```bash
-ROOT_REPO=""
-if [[ -n "$MERGE_TARGET_ROOT_SH" && -n "${WRAP_BOUND_ROOT:-}" && -n "${WRAP_BOUND_PR_URL:-}" ]]; then
-  ROOT_REPO=$("$MERGE_TARGET_ROOT_SH" --repo-path "$WRAP_BOUND_ROOT" \
-    --pr-url "$WRAP_BOUND_PR_URL" 2>/dev/null) || ROOT_REPO=""
-  [[ "$ROOT_REPO" == "$WRAP_BOUND_ROOT" ]] || ROOT_REPO=""
-fi
-MAIN_SYNC_STATUS=""
-QUARANTINE_STATUS=""
-QUARANTINE_OK=0
-if [ -z "$ROOT_REPO" ] || [ ! -d "$ROOT_REPO" ]; then
-  MAIN_SYNC_STATUS="failed: bound clone unavailable or identity changed; local mutation skipped"
-else
-  if [[ -n "$DIRTY_MAIN_GUARD_SH" ]] && "$DIRTY_MAIN_GUARD_SH" --check --repo "$ROOT_REPO" >/dev/null 2>&1; then
-    QUARANTINE_STATUS="clean"
-    QUARANTINE_OK=1
-  elif [[ -z "$DIRTY_MAIN_GUARD_SH" ]]; then
-    QUARANTINE_STATUS="DEGRADED: dirty-main-guard.sh not found (checked all three paths) — quarantine unavailable"
-  else
-    QUARANTINE_RC=0
-    QUARANTINE_STATUS=$("$DIRTY_MAIN_GUARD_SH" --quarantine --repo "$ROOT_REPO" 2>&1) || QUARANTINE_RC=$?
-    if [[ "$QUARANTINE_RC" -eq 0 ]]; then
-      QUARANTINE_OK=1
-    else
-      QUARANTINE_STATUS="failed(rc=$QUARANTINE_RC): $QUARANTINE_STATUS"
-    fi
-  fi
-  MAIN_SYNC_RC=0
-  if [[ "$QUARANTINE_OK" -ne 1 ]]; then
-    MAIN_SYNC_RC=1
-    MAIN_SYNC_STATUS="skipped: root quarantine did not complete; aggressive reset was not run"
-  elif [[ -z "$MAIN_SYNC_SH" ]]; then
-    MAIN_SYNC_RC=127
-    MAIN_SYNC_STATUS="ERROR: main-sync.sh not found (checked all three paths) — root main sync unavailable"
-  else
-    MAIN_SYNC_STATUS=$("$MAIN_SYNC_SH" --reset --repo "$ROOT_REPO" 2>&1) || MAIN_SYNC_RC=$?
-  fi
-  if [ "$MAIN_SYNC_RC" -ne 0 ] && ! [[ "$MAIN_SYNC_STATUS" == aborted:* || "$MAIN_SYNC_STATUS" == skipped:* ]]; then
-    MAIN_SYNC_STATUS="failed(rc=$MAIN_SYNC_RC): $MAIN_SYNC_STATUS"
-  fi
-fi
-if [ "$WRAP_VERBOSE" = "1" ]; then
-  echo "Main quarantine: $QUARANTINE_STATUS"
-  echo "Main sync: $MAIN_SYNC_STATUS"
-fi
+"<BOUND_MAIN_SYNC_SH>" --repo-path "<WRAP_SOURCE_PATH>" --bound-root "<WRAP_BOUND_ROOT>" --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
 
-See `main-sync.sh --help` and `dirty-main-guard.sh --help` for full contracts.
+Either command prints `QUARANTINE_STATUS=` and `MAIN_SYNC_STATUS=` on stdout. See `bound-main-sync.sh --help`, `main-sync.sh --help`, and `dirty-main-guard.sh --help` for the full contracts.
 
 **If `MAIN_SYNC_STATUS` starts with `aborted:`**: surface the full status line in the final report so the user can run `git log origin/main..main` against the root repo and decide. The PR merge has already succeeded — main-sync failure does not un-merge anything.
 
-Store `MAIN_SYNC_STATUS` and `QUARANTINE_STATUS` for the final report.
+Store `MAIN_SYNC_STATUS` and `QUARANTINE_STATUS` from those lines for the final report.
 
 ## Phase 3: Follow-Up Detection and Full-Session Sweep
 

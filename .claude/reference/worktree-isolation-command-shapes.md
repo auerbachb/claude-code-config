@@ -10,7 +10,9 @@ A worktree-isolated agent — every Phase A/B/C subagent on the normal pipeline 
 
 **The message names git operations that are frequently not there.** Two of the three shapes catalogued below contain no `git` at all. Do not go hunting for the git call: the guard classifies by command **shape**, not by content, and the sentence about git operations is the guard's stated *rationale*, not a description of what it found in your command. If you are reading this because a refusal named a git operation you cannot find, that is the expected experience and not a sign that you misread your own command.
 
-**The guard is external to this repository.** It is part of the Claude Code harness. The only in-repo worktree guard is `.claude/hooks/worktree-guard.sh`, which inspects `Write`/`Edit`/`NotebookEdit` **file targets** and never reads a Bash command string — so no change in this repo can loosen the classifier or correct its wording. What this repo owns is the other half: making sure every recurring refused shape has an equivalent that *is* allowed.
+**The guard is external to this repository.** It is part of the Claude Code harness. `.claude/hooks/worktree-guard.sh` inspects `Write`/`Edit`/`NotebookEdit` file targets and never reads a Bash command string. No change in this repo can loosen the harness classifier or correct its wording. What this repo owns is the other half: making sure every recurring refused shape has an equivalent that is allowed, and checking that equivalent's paths with `.claude/scripts/worktree-isolation-guard.sh`.
+
+That in-repo check is test-only: suites use it to model the harness, and no skill runs it. It accepts a command whose path arguments stay inside the worktree and rejects one that resolves outside; `--bound-root` is compared, not entered, so it may name the root. `git -C` aimed outside the worktree stays rejected. The check is not the harness, and accepting a plain script call here does not allow a git command that leaves the worktree.
 
 ## Refused shapes (measured, issue #1470)
 
@@ -42,6 +44,7 @@ Two corollaries:
 | `until [ "$(gh run view <id> … )" = "completed" ]; do sleep 10; done` | `gh run watch <id> --exit-status` — **preferred** for a CI run; it is already one command. For any other condition: `.claude/scripts/wait-until.sh --interval 10 --timeout 900 --expect completed -- gh run view <id> --json status --jq .status`. |
 | `cd <dir> && bash …/admin-merge.sh … \| head -5` | `.claude/scripts/admin-merge.sh --repo-path <dir> …` — it enters the path itself. No repo call site wraps it in a `cd`; do not add one. |
 | `(cd "$ROOT_REPO" && dirty-main-guard.sh --check)` | `.claude/scripts/dirty-main-guard.sh --check --repo "$ROOT_REPO"` (issue #1411). |
+| `merge-target-root.sh --repo-path <worktree> --pr-url https://github.com/…`, or a multi-line `if` binding it with `$(…)` | `.claude/scripts/bound-main-sync.sh --print-root --repo-path <worktree> --pr-owner <owner> --pr-name <name> --pr-number <N>` to bind, then `.claude/scripts/bound-main-sync.sh --repo-path <worktree> --bound-root <printed root> --pr-owner <owner> --pr-name <name> --pr-number <N>` to sync (issue #2496). Type every value: a later Bash call does not see an earlier call's variables. The sync runs only when the root resolved from the worktree equals `--bound-root`. |
 | Any other multi-command block | Write it to the scratchpad, then `bash <file>`. |
 
 ## Boundaries
