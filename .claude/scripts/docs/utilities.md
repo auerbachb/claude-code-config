@@ -10,6 +10,9 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | Script | Purpose |
 |--------|---------|
 <!-- catalog:rows:begin -->
+| [behaviour-cost.sh](../behaviour-cost.sh) | Estimate behaviour-test spend and stop when the next call would exceed --max-usd |
+| [behaviour-grade.sh](../behaviour-grade.sh) | Grade one saved model decision against a behaviour scenario, with no API call |
+| [behaviour-test.sh](../behaviour-test.sh) | Run behaviour scenarios against the always-loaded rule corpus and write a pass-rate report |
 | [desk-cli.sh](../../../desk/bin/desk-cli.sh) | Human-queue CLI for the desk (`desk/bin/desk-cli.sh`): runs human-queue.sh with the store URL found the way the capture hook finds it |
 | [desk-policy.sh](../../../desk/bin/desk-policy.sh) | Human-queue desk policy (`desk/bin/desk-policy.sh`): prints desk/policy.json's effective values (tick cadence, interrupt rule, end of day, set size, live-desk bound) as JSON; an invalid file is the defaults with one warning |
 | [desk-tick.sh](../../../desk/bin/desk-tick.sh) | Human-queue desk tick loop (`desk/bin/desk-tick.sh`): the /desk Monitor command; ticks the store and prints a line only when the desk has something to do |
