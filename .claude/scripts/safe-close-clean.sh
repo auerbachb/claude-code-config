@@ -267,6 +267,14 @@ clean_claims() {
         if [[ -n "$holder_rec" && ( "$holder_rec" == "$SESSION" || "$holder_rec" == "$HOLDER_DEFAULT" ) ]]; then holder="$holder_rec"
         else emit kept claim "issue #$n" "claimed by another thread; not this thread's to release" ""; continue; fi ;;
       unclaimed|stale) continue ;;
+      unknown)
+        # A closed issue with no claim is not startable (issue #2517): --check
+        # reports unknown, and claim_state stays unclaimed. That is verified
+        # absence, the same as a literal unclaimed — nothing to release.
+        if jq -e '.issue_state == "closed" and .claim_state == "unclaimed"' >/dev/null 2>&1 <<<"$cout"; then
+          continue
+        fi
+        emit failed claim "issue #$n" "claim state is '$verdict'; kept"; continue ;;
       *) emit failed claim "issue #$n" "claim state is '$verdict'; kept"; continue ;;
     esac
     if [[ ! "$cid" =~ ^[1-9][0-9]*$ ]]; then
@@ -280,7 +288,7 @@ clean_claims() {
     "$CLAIM_SH" "$n" --release --repo "$REPO" --holder "$holder" --expect-claim-id "$cid" --json >/dev/null 2>&1
     # The release command's exit status is not proof: read the claim back.
     cout="$("$CLAIM_SH" "$n" --check --json --repo "$REPO" --holder "$SESSION" 2>/dev/null)"
-    if jq -e '.verdict == "unclaimed"' >/dev/null 2>&1 <<<"$cout"; then
+    if jq -e '.verdict == "unclaimed" or (.verdict == "unknown" and .issue_state == "closed" and .claim_state == "unclaimed")' >/dev/null 2>&1 <<<"$cout"; then
       done_or_would claim "issue #$n" "claim released and confirmed unclaimed"
     else
       emit failed claim "issue #$n" "claim is still held after the release attempt"

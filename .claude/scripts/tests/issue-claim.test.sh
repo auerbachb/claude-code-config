@@ -1892,6 +1892,125 @@ reset_issue
 run 873 --check --holder threadA
 check_eq "human-tasks control: unlabelled issue is unclaimed" "0|unclaimed" "$RC|$OUT"
 
+############################################################################
+echo "== (2517) a closed issue with no claim is not startable =="
+# The agent instruction must not treat a stale receipt on a closed issue as a start.
+# --check still prints stale/0 so cleanup can see the holder; --claim refuses.
+check_contains "claim block: open stale may proceed" "stale on an open issue: go on" \
+  "$(cat "$REPO_ROOT/.claude/reference/agent-issue-claims-block.md")"
+check_contains "claim block: closed stale is a receipt, not a start" \
+  "stale marker on a closed issue still prints \`stale\` (exit 0)" \
+  "$(cat "$REPO_ROOT/.claude/reference/agent-issue-claims-block.md")"
+check_contains "claim block: closed stale takeover is refused" \
+  "\`--claim\` refuses that takeover (\`unknown\`, exit 4)" \
+  "$(cat "$REPO_ROOT/.claude/reference/agent-issue-claims-block.md")"
+reset_issue
+echo closed > "$STATE/issue_state"
+run 873 --check --holder threadA
+check_eq "closed unclaimed: verdict unknown, not unclaimed" "unknown" "$OUT"
+check_eq "closed unclaimed: exit 4, not 0" 4 "$RC"
+check_contains "closed unclaimed: names closed and not startable" "closed — not startable" "$ERR"
+run 873 --check --holder threadA --json --no-viewer
+check_eq "closed unclaimed json: verdict unknown" "unknown" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed unclaimed json: issue_state closed" "closed" "$(jq -r .issue_state <<<"$OUT")"
+check_eq "closed unclaimed json: claim_state stays unclaimed" "unclaimed" "$(jq -r .claim_state <<<"$OUT")"
+check_eq "closed unclaimed json: exit 4" 4 "$RC"
+# --claim writes nothing: no marker, label, assignee, issue edit, or repo label.
+REPO_LABELS_BEFORE="$(cat "$STATE/repo_labels")"
+echo 0 > "$STATE/edit_calls"
+run 873 --claim --holder threadA --json
+check_eq "closed unclaimed claim: unknown" "unknown" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed unclaimed claim: exit 4" 4 "$RC"
+check_eq "closed unclaimed claim: issue_state closed" "closed" "$(jq -r .issue_state <<<"$OUT")"
+check_eq "closed unclaimed claim: claim_state unclaimed" "unclaimed" "$(jq -r .claim_state <<<"$OUT")"
+check_contains "closed unclaimed claim: nothing written" "nothing written" "$ERR"
+check_eq "closed unclaimed claim: no marker" 0 "$(claim_comment_count)"
+check_eq "closed unclaimed claim: no issue label" "" "$(cat "$STATE/labels")"
+check_eq "closed unclaimed claim: no assignee" "" "$(cat "$STATE/assignees")"
+check_eq "closed unclaimed claim: no issue edit" 0 "$(cat "$STATE/edit_calls")"
+check_eq "closed unclaimed claim: no repository label created" "$REPO_LABELS_BEFORE" "$(cat "$STATE/repo_labels")"
+# --release and --renew keep their old receipts and still write nothing.
+run 873 --release --holder threadA
+check_eq "closed unclaimed release: still unclaimed" "unclaimed" "$OUT"
+check_eq "closed unclaimed release: exit 0" 0 "$RC"
+run 873 --renew --holder threadA
+check_eq "closed unclaimed renew: verdict unclaimed" "unclaimed" "$OUT"
+check_eq "closed unclaimed renew: exit 5" 5 "$RC"
+check_eq "closed unclaimed renew: no marker" 0 "$(claim_comment_count)"
+# An unexpected state is not this gate. Exact "closed" is.
+reset_issue
+printf 'OPEN\n' > "$STATE/issue_state"
+run 873 --check --holder threadA --json
+check_eq "unexpected state: still unclaimed/0" "0|unclaimed" "$RC|$(jq -r .verdict <<<"$OUT")"
+check_eq "unexpected state: issue_state null" "null" "$(jq -r .issue_state <<<"$OUT")"
+check_eq "unexpected state: claim_state unclaimed" "unclaimed" "$(jq -r .claim_state <<<"$OUT")"
+# An open issue reports both fields and stays startable.
+reset_issue
+run 873 --check --holder threadA --json
+check_eq "open unclaimed: verdict unclaimed" "unclaimed" "$(jq -r .verdict <<<"$OUT")"
+check_eq "open unclaimed: exit 0" 0 "$RC"
+check_eq "open unclaimed: issue_state open" "open" "$(jq -r .issue_state <<<"$OUT")"
+check_eq "open unclaimed: claim_state unclaimed" "unclaimed" "$(jq -r .claim_state <<<"$OUT")"
+# Ownership receipts on a closed issue stay mine / claimed, with the marker id.
+reset_issue
+run 873 --claim --holder threadA
+echo closed > "$STATE/issue_state"
+run 873 --check --holder threadA --json
+check_eq "closed mine: verdict mine" "mine" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed mine: exit 0" 0 "$RC"
+check_eq "closed mine: claim_state mine" "mine" "$(jq -r .claim_state <<<"$OUT")"
+check_eq "closed mine: claim_comment_id is a number" "number" "$(jq -r '.claim_comment_id | type' <<<"$OUT")"
+run 873 --check --holder threadB
+check_eq "closed fresh foreign: still claimed" "claimed" "$OUT"
+check_eq "closed fresh foreign: exit 1" 1 "$RC"
+echo 0 > "$STATE/edit_calls"
+POSTS="$(posts_made)"; IDS="$(marker_ids)"
+run 873 --claim --holder threadB
+check_eq "closed fresh foreign claim: still claimed/1, no write" "1|claimed" "$RC|$OUT"
+check_eq "closed fresh foreign claim: no post" "$POSTS" "$(posts_made)"
+check_eq "closed fresh foreign claim: no edit" 0 "$(cat "$STATE/edit_calls")"
+# Stale takeover and --allow-claimed on a closed issue write nothing.
+# Age the existing marker, then refuse the takeover.
+jq --arg at "$(iso_ago 5)" '.[0].created_at = $at' "$STATE/comments.json" > "$STATE/comments.tmp" \
+  && mv "$STATE/comments.tmp" "$STATE/comments.json"
+run 873 --check --holder threadB --json
+check_eq "closed stale check: still stale" "stale" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed stale check: exit 0 (holder receipt, not a start)" 0 "$RC"
+check_contains "closed stale check: not a start" "not a start" "$ERR"
+check_eq "closed stale check: does not allow proceeding" "no" "$(grep -q 'proceeding is allowed' <<<"$ERR" && echo yes || echo no)"
+POSTS="$(posts_made)"; IDS="$(marker_ids)"
+echo 0 > "$STATE/edit_calls"
+run 873 --claim --holder threadB --json
+check_eq "closed stale takeover: unknown" "unknown" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed stale takeover: exit 4" 4 "$RC"
+check_eq "closed stale takeover: claim_state stale" "stale" "$(jq -r .claim_state <<<"$OUT")"
+check_eq "closed stale takeover: no post" "$POSTS" "$(posts_made)"
+check_eq "closed stale takeover: markers unchanged" "$IDS" "$(marker_ids)"
+check_eq "closed stale takeover: no edit" 0 "$(cat "$STATE/edit_calls")"
+jq --arg at "$(iso_ago 0)" '.[0].created_at = $at' "$STATE/comments.json" > "$STATE/comments.tmp" \
+  && mv "$STATE/comments.tmp" "$STATE/comments.json"
+POSTS="$(posts_made)"; IDS="$(marker_ids)"
+echo 0 > "$STATE/edit_calls"
+run 873 --claim --holder threadB --allow-claimed --json
+check_eq "closed override: unknown" "unknown" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed override: exit 4" 4 "$RC"
+check_eq "closed override: claim_state claimed" "claimed" "$(jq -r .claim_state <<<"$OUT")"
+check_eq "closed override: no post" "$POSTS" "$(posts_made)"
+check_eq "closed override: markers unchanged" "$IDS" "$(marker_ids)"
+check_eq "closed override: no edit" 0 "$(cat "$STATE/edit_calls")"
+check_eq "closed override: does not announce an override" "false" "$(grep -q OVERRIDE <<<"$ERR" && echo true || echo false)"
+# An unreadable newest marker is not absence, even on a closed issue.
+reset_issue
+echo closed > "$STATE/issue_state"
+jq -n --arg at "$(iso_ago 1)" '[
+  {id:1,created_at:$at,user:{login:"alice"},body:"<!-- claude-claim: {\"holder\":broken} -->"}
+]' > "$STATE/comments.json"
+run 873 --check --holder threadA --json
+check_eq "closed unreadable marker: unknown" "unknown" "$(jq -r .verdict <<<"$OUT")"
+check_eq "closed unreadable marker: exit 4" 4 "$RC"
+check_eq "closed unreadable marker: claim_state null" "null" "$(jq -r .claim_state <<<"$OUT")"
+check_eq "closed unreadable marker: issue_state closed" "closed" "$(jq -r .issue_state <<<"$OUT")"
+
 echo
 echo "== summary: $PASS passed, $FAIL failed =="
 [[ "$FAIL" -eq 0 ]] || exit 1

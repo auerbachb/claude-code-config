@@ -60,7 +60,10 @@ if [[ -x "$SCRIPT_DIR/issue-claim.sh" ]]; then
     CLAIM=$("$SCRIPT_DIR/issue-claim.sh" "$ISSUE" --check --repo "$REPO" --json 2>/dev/null) || true
     if printf '%s' "$CLAIM" | jq -e --arg repo "$REPO" --argjson issue "$ISSUE" --arg merged "$MERGED_AT" '
       type == "object" and .repo == $repo and .issue == $issue and has("claim_comment_id")
-      and (.verdict as $v | ["unclaimed","mine","claimed","stale"] | index($v) != null)
+      and (
+        (.verdict as $v | ["unclaimed","mine","claimed","stale"] | index($v) != null)
+        or (.verdict == "unknown" and .issue_state == "closed" and .claim_state == "unclaimed")
+      )
       and (.claim_comment_id | . == null or (type == "number" and . > 0 and floor == .))
       and (if .claim_comment_id == null then true else
         (.claimed_at | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))

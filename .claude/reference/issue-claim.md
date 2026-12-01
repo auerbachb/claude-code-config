@@ -67,11 +67,11 @@ Account-scoped release protects collaborators (#732), but a matching login does 
 
 | Verdict | Meaning | Exit | Caller does |
 |---|---|---|---|
-| `unclaimed` | no label, no claim comment | 0 | proceed |
+| `unclaimed` | no label, no claim comment, and the issue state is not exactly `closed` | 0 | proceed |
 | `mine` | claim comment holder == this holder | 0 | proceed (re-claim is a no-op, or a renewal once due — see Renewal) |
-| `stale` | foreign holder, older than `CLAIM_STALE_HOURS` | 0 | **warn** and proceed; `--claim` takes it over |
+| `stale` | foreign holder, older than `CLAIM_STALE_HOURS` | 0 | **open:** warn and proceed; `--claim` takes it over. **closed:** holder receipt only; `--claim` returns `unknown`/4 and writes nothing |
 | `claimed` | foreign holder, fresh | 1 | skip, naming the claim |
-| `unknown` | any indeterminate `gh` result, or a renewal that could not be written or verified | 4 | skip — treat exactly as `claimed` |
+| `unknown` | any indeterminate `gh` result, a renewal that could not be written or verified, or a closed issue that is not startable (below) | 4 | skip — treat exactly as `claimed` |
 | *(any)* | Renewal lost ownership or found a closed issue, or guarded release found a changed marker | 5 | stop the affected operation and report the failed ownership precondition |
 
 Exit codes mirror `pr-authorship.sh` (`2` usage, `3` not found) so the two guards read the same way at a call site. Exit `5` also covers a guarded `--release` whose observed marker no longer matches. It keeps ordinary claim blocking (`1`) distinct from lost ownership or a failed cleanup precondition (`5`).
@@ -79,6 +79,14 @@ Exit codes mirror `pr-authorship.sh` (`2` usage, `3` not found) so the two guard
 **What counts as a marker:** The protocol record is a standalone HTML comment, either by itself or immediately after the standard claim notice and its blank line. The tool recognizes both historical claim notices. Markdown examples, including nested code, are ignored on initial reads, renewal checks, and release. A recognized record with missing, malformed, or ambiguous contents is still a candidate; the newest unreadable candidate blocks.
 
 **Fail-closed:** GitHub read failures, unreadable issue data, and an unreadable winning claim marker produce `unknown`. A holder must be a nonempty string; control characters cannot be accepted as part of a marker or a requested holder because Bash can drop or split them. An unreadable newest marker does not become absence or hand authority to an older marker. This also applies after posting: if a re-read finds an unreadable winner, stop further cleanup and return `unknown`. An unparseable timestamp cannot age a claim out. A real label-only issue still uses the label timeline. An `unknown` verdict never authorizes a write or launch.
+
+**Closed and unclaimed (issue #2517).** A closed issue is not startable. `--check` applies this only after classification, and only when the startup snapshot's `.state` is exactly `closed` and the classification is `unclaimed`: verdict `unknown`, exit 4, reason `closed — not startable`. It does not report `unclaimed` or exit 0. A missing, null, or unexpected state stays on the old path. `mine`, `claimed`, and `stale` on a closed issue keep the same verdict, exit, and `claim_comment_id`, so cleanup still sees who held it. A closed `stale` result is that receipt only: its stderr says the issue is not startable, and it does not say proceeding is allowed.
+
+`--json` adds `issue_state` (`open`, `closed`, or `null`) and `claim_state` (the ownership classification `unclaimed` / `mine` / `claimed` / `stale`, or `null`). `issue_state` comes from the snapshot; anything other than `open` or `closed` is `null`. `claim_state` is set only after the label and marker reads succeed. Closure, a null `claim_comment_id`, or a missing label is not absence. Verified absence — the only reading of "no claim" on a closed issue — is all three: `verdict == "unknown"`, `issue_state == "closed"`, and `claim_state == "unclaimed"`. A bare `unknown` stays unreadable evidence.
+
+`--claim` that would acquire, take over a stale claim, or proceed with `--allow-claimed` checks that same snapshot before any write, including repository-label creation. On a closed issue it returns `unknown`/4 (`closed — not claimable`) and writes nothing. These stay as they were: a not-due same-holder `--claim` (`mine`/0, and it still does not re-label a closed issue), a due renewal on a closed issue (`mine`/5 `not-held`, nothing written), a fresh foreign claim without `--allow-claimed` (`claimed`/1), and `--release` (a closed issue with no claim is still `unclaimed`/0, nothing to release). `--renew` on a closed unclaimed issue is still `unclaimed`/5 and writes nothing. There is no second issue read for this gate. An issue that closes after the snapshot can still receive a write; that residual race is unchanged.
+
+`issue-claim-batch.sh` already reports a closed or missing issue as `unknown`/4 from its own state read, never as a startable `unclaimed`, and it only admits `unclaimed`, `mine`, and `stale` to `--claim`. The agent claim block treats `unknown` as stop. Its plain-`gh` fallback starts only when `state` is `OPEN` and writes nothing otherwise. `pr-claim-check.sh` stops at `issue_not_open` before it calls the helper.
 
 ## Staleness
 
@@ -107,7 +115,7 @@ A claim is aged from its marker's GitHub `created_at`, so before #1914 a live th
 
 **Not-due label repair (#1933).** A not-due, authorized (payload login and comment author are the viewer) same-holder call on an **open** issue re-adds a missing `in-progress` label or viewer assignee. A failed repair warns on stderr and keeps `mine`/0. Nothing is written when both are present, for an unauthorized same-holder `--claim`, or on a closed issue. This heals a fresh marker that has lost its label, which label-filtering readers (`/wave`) would otherwise treat as unclaimed. The repair cannot revive a release in progress: the helper reads the issue before the comments, and `--release` deletes markers before it removes the label.
 
-**Closed issues (#1933).** `--renew` on a closed issue returns verdict `mine`, reason `not-held …closed…`, exit `5`, and writes nothing, whether or not renewal is due. `not-held` is a reason, not a verdict word. A not-due `--claim` on a closed issue keeps its old `mine`/0 no-op and never re-labels.
+**Closed issues (#1933).** `--renew` on a closed issue returns verdict `mine`, reason `not-held …closed…`, exit `5`, and writes nothing, whether or not renewal is due. `not-held` is a reason, not a verdict word. A not-due `--claim` on a closed issue keeps its old `mine`/0 no-op and never re-labels. A closed issue with no claim is a different case (issue #2517, above): `--check` is `unknown`/4, not a startable `unclaimed`, and `--claim` writes nothing.
 
 `--renew` never acquires or takes over — a heartbeat caller can never accidentally claim an issue it does not hold. `--check` never writes.
 
@@ -143,7 +151,7 @@ A claim is aged from its marker's GitHub `created_at`, so before #1914 a live th
 - **Release after the final re-read** (rest of items 1 and 3). If a release removes the label after the final re-read, the renewed marker can remain without the label. If a release lands between the two final reads (comments, then issue), it is not detected. Direct `--check` still blocks other holders, and the next not-due authorized call re-adds the label. Policy: the marker is the claim, and the label follows it. A surviving marker of this holder keeps its claim; a missing one means the claim was released.
 - **No retry after `unknown`/4** (rest of item 2). The marker stays without the label until the holder's next `--renew` or `--claim`. The caller convention retries at the next cadence (#1927).
 - **`CLAIM_STALE_HOURS=0` skips the renew-threshold clamp** (item 4, documented, no code change). With no stale window there is nothing to compare against. Every marker with positive age reads as `stale` to a foreign holder, and an explicit positive `CLAIM_RENEW_MINUTES` is accepted without a warning. The helper does not reject the combination, because configuration is validated before action dispatch, so a rejection would also turn `--check` and `--release` into usage errors. No caller sets either variable to 0.
-- **Other windows.** A write can land even though it reported an error. A sibling renewal and an in-progress release can look the same in one snapshot (old marker gone, label present); the sibling reading wins, and the final re-read corrects it if the release has finished by then.
+- **Other windows.** A write can land even though it reported an error. A sibling renewal and an in-progress release can look the same in one snapshot (old marker gone, label present); the sibling reading wins, and the final re-read corrects it if the release has finished by then. The closed-issue gate (issue #2517) uses the startup snapshot only. An issue that closes after that read can still be claimed; the helper does not re-read state before the write.
 
 **Mixed versions.** An older helper rejects `--renew` with usage exit `2` (callers report a degraded state), and its `--claim` keeps the old same-holder no-op. Both read renewed markers correctly, since the extra `since` field is ignored and the newest `created_at` still wins.
 

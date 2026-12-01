@@ -668,6 +668,12 @@ else
                 add_excluded claims "claim:$i" "issue #$i" "claimed by another thread"
               fi ;;
             unclaimed|stale) : ;;
+            unknown)
+              # Closed and verified unclaimed (issue #2517) is absence, not an
+              # unreadable claim. A bare unknown stays fail-closed.
+              if ! jq -e '.issue_state == "closed" and .claim_state == "unclaimed"' >/dev/null 2>&1 <<<"$cout"; then
+                cat_unknown claims "claim state of issue #$i is unknown"
+              fi ;;
             *) cat_unknown claims "claim state of issue #$i is unknown" ;;
           esac
         else

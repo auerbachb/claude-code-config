@@ -12,7 +12,7 @@ Helper (first one that exists): `~/.claude/skills-worktree/.claude/scripts/issue
 
 ```bash
 CLAIM=<the helper path>
-"$CLAIM" N --check      # mine / free / stale: go on. claimed / unknown: STOP.
+"$CLAIM" N --check      # mine / free / stale on an open issue: go on. claimed / unknown: STOP. A closed issue is not startable: no claim is `unknown` (exit 4). A stale marker on a closed issue still prints `stale` (exit 0) as a holder receipt; `--claim` refuses that takeover (`unknown`, exit 4) and writes nothing, so do not start.
 "$CLAIM" N --claim --provider <codex|cursor|antigravity|...> --device <machine nickname>
 "$CLAIM" N --renew      # long work: at each phase change and before waiting on review or CI
 "$CLAIM" N --release    # on merge, close or abandon
