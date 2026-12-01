@@ -136,6 +136,21 @@ These hooks make `/end` and `/pause` cost-quiescent (Issue #1308).
   and records successful `TaskStop` calls.
 - **`background-task-complete.sh`** (SubagentStop): marks the exact agent runtime
   ID done, failed, or stopped. Logical agent names are never used for TaskStop.
+- **`background-task-reap.sh`** (Stop, SubagentStop, UserPromptSubmit, SessionStart):
+  closes registrations the completion hook never sees — an expired Monitor, a
+  finished background Bash or Workflow, and a task whose writer died in a
+  crash, usage-limit `StopFailure`, or killed session. A Stop or SubagentStop
+  payload retires a live entry only when `background_tasks` is present as an
+  array and does not list that task id. A missing or unreadable list changes
+  nothing, including on `StopFailure`, which has no list. A task notification
+  closes only the id it names. SessionStart retires an entry only when its
+  recorded pid is confirmed gone or its output file ends in the runtime exit
+  marker. Age never retires an entry. Pre-existing entries that carry neither
+  proof stay `running` until a confirmed runtime list omits them. An entry
+  registered or updated within `CLAUDE_BACKGROUND_TASK_REAP_GRACE_S` (default
+  120 s) is never closed by a Stop list, which the runtime may have built
+  before that registration. Verified vs assumed evidence:
+  `.claude/reference/bgwork-ceiling.md` §Closing registry entries.
 
 `--status` itself fails closed (`active`) when the snapshot is torn, missing,
 or invalid, when the generation never settles, or when its millisecond clock

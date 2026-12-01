@@ -142,3 +142,17 @@ delivery at the caller boundary, not an acknowledgment from the ultimate UI.
 Pending state is not authoritative; `--clear` removes it. The existing200-child,
 256KiB notice,1MiB cache and3-second probe bounds remain. Overflow stays unknown
 and retains previous dedup state; it does not certify progress or stop a child.
+
+### Closing registry entries: which evidence is verified (issue #2498)
+
+`background-task-reap.sh` closes `running` registry entries the completion hook never sees. Each evidence path it trusts, and how far that trust has been checked:
+
+| Evidence | Status | Notes |
+|----------|--------|-------|
+| Stop/SubagentStop `background_tasks` array omits the id | Assumed runtime contract, exercised by tests | The runtime builds the list before Stop hooks run, so `--reap` never closes an entry registered or updated within `CLAUDE_BACKGROUND_TASK_REAP_GRACE_S` (default 120 s). A background subagent's registration can land after the snapshot; delay only keeps the entry open, and the next Stop closes it. A missing, null or id-less list closes nothing. |
+| `<task-notification>` prompt with a terminal `<status>` | Verified shape | Only a prompt made entirely of notification blocks retires the named ids. |
+| Exit marker `[exited with code N]` as the last line of the task's output file | Verified for background Bash task output files | Agent output files are symlinks into the transcript and are skipped, so an Agent never closes on this path. |
+| Bash `tool_response.pid` (and its aliases) recorded as `task_pid` | **Unverified** field name | When absent, nothing is recorded and the pid path never fires. When present, an entry closes only when `kill -0` reports no such process (ESRCH), or when `ps -o lstart` (read under `LC_ALL=C TZ=UTC` at both registration and reap) shows a different start time. A permission error, a failed or empty `ps`, or a missing recorded start time leaves the entry open. |
+| Foreground Agent result `status: "completed"` | **Unverified** field value | A finished foreground Agent registers as `done` rather than `running`. Without the field it stays `running` and the next Stop list closes it as `abandoned`. |
+
+Age alone never closes an entry, and `StopFailure` or `SessionEnd` never closes one on the event alone.

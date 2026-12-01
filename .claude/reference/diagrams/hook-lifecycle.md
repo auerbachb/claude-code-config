@@ -6,16 +6,16 @@ sequenceDiagram
   participant CC as Claude Code
   participant H as Hooks
   CC->>H: SessionStart
-  Note over H: session-start-sync.sh, spend-session-tracker.sh, pause-all-relay.sh
+  Note over H: session-start-sync.sh, spend-session-tracker.sh, pause-all-relay.sh, background-task-reap.sh (proven-dead pids and exit markers only)
   U->>CC: prompt
   CC->>H: UserPromptSubmit
-  Note over H: timestamp-injector.sh, stale-worktree-warn.sh, issue-prefix-nudge.sh, skill-command-tracker.sh, pause-all-relay.sh, fresh-thread-nudge.sh
+  Note over H: timestamp-injector.sh, stale-worktree-warn.sh, issue-prefix-nudge.sh, skill-command-tracker.sh, pause-all-relay.sh, fresh-thread-nudge.sh, background-task-reap.sh (task notifications)
   CC->>H: PreToolUse
   Note over H: worktree-guard.sh, env-guard.py, config-protection.py, script-bypass-detector.sh, human-queue-capture.sh
   CC->>H: PostToolUse
   Note over H: post-merge-pull.sh, polling-backoff-warn.sh, skill-usage-tracker.sh, silence-detector.sh, bgwork-ceiling-arm.sh, babysit-tick-watchdog.sh, pause-all-relay.sh
   CC->>H: SubagentStop
-  Note over H: checkpoint-handoff.sh, spend-subagent-tracker.sh (assistant metadata only)
+  Note over H: checkpoint-handoff.sh, spend-subagent-tracker.sh (assistant metadata only), background-task-reap.sh (subagent in-flight list)
   CC->>H: TaskCreated / TaskCompleted
   Note over H: spend-task-tracker.sh (IDs only)
   CC->>H: PreCompact
@@ -23,7 +23,7 @@ sequenceDiagram
   CC->>H: PostCompact
   Note over H: post-compact-reconcile.sh
   CC->>H: Stop
-  Note over H: silence-detector-ack.sh, bgwork-ceiling-guard.sh, trust-flag-repair.sh, dirty-main-warn.sh, skill-usage-snapshot-hook.sh, question-leak-warn.sh
+  Note over H: silence-detector-ack.sh, bgwork-ceiling-guard.sh, trust-flag-repair.sh, dirty-main-warn.sh, skill-usage-snapshot-hook.sh, question-leak-warn.sh, background-task-reap.sh (runtime in-flight list)
   CC->>H: StopFailure (matcher: rate_limit)
   Note over H: usage-limit-record.sh
   CC->>H: SessionEnd
