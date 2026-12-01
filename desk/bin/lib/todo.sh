@@ -317,18 +317,20 @@ SQL
 # of a pipeline: there it would run in a subshell, which does not inherit the
 # EXIT trap that removes the temp files hq_db_connect and hq_mktemp make.
 hq_todo_run() {
-  local cmd="$1" json="$2" sql="$3" errf out rc=0 hq__a hq__prev="" hq__tid=""
+  local cmd="$1" json="$2" sql="$3" errf out rc=0 hq__a hq__prev="" hq__tid="" hq__clear=""
   shift 3
   # A human-task id is stored (or refreshed) before the write, so snooze,
   # tag, and mine work on the id the task list shows (issue #2565).
   for hq__a in "$@"; do
     case "$hq__prev:$hq__a" in
       -v:hq_id=ht-*) hq__tid="${hq__a#hq_id=}" ;;
+      -v:hq_prio=) [ "$cmd" = mine ] && hq__clear=clear ;;
     esac
     hq__prev="$hq__a"
   done
+  case "$cmd" in unsnooze|untag) hq__clear=clear ;; esac
   if [ -n "$hq__tid" ]; then
-    hq_task_ensure "$hq__tid"
+    hq_task_ensure "$hq__tid" "$hq__clear"
   fi
   hq_db_connect
   hq_mktemp errf

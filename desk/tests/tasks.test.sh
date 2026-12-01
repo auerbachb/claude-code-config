@@ -81,6 +81,9 @@ case "${STUB_MODE:-two}" in
   one)
     printf '%s\n' '[{"id":"ht-0000aaaa","repo":"acme/web","what":"Fill in .env for production","why":"needs your API key","source":"PR #12","created_at":"2026-11-18T10:00:00Z","state":"open","done_at":null,"proof":null}]'
     ;;
+  skew)
+    printf '%s\n' '[{"id":"ht-0000eeee","repo":"acme/web","what":"Future clock","why":"","source":"","created_at":"2099-01-01T00:00:00Z","state":"open","done_at":null,"proof":null},{"id":"ht-0000ffff","repo":"acme/web","what":"No created time","why":"","source":"","created_at":null,"state":"open","done_at":null,"proof":null}]'
+    ;;
 esac
 EOF
 chmod +x "$STUB"
@@ -195,6 +198,23 @@ check "snooze of a task that is not open is refused" "$RC" "4"
 check_contains "snooze says it is not open" "$ERR" "not an open human task"
 check "the closed task stays closed" \
   "$(sql_in "SELECT status FROM items WHERE id = 'ht-0000bbbb'")" "closed"
+
+# A created_at in the future or missing must clamp to the transaction's now(),
+# never past it, or items_updated_after_created_check rejects the whole upsert.
+STUB_MODE=skew
+hq tasks
+check "skewed created_at: tasks exit 0" "$RC" "0"
+check "skewed created_at: no store warning" "$ERR" ""
+check "skewed created_at: both tasks stored" \
+  "$(sql_in "SELECT count(*) FROM items WHERE id IN ('ht-0000eeee','ht-0000ffff') AND status = 'open'")" "2"
+check "skewed created_at: never after updated_at" \
+  "$(sql_in "SELECT count(*) FROM items WHERE id IN ('ht-0000eeee','ht-0000ffff') AND created_at > updated_at")" "0"
+hq snooze ht-0000eeee for 1h
+check "skewed created_at: snooze works on the task" "$RC:$OUT" "0:ht-0000eeee"
+STUB_MODE=one
+hq tasks
+hq unsnooze ht-0000eeee
+check "unsnooze on a task that left the list is allowed" "$RC:$OUT" "0:ht-0000eeee"
 
 check "public is unchanged" \
   "$(admin_sql "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")" \

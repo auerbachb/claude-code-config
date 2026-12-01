@@ -33,7 +33,7 @@ ACTIONS
         and prints `desk-tick GEN eod` when it is due.
   list  open Decisions and Reviews, in the sweep's order: Decisions (parked
         first, then impact, then age), then unreviewed Reviews (oldest
-        first). Human tasks are not in the sweep (they are on `my list`).
+        first). Human tasks are not in the sweep (they appear on `my list` once they have a priority or note).
         At most 99 (set-open numbers at most 99), `more` counts the rest.
         Read-only.
 

@@ -354,6 +354,18 @@ check "card: an unreadable list is said, never 0" \
   "$(wline '. + {open_decisions: 3, tasks: {readable: false, open: null, reason: "gh failed"}}')" \
   "> Waiting now: 3 open Decisions · 18 unreviewed Reviews · the task list could not be read."
 
+# --------------------------------------------------------------- store SQL
+printf '== store sql\n'
+(
+  HQ_BIN_DIR="$HQ_T_DESK_DIR/bin"
+  . "$HQ_BIN_DIR/lib/task-items.sh" 2>/dev/null
+  hq__tasks_store_sql
+) > "$TMP/store.sql" 2>/dev/null
+check_contains "store sql: created_at clamps to now() (the row's updated_at default)" \
+  "$(cat "$TMP/store.sql")" "least(coalesce(created_at, now()), now())"
+check_absent "store sql: no statement_timestamp() (later than updated_at's now())" \
+  "$(cat "$TMP/store.sql")" "statement_timestamp"
+
 # -------------------------------------------------------------------- skill
 printf '== skill\n'
 RC=0

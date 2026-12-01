@@ -20,8 +20,11 @@
 #                         JSON and close tasks that are no longer open. A
 #                         store that cannot be reached prints one stderr line
 #                         and returns 0, so the GitHub list can still be shown.
-#   hq_task_ensure ID     before a to-do write on an ht- id: refresh the copy
-#                         from the open list, or refuse. Other ids return 0
+#   hq_task_ensure ID [clear]
+#                         before a to-do write on an ht- id: refresh the copy
+#                         from the open list, or refuse. With `clear`, a
+#                         stored task that is no longer open is accepted, so
+#                         unsnooze, untag, and mine --clear work on it. Other ids return 0
 #                         immediately. Exits on failure.
 
 # shellcheck source=owner-tasks.sh
@@ -65,7 +68,7 @@ WITH incoming AS (
            WHEN source_line <> '' THEN ARRAY[left(source_line, 600)]
            ELSE '{}'::text[]
          END AS context,
-         least(coalesce(created_at, statement_timestamp()), statement_timestamp()) AS created_at
+         least(coalesce(created_at, now()), now()) AS created_at
     FROM shaped
    WHERE id ~ '^ht-[0-9a-f]{8}$'
      AND repo ~ '^[^/[:space:]]+/[^/[:space:]]+$'
@@ -175,7 +178,7 @@ hq__task_row_exists() {
 }
 
 hq_task_ensure() {
-  local id="$1" tasks reason jqrc=0
+  local id="$1" clear="${2:-}" tasks reason jqrc=0
   case "$id" in
     ht-*) ;;
     *) return 0 ;;
@@ -187,6 +190,9 @@ hq_task_ensure() {
     fi
     jqrc=0
     printf '%s' "$tasks" | jq -e --arg id "$id" 'any(.[]; (.id | ascii_downcase) == $id)' >/dev/null || jqrc=$?
+    if [ "$jqrc" -eq 1 ] && [ "$clear" = clear ] && hq__task_row_exists "$id"; then
+      return 0
+    fi
     if [ "$jqrc" -eq 1 ]; then
       hq_die_validation "$id is not an open human task; marking one done stays on the GitHub list (owner-task.sh done $id --proof TEXT)"
     fi
