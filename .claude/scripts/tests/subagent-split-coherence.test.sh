@@ -498,14 +498,14 @@ run_script "$PASS"
 assert_rc "rejected targets still finish the pass" 0
 assert_eq "rejected targets edit nothing" "0" "$(edit_count)"
 for n in 942 944 945 946; do
-  if printf '%s\n' "$RUN_OUT" | grep -qx "Rejected fix on #$n — reported, not applied"; then
+  if grep -qx "Rejected fix on #$n — reported, not applied" <<<"$RUN_OUT"; then
     ok "fix on #$n is rejected and reported"
   else
     bad "fix on #$n is rejected and reported (out=$(printf '%q' "$RUN_OUT"))"
   fi
 done
 assert_eq "parent title untouched" "Parent" "$(jq -r '.title' "$TEST_DIR/issues/942.json")"
-if jq -r '.body' "$TEST_DIR/issues/942.json" | grep -q '^## Increment chain$'; then
+if grep -q '^## Increment chain$' <<<"$(jq -r '.body' "$TEST_DIR/issues/942.json")"; then
   ok "parent keeps its increment chain"
 else
   bad "parent keeps its increment chain"
