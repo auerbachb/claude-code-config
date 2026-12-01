@@ -36,10 +36,15 @@
 # file, a non-array, or a non-empty array with no string ids is refused and
 # writes nothing. An empty array means the runtime confirmed nothing is in
 # flight. `--all-repos` applies that one session list to every repo bucket.
+# An entry registered or updated within the last
+# CLAUDE_BACKGROUND_TASK_REAP_GRACE_S seconds (default 120) is never retired
+# by `--reap`: the runtime builds the list before Stop hooks run, so a task a
+# background subagent registered after that snapshot is absent from it while
+# still running. Delay only keeps an entry open; the next Stop closes it.
 #
 # `--reap-proven` retires a live entry only when its own recorded task pid is
-# confirmed gone (process absent, or the pid was reused and its start time
-# differs) or, when no pid was recorded, its output file is a regular
+# confirmed gone (`kill -0` reports no such process, or the pid was reused and
+# its start time, read under LC_ALL=C TZ=UTC, differs) or, when no pid was recorded, its output file is a regular
 # non-symlink whose last line is the runtime's `[exited with code N]` marker.
 # No pid and no marker stays running, however old the entry is. A live pid
 # whose start time still matches is never retired. Age is not an input.
@@ -182,13 +187,20 @@ done
   die_usage "--all-repos requires --reap or --reap-proven"
 REPO_KEY="$(resolve_repo_key "$REPO_OPT")"
 
+# `ps -o lstart` prints local time in the current locale. Read it under one
+# fixed locale and zone so a registration and a later reap, possibly run with
+# different TZ or LANG, compare the same string for the same process.
+ps_lstart() {
+  LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null
+}
+
 # Start time of a recorded task pid, or empty when the process cannot be
 # observed. A later reap compares this exact string so a reused pid is not
 # treated as the original process, and a live match is not treated as gone.
 pid_start_token() {
   local pid="$1" rc=0 start=""
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
-  start="$(ps -o lstart= -p "$pid" 2>/dev/null)" || rc=$?
+  start="$(ps_lstart "$pid")" || rc=$?
   start="${start#"${start%%[![:space:]]*}"}"
   start="${start%"${start##*[![:space:]]}"}"
   if (( rc == 0 )) && [[ -n "$start" ]]; then
@@ -207,26 +219,29 @@ unlisted_status() {
 }
 
 # 0 when the recorded pid is confirmed not to be the original process.
-# A live process whose start time still matches is not gone. A live process
-# whose start time was never recorded is not gone either: absence of a start
-# token must not turn some other process into proof. ps missing, or ps
-# returning an ambiguous result, is not proof.
+# Gone means `kill -0` failed with "No such process" (ESRCH). A permission
+# error (EPERM) means a process holds the pid, so it is checked like a live
+# one. A live process whose start time still matches is not gone; one whose
+# start time was never recorded is not gone either, because absence of a
+# start token must not turn some other process into proof. A failed or empty
+# `ps`, or any other `kill` failure, is unreadable evidence: not gone.
 pid_confirmed_gone() {
-  local pid="$1" recorded="$2" rc=0 now_start=""
+  local pid="$1" recorded="$2" rc=0 now_start="" kill_err=""
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   (( 10#$pid > 1 )) || return 1
+  if ! kill_err="$(LC_ALL=C kill -0 "$pid" 2>&1)"; then
+    case "$kill_err" in
+      *"No such process"*) return 0 ;;
+      *"Operation not permitted"*) ;;
+      *) return 1 ;;
+    esac
+  fi
   command -v ps >/dev/null 2>&1 || return 1
-  now_start="$(ps -o lstart= -p "$pid" 2>/dev/null)" || rc=$?
+  now_start="$(ps_lstart "$pid")" || rc=$?
   now_start="${now_start#"${now_start%%[![:space:]]*}"}"
   now_start="${now_start%"${now_start##*[![:space:]]}"}"
-  if (( rc == 0 )) && [[ -n "$now_start" ]]; then
-    [[ -n "$recorded" && "$now_start" != "$recorded" ]]
-    return
-  fi
-  if (( rc != 0 )) && [[ -z "$now_start" ]]; then
-    return 0
-  fi
-  return 1
+  (( rc == 0 )) && [[ -n "$now_start" ]] || return 1
+  [[ -n "$recorded" && "$now_start" != "$recorded" ]]
 }
 
 # Prints the terminal status implied by a runtime exit marker, or returns 1
@@ -373,6 +388,8 @@ case "$MODE" in
         end
       ' "$LIVE_IDS_FILE")" || die_parse "live id list was refused"
     [[ -n "$LIVE_IDS" ]] || die_parse "live id list must be a JSON array"
+    REAP_GRACE_S="${CLAUDE_BACKGROUND_TASK_REAP_GRACE_S:-120}"
+    [[ "$REAP_GRACE_S" =~ ^[0-9]+$ ]] || die_usage "CLAUDE_BACKGROUND_TASK_REAP_GRACE_S must be a non-negative integer"
     [[ -f "$LOCK_LIB" ]] || die_write "state-lock.sh not found at $LOCK_LIB"
     # shellcheck source=state-lock.sh
     source "$LOCK_LIB"
@@ -383,13 +400,21 @@ case "$MODE" in
     RESULT="$(printf '%s' "$DOC" | jq -c \
       --arg repo "$REPO_KEY" --arg sid "$SESSION_ID" --arg now "$NOW" \
       --argjson all "$([[ "$ALL_REPOS" == true ]] && printf true || printf false)" \
-      --argjson live "$LIVE_IDS" '
+      --argjson live "$LIVE_IDS" --argjson grace "$REAP_GRACE_S" '
         def in_scope($rk): $all or $rk == $repo;
+        ($now | fromdateiso8601) as $now_s
+        | def touched_s:
+          [.started_at, .updated_at][]
+          | select(type == "string") | (fromdateiso8601? // empty);
+        # Registered or updated after the runtime may have taken its list.
+        def within_grace: ([touched_s] | max // null) as $t
+          | $t != null and $t > ($now_s - $grace);
         def live_unlisted:
           (.status == "running" or .status == "stopping" or .status == "stop_failed")
           and (.task_id | type == "string" and length > 0)
           and .session_id == $sid
-          and (.task_id as $id | $live | index($id) | not);
+          and (.task_id as $id | $live | index($id) | not)
+          and (within_grace | not);
         [ .repos // {} | to_entries[] | .key as $rk
           | select(in_scope($rk))
           | .value.background_tasks[]? | select(live_unlisted) ] as $hit

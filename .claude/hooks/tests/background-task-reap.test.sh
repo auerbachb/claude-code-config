@@ -14,6 +14,9 @@ trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/home"
 export CLAUDE_SESSION_STATE_FILE="$HOME/.claude/session-state.json"
 export CLAUDE_BGWORK_MARKER_DIR="$TMP/markers"
+# Most cases reap entries registered a moment earlier; the race test below
+# sets the grace back to its default to prove fresh entries stay open.
+export CLAUDE_BACKGROUND_TASK_REAP_GRACE_S=0
 mkdir -p "$HOME/.claude" "$CLAUDE_BGWORK_MARKER_DIR"
 
 REPO=auerbachb/claude-code-config
@@ -139,7 +142,7 @@ reg --session "$SID" --task-id mon-keep --type monitor --name keep
 note=$'<task-notification>\n<task-id>bash-note</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>'
 hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$note" \
   '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
-[[ "$(status_of "$SID" bash-note)" == done ]] || fail "task notification did not close the named bash"
+[[ "$(status_of "$SID" bash-note)" == "done" ]] || fail "task notification did not close the named bash"
 [[ "$(status_of "$SID" mon-keep)" == running ]] || fail "task notification closed a task it did not name"
 fail_note=$'<task-notification>\n<task-id>mon-keep</task-id>\n<status>failed</status>\n</task-notification>'
 hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$fail_note" \
@@ -172,7 +175,7 @@ hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$between" \
 pair=$'<task-notification>\n<task-id>bash-prose</task-id>\n<status>completed</status>\n</task-notification>\n\n<task-notification>\n<task-id>bash-between</task-id>\n<status>failed</status>\n</task-notification>\n'
 hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$pair" \
   '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
-[[ "$(status_of "$SID" bash-prose)" == done ]] || fail "a whitespace-only pair did not close the first task"
+[[ "$(status_of "$SID" bash-prose)" == "done" ]] || fail "a whitespace-only pair did not close the first task"
 [[ "$(status_of "$SID" bash-between)" == failed ]] || fail "a whitespace-only pair did not close the second task"
 ok "a notification prompt retires tasks only when it is nothing but those blocks"
 
@@ -184,8 +187,8 @@ reg --session "$SID" --task-id bash-cross --type bash --name cross-here
 cross=$'<task-notification>\n<task-id>bash-cross</task-id>\n<status>completed</status>\n</task-notification>'
 hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$cross" \
   '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
-[[ "$(status_of "$SID" bash-cross)" == done ]] || fail "notification missed the payload repo"
-[[ "$(status_in other/repo "$SID" bash-cross)" == done ]] || fail "notification left the other repo running"
+[[ "$(status_of "$SID" bash-cross)" == "done" ]] || fail "notification missed the payload repo"
+[[ "$(status_in other/repo "$SID" bash-cross)" == "done" ]] || fail "notification left the other repo running"
 [[ "$(status_in other/repo "$SID" bash-cross-keep)" == running ]] || fail "notification closed an id it did not name in the other repo"
 ok "a notification transitions every repo that holds the named id"
 
@@ -238,7 +241,7 @@ hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" '{hook_event_name:"SessionStart
 [[ "$(status_of "$SID" bash-live-pid)" == running ]] || fail "proven reap retired a live pid"
 [[ "$(status_of "$SID" bash-pid-and-marker)" == running ]] || fail "an exit marker overrode a live pid"
 [[ "$(status_of "$SID" bash-reused)" == abandoned ]] || fail "a reused pid was treated as the original process"
-[[ "$(status_of "$SID" bash-exited)" == done ]] || fail "exit code 0 was not done"
+[[ "$(status_of "$SID" bash-exited)" == "done" ]] || fail "exit code 0 was not done"
 [[ "$(status_of "$SID" bash-exit-fail)" == failed ]] || fail "exit code 3 was not failed"
 [[ "$(status_of "$SID" bash-link)" == running ]] || fail "a symlink exit file was trusted"
 [[ "$(status_of "$SID" bash-open)" == running ]] || fail "an output file without an exit marker was treated as done"
@@ -291,5 +294,70 @@ hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
   '{hook_event_name:"Stop", session_id:$sid, cwd:$cwd, background_tasks:[]}')"
 [[ "$(status_of "$SID" mon-expired-e2e)" == abandoned ]] || fail "expired monitor registration survived the Stop that followed it"
 ok "expired Monitor registration closes on the following Stop"
+
+# Race: the runtime takes the Stop list before Stop hooks run. A background
+# subagent's registration that lands after that snapshot is absent from the
+# list while the task runs. The default grace keeps it open; the next Stop
+# whose list still omits it, once the grace has passed, closes it.
+unset CLAUDE_BACKGROUND_TASK_REAP_GRACE_S
+reg --session "$SID" --task-id mon-raced --type monitor --name raced-registration
+hook "$(stop_payload '[]')"
+[[ "$(status_of "$SID" mon-raced)" == running ]] || fail "a task registered after the Stop list snapshot was closed while running"
+# An old start with a fresh update (re-registration) is still inside the grace.
+jq '(.repos["auerbachb/claude-code-config"].background_tasks[]
+    | select(.task_id=="mon-raced") | .started_at) = "2000-01-01T00:00:00Z"' \
+  "$CLAUDE_SESSION_STATE_FILE" > "$TMP/raced.json"
+mv "$TMP/raced.json" "$CLAUDE_SESSION_STATE_FILE"
+hook "$(stop_payload '[]')"
+[[ "$(status_of "$SID" mon-raced)" == running ]] || fail "a freshly updated entry was closed inside the grace"
+age_entry "$SID" mon-raced
+hook "$(stop_payload '[]')"
+[[ "$(status_of "$SID" mon-raced)" == abandoned ]] || fail "an entry past the grace stayed running after its list omitted it"
+set +e
+CLAUDE_BACKGROUND_TASK_REAP_GRACE_S=abc "$REGISTRY" --repo "$REPO" --reap --session "$SID" \
+  --live-ids-file "$TMP/empty.json" >/dev/null 2>&1
+grace_rc=$?
+set -e
+[[ "$grace_rc" != 0 ]] || fail "a non-integer grace was accepted"
+export CLAUDE_BACKGROUND_TASK_REAP_GRACE_S=0
+ok "a registration newer than the reap grace is not closed by a list taken before it"
+
+# The pid start time is read under one locale and zone. A reap run with a
+# different TZ or LANG than the registration must not mistake a live process
+# for a reused pid.
+sleep 120 &
+LIVE4=$!
+TZ=America/New_York LANG=en_US.UTF-8 \
+  "$REGISTRY" --repo "$REPO" --register --session "$SID" --task-id bash-tz --type bash \
+  --name tz --task-pid "$LIVE4" >/dev/null
+TZ=Asia/Tokyo LANG=fr_FR.UTF-8 \
+  "$REGISTRY" --repo "$REPO" --reap-proven >/dev/null
+[[ "$(status_of "$SID" bash-tz)" == running ]] || fail "a TZ change between register and reap closed a live pid"
+ok "pid start comparison survives a TZ or locale change"
+
+# A failing ps is unreadable evidence, not proof the process is gone.
+mkdir -p "$TMP/badps"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/badps/ps"
+chmod +x "$TMP/badps/ps"
+PATH="$TMP/badps:$PATH" "$REGISTRY" --repo "$REPO" --reap-proven >/dev/null
+[[ "$(status_of "$SID" bash-tz)" == running ]] || fail "a failed ps closed a live pid"
+kill "$LIVE4" 2>/dev/null || true
+wait "$LIVE4" 2>/dev/null || true
+PATH="$TMP/badps:$PATH" "$REGISTRY" --repo "$REPO" --reap-proven >/dev/null
+[[ "$(status_of "$SID" bash-tz)" == abandoned ]] || fail "kill -0 ESRCH did not close a dead pid"
+ok "a failed ps leaves the entry open; only ESRCH closes it"
+
+# A foreground Agent finished before its PostToolUse registration; it is done.
+jq -nc --arg sid "$SID" --arg cwd "$CWD" \
+  '{session_id:$sid, cwd:$cwd, tool_name:"Agent",
+    tool_input:{description:"foreground"},
+    tool_response:{status:"completed", agentId:"agent-foreground"}}' | "$ARM" >/dev/null
+jq -nc --arg sid "$SID" --arg cwd "$CWD" \
+  '{session_id:$sid, cwd:$cwd, tool_name:"Agent",
+    tool_input:{description:"background", run_in_background:true},
+    tool_response:{status:"async_launched", agentId:"agent-background"}}' | "$ARM" >/dev/null
+[[ "$(status_of "$SID" agent-foreground)" == "done" ]] || fail "a finished foreground Agent was left running"
+[[ "$(status_of "$SID" agent-background)" == running ]] || fail "a background Agent launch was marked done"
+ok "a finished foreground Agent registers as done; a background launch stays running"
 
 echo "OK: background task reap tests passed"

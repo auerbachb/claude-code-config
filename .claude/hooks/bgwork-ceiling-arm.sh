@@ -146,6 +146,15 @@ case "$TOOL_NAME" in
   Agent)
     RUNTIME_TASK_ID=$(json_field '.tool_response.agentId')
     [[ -n "$RUNTIME_TASK_ID" ]] && register_runtime_task "$RUNTIME_TASK_ID" agent "${TASK_NAME:-agent:$RUNTIME_TASK_ID}"
+    # A foreground Agent's PostToolUse fires after it finished (its
+    # SubagentStop ran before this registration existed). Record it done, not
+    # running, so the next Stop list does not close it as abandoned. Assumed,
+    # not verified against the runtime: a finished foreground result carries
+    # status "completed"; a background launch carries "async_launched".
+    if [[ -n "$RUNTIME_TASK_ID" && "$BACKGROUNDED" != true \
+          && "$(json_field '.tool_response.status')" == completed ]]; then
+      transition_runtime_task "$RUNTIME_TASK_ID" "done"
+    fi
     ;;
   Workflow)
     RUNTIME_TASK_ID=$(json_field '.tool_response.taskId // .tool_response.backgroundTaskId // .tool_response.workflowId')

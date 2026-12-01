@@ -146,7 +146,11 @@ These hooks make `/end` and `/pause` cost-quiescent (Issue #1308).
   closes only the id it names. SessionStart retires an entry only when its
   recorded pid is confirmed gone or its output file ends in the runtime exit
   marker. Age never retires an entry. Pre-existing entries that carry neither
-  proof stay `running` until a confirmed runtime list omits them.
+  proof stay `running` until a confirmed runtime list omits them. An entry
+  registered or updated within `CLAUDE_BACKGROUND_TASK_REAP_GRACE_S` (default
+  120 s) is never closed by a Stop list, which the runtime may have built
+  before that registration. Verified vs assumed evidence:
+  `.claude/reference/bgwork-ceiling.md` §Closing registry entries.
 
 `--status` itself fails closed (`active`) when the snapshot is torn, missing,
 or invalid, when the generation never settles, or when its millisecond clock
