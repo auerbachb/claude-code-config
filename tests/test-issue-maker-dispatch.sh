@@ -1059,11 +1059,13 @@ set_log() {
     epic_bound=next(b for b in blocks('modules/create/epic-offer.md') if 'EPIC_BOUND=""' in b)
     stamp=next(b for b in blocks('modules/create/postfile.md') if 'OFFER_TOKEN="offer-' in b)
     inline_guard=next(b for b in blocks('modules/create/postfile.md') if 'INLINE_REQUEST=' in b)
-    def parent(n=10,planned=9,cut=4,**kw):
-        r=row(n,origin='create',chain=dict(chain_id='e',position=0,total=5,role='parent'),**kw)
+    def parent(n=10,planned=9,cut=4,cid='e',**kw):
+        r=row(n,origin='create',chain=dict(chain_id=cid,position=0,total=5,role='parent'),**kw)
         if planned is not None: r['epic_scope']=dict(planned=planned,not_yet_cut=cut)
         return r
-    def kids(cid='e',start=11,count=5): return [row(start+i,origin='create',chain=dict(chain_id=cid,position=i+1,total=count)) for i in range(count)]
+    def kids(cid='e',start=None,count=5,parent_n=10):
+        if start is None: start=parent_n+1
+        return [row(start+i,origin='create',chain=dict(chain_id=cid,position=i+1,total=count)) for i in range(count)]
     def gate_out(): r=run(setup+epic_gate); assert r.returncode==0,r.stderr; return r.stdout.strip()
     seed([parent()]+kids()); assert gate_out()=='EPIC_OFFER=10'
     seed([parent(planned=4,cut=1)]+kids(count=3)); assert gate_out()=='EPIC_OFFER=10'
@@ -1106,10 +1108,13 @@ set_log() {
     offered(); before=log.read_bytes()
     for env in ('EPIC_PARENT=10\n','EPIC_PARENT=11\nEPIC_ANSWER=thread\n','EPIC_PARENT=10\nEPIC_ANSWER=maybe\n','EPIC_PARENT=10\nEPIC_ANSWER=thread\nset_log() { return 1; }\n'):
         r=run(setup+env+epic_ans); assert r.returncode!=0 and log.read_bytes()==before,(env,r.stderr)
-    offered('7'); before=log.read_bytes()
+    offered('7'); assert state()['epic_offer']['bound_epic'] is None
+    r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='thread',r.stderr
+    offered('10'); assert state()['epic_offer']['bound_epic']==10
+    before=log.read_bytes()
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=inline\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='inline'
-    print('ok workflow: an answer needs the user choice for the offered parent, a failed write changes nothing, and a bound epic refuses a second thread')
+    print('ok workflow: an answer needs the user choice for the offered parent, a failed write changes nothing, a different bound epic still offers a thread, and this same parent refuses a second thread')
     for a in ('inline','declined','thread'):
         offered(); d=state(); d['issues'][0]['status']='closed'; log.write_text(json.dumps(d)); before=log.read_bytes()
         r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER='+a+'\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before,(a,r.stderr)
@@ -1143,26 +1148,34 @@ set_log() {
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=inline\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='inline',r.stderr
     r=run(setup+'USER_ACCEPTED=true\n'+inline_guard); assert r.returncode==0 and state()['inline_checkpoint']['issues']==[11,12,13,14,15]
     print('ok workflow: the /pm epic handoff needs a thread answer, covers exactly the parent\'s filed children, and stamps neither the parent nor unrelated rows; thread switches to inline only before any handoff receipt')
-    # The bound-epic read: one epic thread per repo; unreadable is never free.
-    bhome=pathlib.Path(td)/'bound-home'; bss=bhome/'.claude/scripts/session-state.sh'; bss.parent.mkdir(parents=True)
-    for body,expect in (('exit 3','none'),("printf '{\"number\":7}'",'7'),("printf '{\"number\":7,\"completed_at\":\"x\"}'",'none'),('exit 4','unreadable'),("printf '\"7\"'",'unreadable'),("printf '{\"number\":-1}'",'unreadable'),("printf '{\"number\":7.5}'",'unreadable'),("printf '{\"number\":7,\"completed_at\":true}'",'unreadable')):
+    # The bound-epic read: this offered parent only; unreadable is never free.
+    bhome=pathlib.Path(td)/'bound-home'; bss=bhome/'.claude/scripts/pm-epic.sh'; bss.parent.mkdir(parents=True)
+    parent_env='EPIC_PARENT=10\n'
+    for body,expect in (("printf 'free\\n'",'none'),("printf 'bound\\tsession\\tsess-a\\t{}\\n'",'10'),("printf 'bound\\tlegacy\\tlegacy-json\\n'",'10'),('exit 1','unreadable'),("printf 'garbage\\n'",'unreadable'),('exit 11','unreadable')):
         bss.write_text('#!/usr/bin/env bash\n'+body+'\n'); bss.chmod(0o755)
-        r=run('export HOME='+shlex.quote(str(bhome))+'\n'+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND='+expect,(body,r.stdout,r.stderr)
-    bss.unlink(); r=run('export HOME='+shlex.quote(str(bhome))+'\n'+setup+epic_bound,cwd=td); assert r.returncode==0 and 'EPIC_BOUND=unreadable' in r.stdout and 'DEGRADED' in r.stderr
-    print('ok workflow: a bound open epic or an unreadable read withholds the thread option; a finished epic does not')
+        r=run('export HOME='+shlex.quote(str(bhome))+'\n'+parent_env+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND='+expect,(body,r.stdout,r.stderr)
+    bss.unlink(); r=run('export HOME='+shlex.quote(str(bhome))+'\n'+parent_env+setup+epic_bound,cwd=td); assert r.returncode==0 and 'EPIC_BOUND=unreadable' in r.stdout and 'DEGRADED' in r.stderr and 'pm-epic.sh' in r.stderr
+    bss.write_text('#!/usr/bin/env bash\nprintf "free\\n"\n'); bss.chmod(0o755)
+    r=run('export HOME='+shlex.quote(str(bhome))+'\n'+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND=unreadable',(r.stdout,r.stderr)
+    bss.write_text('#!/usr/bin/env bash\n[ "${CLAUDE_SESSION_REPO:-}" = owner/repo ] && printf "free\\n" || printf "bound\\tlegacy\\tx\\n"\n'); bss.chmod(0o755)
+    r=run('export HOME='+shlex.quote(str(bhome))+'\nexport CLAUDE_SESSION_REPO=other/repo\n'+parent_env+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND=none',(r.stdout,r.stderr)
+    print('ok workflow: this parent bound, or an unreadable read, withholds the thread option; another epic reads as free; the read is scoped to the session log\'s repository')
     epic_refresh=next(b for b in blocks('modules/create/epic-offer.md') if 'no open epic offer to refresh' in b)
     offered(); tok=state()['epic_offer']['offer_token']; d=state(); d['issues'].append(row(30,origin='create')); log.write_text(json.dumps(d))
     before=log.read_bytes(); r=run(setup+'unset EPIC_BOUND\n'+epic_refresh); assert r.returncode!=0 and log.read_bytes()==before,'refresh without a fresh bound-epic read'
-    r=run(setup+'EPIC_BOUND=\n'+epic_refresh); d=state(); assert r.returncode==0 and d['issues'][-1]['chip_task_id']==tok and d['issues'][0]['chip_task_id'] is None and d['epic_offer']['state']=='offered',(r.stderr,d)
+    r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=\n'+epic_refresh); d=state(); assert r.returncode==0 and d['issues'][-1]['chip_task_id']==tok and d['issues'][0]['chip_task_id'] is None and d['epic_offer']['state']=='offered',(r.stderr,d)
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=declined\n'+epic_ans); assert r.returncode==0
-    before=log.read_bytes(); r=run(setup+'EPIC_BOUND=\n'+epic_refresh); assert r.returncode!=0 and log.read_bytes()==before
+    before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=\n'+epic_refresh); assert r.returncode!=0 and log.read_bytes()==before
     print('ok workflow: an issue filed while the epic offer is open joins its token; an answered offer is never refreshed')
-    offered('7'); r=run(setup+'EPIC_BOUND=\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic'] is None,r.stderr
+    offered('7'); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic'] is None,r.stderr
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='thread',r.stderr
-    for fresh in ('unreadable','8'):
-        offered(); r=run(setup+'EPIC_BOUND='+fresh+'\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic']==fresh,r.stderr
-        before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before,fresh
-    print('ok workflow: recovery refreshes the recorded bound epic; a finished one frees the thread option, a new or unreadable one withholds it')
+    offered(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=unreadable\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic']=='unreadable',r.stderr
+    before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before
+    offered(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=8\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic'] is None,r.stderr
+    r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='thread',r.stderr
+    offered(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=10\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic']==10,r.stderr
+    before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before
+    print('ok workflow: recovery refreshes the recorded bound epic; a different epic frees the thread option, and this parent or an unreadable read withholds it')
     for st,ok in (('declined',True),('inline',True),('offered',False),('thread',False)):
         seed([parent()]+kids()); assert run(setup+stamp).returncode==0
         d=state(); d['epic_offer']=dict(parent=5,repository='other/repo',state=st); log.write_text(json.dumps(d)); before=log.read_bytes()
@@ -1170,6 +1183,111 @@ set_log() {
         assert (r.returncode==0)==ok and (ok or log.read_bytes()==before),(st,r.stderr)
         if ok: assert state()['epic_offer']['repository']=='owner/repo'
     print('ok workflow: another repo\'s answered epic receipt is replaced; an open or thread one blocks the record')
+    # Epic decline is per parent (#2586). A later qualifying parent is asked again,
+    # scoped to its own chain; the same parent, its children, and a legacy receipt are not.
+    def tokmap(): return {x['number']: x['chip_task_id'] for x in state()['issues']}
+    def gate_record_stamp(bound='none'):
+        out=gate_out()
+        parent_n=next(line.split('=',1)[1] for line in out.splitlines() if line.startswith('EPIC_OFFER='))
+        tok='offer-rec-'+parent_n
+        r=run(setup+f'EPIC_PARENT={parent_n}\nOFFER_TOKEN={tok}\nEPIC_BOUND={bound}\n'+epic_rec)
+        assert r.returncode==0,(r.stderr,out)
+        r=run(setup+stamp); assert r.returncode==0,r.stderr
+        recorded=state()['epic_offer']['offer_token']
+        assert recorded==tok and any(v==recorded for v in tokmap().values()),tokmap()
+        return parent_n, recorded, out
+    def chain_rows(cid, parent_n, start):
+        return [parent(n=parent_n,cid=cid)]+kids(cid,start=start,count=5,parent_n=parent_n)
+    seed(chain_rows('a',10,11)+[row(40,origin='create')])
+    assert gate_out()=='EPIC_OFFER=10'
+    gate_record_stamp()
+    assert state()['epic_offer']['scope_chain_id'] is None
+    r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=declined\n'+epic_ans)
+    assert r.returncode==0 and state()['epic_offer']['state']=='declined',r.stderr
+    declined=state()['epic_declined']
+    assert len(declined)==1 and declined[0]['repository']=='owner/repo' and declined[0]['parent']==10 and declined[0]['chain_id']=='a',declined
+    before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=declined\n'+epic_ans)
+    assert r.returncode!=0 and log.read_bytes()==before,'a second decline must not duplicate the identity'
+    d=state(); d['issues'] += chain_rows('b',20,21); log.write_text(json.dumps(d))
+    out=gate_out()
+    assert out=='EPIC_OFFER=20',out
+    assert state()['epic_offer'] is None and any(e['parent']==10 and e['chain_id']=='a' for e in state()['epic_declined'])
+    parent_n, tok, _out=gate_record_stamp()
+    assert parent_n=='20' and state()['epic_offer']['scope_chain_id']=='b'
+    got=tokmap()
+    assert all(got[n]==tok for n in range(21,26)),got
+    assert all(got[n] is None for n in (10,11,12,13,14,15,20,40)),got
+    print('ok workflow: declining parent A offers parent B only, scoped to B\'s children')
+    r=run(setup+'EPIC_PARENT=20\nEPIC_ANSWER=inline\n'+epic_ans); assert r.returncode==0,r.stderr
+    r=run(setup+'USER_ACCEPTED=true\n'+inline_guard); assert r.returncode==0,r.stderr
+    assert state()['inline_checkpoint']['issues']==[21,22,23,24,25],state()['inline_checkpoint']
+    print('ok workflow: inline acceptance of the re-offer snapshots only B\'s children')
+    # Decline A, then an update, a re-record, and a new row on A's chain do not re-ask.
+    seed(chain_rows('a',10,11)); gate_record_stamp()
+    assert run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=declined\n'+epic_ans).returncode==0
+    offer=state()['epic_offer']
+    receipt=json.dumps(dict(repo='owner/repo',number=10,title='Updated A',url='https://github.com/owner/repo/issues/10',status='open'))
+    r=run(setup+'N=10\nUPDATE_RECEIPT='+shlex.quote(receipt)+'\n'+update); assert r.returncode==0,r.stderr
+    before_offer=state()['epic_offer']
+    assert gate_out()=='EPIC_OFFER_STATE=declined PARENT=10'
+    assert state()['epic_offer']==before_offer and all(v is None for v in tokmap().values()),tokmap()
+    d=state(); kept=[x for x in d['issues'] if x['number']!=10]; again=parent(n=10,cid='a'); again['title']='A again'; kept.append(again)
+    d['issues']=kept; log.write_text(json.dumps(d)); offer_again=state()['epic_offer']
+    assert gate_out()=='EPIC_OFFER_STATE=declined PARENT=10' and state()['epic_offer']==offer_again
+    assert all(v is None for v in tokmap().values())
+    d=state(); d['issues'].append(row(19,origin='create',chain=dict(chain_id='a',position=6,total=6))); log.write_text(json.dumps(d))
+    assert gate_out()=='EPIC_OFFER_STATE=declined PARENT=10' and state()['epic_offer']==offer_again
+    assert all(v is None for v in tokmap().values()),tokmap()
+    d=state(); d['issues']=[x for x in d['issues'] if ((x.get('chain') or {}).get('chain_id')!='a')]
+    d['issues'] += chain_rows('a',16,17); log.write_text(json.dumps(d))
+    assert gate_out()=='EPIC_OFFER_STATE=declined PARENT=10' and state()['epic_offer']==offer_again
+    assert all(v is None for v in tokmap().values()),tokmap()
+    assert offer['parent']==10 and offer['state']=='declined'
+    print('ok workflow: updating, re-recording, or extending declined parent A does not ask again')
+    # Two parents before the first prompt: A is offered, B is later, and B is offered after A is declined.
+    seed(chain_rows('a',10,11)+chain_rows('b',20,21))
+    assert gate_out()=='EPIC_OFFER=10\nEPIC_LATER=20'
+    gate_record_stamp(); assert state()['epic_offer']['scope_chain_id'] is None
+    assert run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=declined\n'+epic_ans).returncode==0
+    assert gate_out()=='EPIC_OFFER=20'
+    print('ok workflow: two qualifying parents offer A first, then B after A is declined')
+    # Legacy declined receipt with no .epic_declined migrates A and offers B.
+    seed(chain_rows('a',10,11)+chain_rows('b',20,21))
+    d=state(); d['epic_offer']=dict(parent=10,repository='owner/repo',state='declined',offer_token='offer-old',bound_epic=None,offered_at='2026-01-01T00:00:00Z',answered_at='2026-01-01T00:00:01Z')
+    log.write_text(json.dumps(d))
+    assert 'epic_declined' not in state()
+    assert gate_out()=='EPIC_OFFER=20'
+    migrated=[e for e in state()['epic_declined'] if e['parent']==10]
+    assert state()['epic_offer'] is None and len(migrated)==1 and migrated[0]['chain_id']=='a' and migrated[0]['repository']=='owner/repo',state()
+    print('ok workflow: a legacy declined receipt is archived onto .epic_declined and the next parent is offered')
+    # Recovery replays the newest unanswered offer and never an answered one.
+    seed(chain_rows('a',10,11)+chain_rows('b',20,21)+[row(40,origin='create')])
+    assert gate_out()=='EPIC_OFFER=10\nEPIC_LATER=20'
+    gate_record_stamp(); assert run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=declined\n'+epic_ans).returncode==0
+    assert gate_out()=='EPIC_OFFER=20'
+    _b, btok, _out=gate_record_stamp()
+    d=state(); d['issues'].append(row(18,origin='create',chain=dict(chain_id='a',position=8,total=8)))
+    d['issues'].append(row(28,origin='create',chain=dict(chain_id='b',position=8,total=8))); log.write_text(json.dumps(d))
+    r=run(setup+recovery); assert r.returncode==0 and 'Epic offer for #20 — offered' in r.stdout and 'not a pending question' in r.stdout and 'Epic offer for #10 — offered' not in r.stdout,(r.stdout,r.stderr)
+    r=run(setup+epic_gate); assert r.returncode==0 and r.stdout.strip()=='EPIC_OFFER_STATE=offered PARENT=20',(r.stdout,r.stderr)
+    empty_home=pathlib.Path(td)/'reask-home'; empty_home.mkdir(exist_ok=True)
+    r=run('export HOME='+shlex.quote(str(empty_home))+'\n'+setup+'EPIC_PARENT=20\n'+epic_bound+'\n'+epic_refresh,cwd=td)
+    assert r.returncode==0,r.stderr
+    got=tokmap()
+    assert got[28]==btok and got[18] is None and got[40] is None and all(got[n] is None for n in range(11,16)),got
+    before=log.read_bytes()
+    r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans)
+    assert r.returncode!=0 and log.read_bytes()==before,(r.stderr,log.read_bytes()==before)
+    print('ok workflow: recovery re-asks the open offer for B, refreshes only B\'s new child, and ignores a late answer for A')
+    # Ordinary inline decline stays once per session and never trips the epic gate.
+    seed([row(1,origin='create'),row(2,origin='create')])
+    assert gate_out()==''
+    assert run(setup+stamp).returncode==0
+    assert run(setup+decline).returncode==0 and all(v is None for v in tokmap().values())
+    d=state(); d['issues'].append(row(3,origin='create')); log.write_text(json.dumps(d))
+    assert gate_out()==''
+    assert run(setup+stamp).returncode==0 and all(tokmap()[n] for n in (1,2,3))
+    print('ok workflow: an ordinary decline still clears only this session, and later work gets no epic offer')
 PY
 
 if (( fail > 0 )); then

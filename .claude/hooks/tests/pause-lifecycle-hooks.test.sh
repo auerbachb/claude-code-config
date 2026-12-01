@@ -400,12 +400,12 @@ gate_contention_rc=$?
 set -e
 gate_contention_elapsed=$SECONDS
 rm -rf "$LOCK_DIR"
-[[ "$gate_contention_rc" == 2 ]] || fail "lock-contended launch gate failed open"
-[[ "$gate_contention_elapsed" -lt 5 ]] || fail "launch-gate contention outlived its hook timeout budget"
-ok "launch-gate lock contention fails closed within the hook budget"
+[[ "$gate_contention_rc" == 0 ]] || fail "held state lock refused an inactive launch (rc=$gate_contention_rc)"
+[[ "$gate_contention_elapsed" -lt 2 ]] || fail "inactive launch waited on the state lock (${gate_contention_elapsed}s)"
+ok "a held state lock does not refuse an inactive launch"
 
-# issue #2433: the gate retries a busy lock briefly, reports busy separately
-# from paused and from unavailable, and stays inside the host hook budget.
+# issue #2433: the gate still classifies exit 6 as busy or unavailable. Issue
+# #2587: a real held lock is not exit 6, because --status does not take it.
 gate_sid() {
   local sid="$1" tool="${2:-Agent}"
   jq -nc --arg sid "$sid" --arg cwd "$CWD" --arg tool "$tool" \
@@ -422,14 +422,11 @@ held_msg=$(gate_sid "$IDLE_SID" 2>&1 >/dev/null); held_rc=$?
 set -e
 held_elapsed=$SECONDS
 rm -rf "$LOCK_DIR"
-[[ "$held_rc" == 2 ]] || fail "held lock with an inactive gate did not block (rc=$held_rc)"
-[[ "$held_elapsed" -lt 5 ]] || fail "held-lock retries outlived the 5s host hook budget (${held_elapsed}s)"
-grep -Fq 'lock-busy' <<<"$held_msg" || fail "held lock was not reported as lock-busy: $held_msg"
-grep -Fq "held by pid $$ on ${HOSTNAME:-$(hostname)}" <<<"$held_msg" || \
-  fail "busy message omitted the real holder pid/host: $held_msg"
-grep -Fq 'NOT a pause' <<<"$held_msg" || fail "busy message did not say it is not a pause"
-grep -Eq 'after [2-9][0-9]* attempt' <<<"$held_msg" || fail "held lock was not retried: $held_msg"
-ok "a lock held past the budget is reported as busy (not paused) with the real holder"
+[[ "$held_rc" == 0 ]] || fail "held lock with an inactive gate blocked the launch (rc=$held_rc)"
+[[ "$held_elapsed" -lt 2 ]] || fail "inactive status waited on a held lock (${held_elapsed}s)"
+if grep -Fq 'lock-busy' <<<"$held_msg"; then fail "held lock was reported as lock-busy: $held_msg"; fi
+if grep -Fq 'BLOCKED:' <<<"$held_msg"; then fail "inactive launch was blocked while the lock was held: $held_msg"; fi
+ok "a lock held past the old budget does not refuse an inactive launch"
 
 hold_state_lock
 ( sleep 1.2; rm -rf "$LOCK_DIR" ) &
@@ -447,25 +444,10 @@ wait
 [[ "$transient_active_rc" == 2 ]] || fail "a transient lock with an active gate did not block"
 grep -Fq 'background launches are closed' <<<"$transient_active_msg" || \
   fail "transient lock with an active gate was not reported as paused: $transient_active_msg"
-ok "a transient lock is retried and the final verdict follows the gate state"
+ok "a lock that comes and goes does not change the gate verdict"
 
-MKDIR_SHIM="$TMP/mkdir-shim-2433"
-mkdir -p "$MKDIR_SHIM"
-REAL_MKDIR="$(command -v mkdir)"
-cat > "$MKDIR_SHIM/mkdir" <<SH
-#!/bin/bash
-for a in "\$@"; do case "\$a" in *session-state.json.lock) exit 1 ;; esac; done
-exec "$REAL_MKDIR" "\$@"
-SH
-chmod +x "$MKDIR_SHIM/mkdir"
-set +e
-unavail_msg=$(PATH="$MKDIR_SHIM:$PATH" gate_sid "$IDLE_SID" 2>&1 >/dev/null); unavail_rc=$?
-set -e
-[[ "$unavail_rc" == 2 ]] || fail "non-contention exit 6 was treated as inactive (rc=$unavail_rc)"
-grep -Fq 'could not be verified' <<<"$unavail_msg" || fail "non-contention exit 6 not reported as unavailable: $unavail_msg"
-grep -Fq 'not contention' <<<"$unavail_msg" || fail "unavailable message omitted the reason: $unavail_msg"
-if grep -Fq 'lock-busy' <<<"$unavail_msg"; then fail "non-contention exit 6 was called lock-busy"; fi
-ok "a lock that cannot be created is reported as unavailable, not busy"
+# Exit 6 classification stays on the gate (issue #2433) even though --status
+# no longer takes the lock (issue #2587). A stub supplies the two diagnostics.
 
 # Call-count shim: the gate never retries an `active` verdict, and other
 # non-zero exits stay fail-open after a single call.
@@ -478,6 +460,8 @@ echo x >> "$GATE_SHIM_COUNT"
 case "$GATE_SHIM_MODE" in
   active) echo active ;;
   error) echo "execution-pause.sh: boom" >&2; exit 4 ;;
+  busy) echo "state-lock: timed out after 1s waiting (held by pid 4242 on testhost)" >&2; exit 6 ;;
+  unavailable) echo "state-lock: timed out after 1s waiting (held by pid unknown on unknown (lock directory could not be created; not contention))" >&2; exit 6 ;;
 esac
 SH
 chmod +x "$SHIM_ROOT/scripts/execution-pause.sh"
@@ -489,16 +473,28 @@ shim_gate() {
 set +e
 shim_gate active >/dev/null 2>&1; shim_active_rc=$?
 shim_gate error >/dev/null 2>&1; shim_error_rc=$?
+shim_busy_msg=$(shim_gate busy 2>&1 >/dev/null); shim_busy_rc=$?
+shim_unavail_msg=$(shim_gate unavailable 2>&1 >/dev/null); shim_unavail_rc=$?
 set -e
 [[ "$shim_active_rc" == 2 ]] || fail "shim active verdict did not block"
 [[ "$(wc -l < "$TMP/shim-count-active" | tr -d ' ')" == 1 ]] || fail "an active verdict was retried"
 [[ "$shim_error_rc" == 0 ]] || fail "a non-6 status failure no longer fails open"
 [[ "$(wc -l < "$TMP/shim-count-error" | tr -d ' ')" == 1 ]] || fail "a non-6 status failure was retried"
-ok "active is never retried and non-lock failures stay fail-open"
+[[ "$shim_busy_rc" == 2 ]] || fail "exit 6 with a holder was not blocked (rc=$shim_busy_rc)"
+grep -Fq 'lock-busy' <<<"$shim_busy_msg" || fail "holder exit 6 was not reported as lock-busy: $shim_busy_msg"
+grep -Fq 'held by pid 4242 on testhost' <<<"$shim_busy_msg" || fail "busy message omitted the holder: $shim_busy_msg"
+grep -Fq 'NOT a pause' <<<"$shim_busy_msg" || fail "busy message did not say it is not a pause"
+grep -Eq 'after (1[0-9]|[2-9][0-9]*) attempt' <<<"$shim_busy_msg" || fail "exit 6 was not retried: $shim_busy_msg"
+[[ "$shim_unavail_rc" == 2 ]] || fail "non-contention exit 6 was treated as inactive (rc=$shim_unavail_rc)"
+grep -Fq 'could not be verified' <<<"$shim_unavail_msg" || fail "non-contention exit 6 not reported as unavailable: $shim_unavail_msg"
+grep -Fq 'not contention' <<<"$shim_unavail_msg" || fail "unavailable message omitted the reason: $shim_unavail_msg"
+if grep -Fq 'lock-busy' <<<"$shim_unavail_msg"; then fail "non-contention exit 6 was called lock-busy"; fi
+ok "active is never retried, non-lock failures stay fail-open, and exit 6 stays busy or unavailable"
 "$PAUSE" --repo "$REPO" --clear --session "$ACTIVE_SID" >/dev/null 2>&1 || true
 
 # If state becomes unreadable after activation, the positive marker keeps the
-# gate closed. A random parse failure without such a marker stays fail-open.
+# gate closed. A torn or invalid read with no marker also fails closed
+# (issue #2587); a missing state file with no marker stays inactive.
 set +e
 "$PAUSE" --repo "$REPO" --activate --session legacy-command \
   --command suspend --window-minutes 15 >/dev/null 2>&1

@@ -18,7 +18,7 @@ triggers:
   - export my AI accounts
   - import my AI accounts on this machine
   - set up my quota accounts on a new computer
-argument-hint: "[list [--json] | add <claude|codex|cursor|antigravity> <label> [--nick <name>] [--no-login] | nick <label> <name> [provider] | plan <label> <tier> [usd_per_month] [provider] | report <label> <window> <used_pct> [reset] [provider] | remove <label> [provider] | relogin <label> [provider] | schedule <install|remove|status> [--hour N] | launchers | share-config <label> [provider] | export [--out FILE] | import FILE [--no-login]]"
+argument-hint: "[list [--json] | add <claude|codex|cursor|antigravity> <label> [--nick <name>] [--no-login] [--adopt <folder>] | nick <label> <name> [provider] | plan <label> <tier> [usd_per_month] [provider] | report <label> <window> <used_pct> [reset] [provider] | remove <label> [provider] | relogin <label> [provider] | schedule <install|remove|status> [--hour N] | launchers | share-config <label> [provider] | export [--out FILE] | import FILE [--no-login]]"
 model: sonnet
 allowed-tools:
   - Read
@@ -82,6 +82,7 @@ profile directories drift apart.
 | "repair-layout \<provider\>" | Complete [Layout mismatch recovery](#layout-mismatch-recovery), including profile-location and quiescence checks, before `"$AI_QUOTAS_SETUP_SH" repair-layout <provider>`. |
 | nothing, "list", "which accounts" | `"$AI_QUOTAS_SETUP_SH" list` |
 | "add \<provider\> \<label\>" | `"$AI_QUOTAS_SETUP_SH" add <provider> <label>` |
+| "use the folder that is already signed in", "adopt \<folder\>" | `"$AI_QUOTAS_SETUP_SH" add <claude\|codex> <label> --adopt <folder>` |
 | "register it now, I'll log in later" | `"$AI_QUOTAS_SETUP_SH" add <provider> <label> --no-login` |
 | "call it \<name\>", "nickname this account" | `"$AI_QUOTAS_SETUP_SH" nick <label> "<name>" [<provider>]` |
 | "this account is on the Max 20x plan, $200 a month", "set the plan for \<label\>", "I get a discount" | `"$AI_QUOTAS_SETUP_SH" plan <label> "<tier>" [<usd_per_month>] [<provider>]` — a manual override shown with `*` in the TIER and $/MO columns of `/quotas`; an empty tier clears it. Display only |
@@ -113,31 +114,43 @@ later.
 ## Step 3 — Adding an account
 
 `add` creates the isolated profile directory, launches that provider's own login
-against it, verifies a credential appeared, and only then records the account. One case
-records without a login: `--no-login` reserves the slot without running the provider
-login. Its status still reflects the credential the helper can see.
+against it, verifies a credential appeared, and only then records the account. Two cases
+record without opening a sign-in. `--no-login` reserves the slot without running the
+provider login. `--adopt <folder>` (claude and codex only) records a folder that is
+already signed in as the account's profile. The helper checks that a credential is
+present and refuses a folder that has none; it never reads, prints, or stores the
+credential, and it never creates, moves, or deletes that folder. On a terminal, `add`
+without either flag asks for such a folder and opens a sign-in only if you press Enter.
+An account already registered with an empty `--no-login` placeholder is pointed at a
+folder by the same `--adopt` command — do not `remove` and `add` it. `share-config`
+refuses an adopted folder that sits outside the profile root and leaves the folder
+untouched. When the adopted login lapses, `/quotas` names the account and prints
+`/quotas-setup relogin <label> <provider>`; relay that command and do not type a
+credential. Full behavior: `.claude/reference/ai-quotas-setup.md`.
 
 - **`claude`** — a per-account `CLAUDE_CONFIG_DIR` under
   `~/.claude/ai-quotas/profiles/<label>/claude`, then `claude` run against it. A bare
   `claude` on an unauthenticated config dir opens the browser login and persists the
   credential scoped to that directory; tell the user to exit the session (`/exit` or
-  Ctrl-D) once the login completes. Do **not** substitute `claude auth login` (no such
-  subcommand) or `claude setup-token` (it prints a token instead of storing one).
+  Ctrl-D) once the login completes. `claude auth login` is a real subcommand; the helper
+  launches it only through `AI_QUOTAS_CLAUDE_LOGIN_ARGS` (verified on Claude Code 2.1.312
+  as `auth login --claudeai`). Do **not** substitute `claude setup-token` (it prints a
+  token instead of storing one).
 - **`codex`** — a per-account `CODEX_HOME` under `…/<label>/codex`, then `codex login`.
-- **`cursor`** — **no profile directory and no login to launch** (#1703). The Cursor IDE
-  owns this credential, and nothing else can create it: cursor.com's sign-in page runs a
-  human-verification check that fails in every automation browser, which is why the
-  Playwright login that used to live here was removed. So `add cursor` and
-  `relogin … cursor` both mean **"open the Cursor IDE and sign in"** — tell the user
-  exactly that. Each then confirms a token is present (`sqlite3`, presence only, the
-  value never read) and exits `1` with that same instruction when the IDE is signed out;
-  relay it and retry once they have. Exit `6` is the different failure of `sqlite3`
-  being missing. One IDE holds one account, so this machine registers one Cursor
-  account — a second Cursor subscription cannot be tracked here, and `add cursor` under a
-  second label is **refused** with exit `3` naming the label that already holds the slot
-  (two labels would otherwise render two `/quotas` rows with identical usage).
-  A `relogin` no longer retires anything: signing in again in the IDE replaces the token,
-  so there is no profile to move aside and nothing to roll back.
+- **`cursor`** — **no profile directory and no login to launch** (#1703, #2629). The
+  tracker never runs `agent login` and never reads a token value. It confirms a CLI login
+  first (Keychain attributes, or an `auth.json` file's existence) and otherwise the IDE
+  token (`sqlite3`, presence only). Signed out, `add cursor` and `relogin … cursor` print
+  `Run \`agent login\` in a terminal` and then `open the Cursor IDE and sign in`, and
+  exit `1`. Relay that and retry once they have. cursor.com's sign-in page still fails in
+  every automation browser, which is why the Playwright login was removed. Exit `6` is
+  `sqlite3` missing when no CLI login is present either. The CLI and the IDE each hold
+  one account, so this machine registers one Cursor account — a second Cursor
+  subscription cannot be tracked here, and `add cursor` under a second label is
+  **refused** with exit `3` naming the label that already holds the slot (two labels
+  would otherwise render two `/quotas` rows with identical usage). A `relogin` no longer
+  retires anything: signing in again replaces the token, so there is no profile to move
+  aside and nothing to roll back.
 - **`antigravity`** (Issue #2407) — **no profile directory and no login to launch.** `agy` holds
   one signed-in Google account, so one machine registers one (a second label is refused with
   exit `3`). `add` and `list` check that the `agy` CLI is installed (they never run it) **and say
@@ -173,9 +186,10 @@ opens, and a second account is not possible.
   slot — one IDE holds one account, so a second label would report the same usage twice;
   the fix is `relogin` on that label, or `remove` it first.
 - Exit `6` — the provider's login tool is not installed: its CLI, or for `cursor`
-  `sqlite3`, which reads the IDE state store. For `claude` and `codex` the helper prints
-  the exact manual login command; relay it and stop. For `cursor` there is no manual
-  login to print — the instruction is to install `sqlite3` and re-run.
+  `sqlite3` when no CLI login is present either. For `claude` and `codex` the helper
+  prints the exact manual login command; relay it and stop. For `cursor`, install
+  `sqlite3` and re-run, or sign the Agent CLI in with `agent login` and re-run. The
+  tracker does not run that login itself.
 
 **STOP conditions for every action, `list` included:**
 
@@ -233,10 +247,10 @@ last unattended reading happened.
   panel: a failed backend read is an `unreadable` row with the reason and appends nothing.
   Its readings build the history that fills the START, %/DAY and LEFT forecast columns for
   Antigravity rows after two or more days.
-- It opens **no browser at all** (#1703 removed the last one). A Cursor IDE that is
-  signed out records as `needs-login` and waits for the user to sign in there; nothing
-  is recorded for that row — an unread row appends no snapshot rather than a fabricated
-  one.
+- It opens **no browser at all**: the job passes `--quiet`, which skips browser
+  sources. A Cursor IDE that is signed out records as `needs-login` and waits for the
+  user to sign in there; nothing is recorded for that row — an unread row appends no
+  snapshot rather than a fabricated one.
 - **Exit `2`** on any host that is not macOS: launchd is the only scheduler with access
   to this user's Keychain, `CODEX_HOME` directories, and the Cursor IDE state store, so there is
   nothing to install elsewhere. Report the one line it prints and stop — do **not** offer
@@ -434,7 +448,7 @@ over the journal.
 
 ## Usage source preferences
 
-Run `ai-quotas-setup.sh sources <label> <comma-separated order> [<provider>]` to choose the account source order, or use `default` to restore it. Allowed sources: Claude `oauth-usage`; Codex `app-server,http`; Cursor `ide-token,browser`; Antigravity `backend,terminal,observation` (default order `backend,terminal,observation`; `terminal` runs interactive `agy` in a visible terminal on attended runs only, Issue #2466). `sources threshold <N>` sets the positive consecutive-failure recommendation threshold (default 3). Preferences contain source names only, never credentials. Listing shows effective sources. Browser remains interactive-only regardless of its position.
+Run `ai-quotas-setup.sh sources <label> <comma-separated order> [<provider>]` to choose the account source order, or use `default` to restore it. Allowed sources: Claude `oauth-usage`; Codex `app-server,http`; Cursor `cli,ide-token,browser` (default order, #2629); Antigravity `backend,terminal,observation` (default order `backend,terminal,observation`; `terminal` runs interactive `agy` in a visible terminal on attended runs only, Issue #2466). `sources threshold <N>` sets the positive consecutive-failure recommendation threshold (default 3). Preferences contain source names only, never credentials. Listing shows effective sources. Browser remains interactive-only regardless of its position. An account that already stored a source list does not gain `cli` until `default` or an explicit list adds it.
 
 ## Session ledger hooks
 

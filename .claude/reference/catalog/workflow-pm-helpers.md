@@ -8,7 +8,7 @@ Back to the [reference index](../README.md).
 
 - `task-model-routing.md` — cost-first worker routing, patient retries, task-local escalation and evidence/state integration
 
-- `chip-launching.md` — canonical mechanics for one-click coding-thread task chips; model-guard placement and guard preamble shared by all four canonical emitters (#731, #601)
+- `chip-launching.md` — canonical mechanics for one-click coding-thread task chips; the live card tool is whichever session tool offers the card, not one frozen name (#2346); model-guard placement and guard preamble shared by all four canonical emitters (#731, #601)
 - `cross-session-durability.md` — why `CronCreate` is not cross-session durable and why the durable `mcp__scheduled-tasks__*` primitive is not used here (#827)
 - `phase-decomposition.md` — phase split reference material
 - `pm-data-patterns.md` — PM skills data patterns and bot filters
@@ -37,7 +37,9 @@ Back to the [reference index](../README.md).
 - `paid-review-levers-checklist-hotspot-decision.md` — preserve the terminal paid-review checklist (Issue #1242)
 - `chip-model-guard-decision.md` — decision record: the chip model-guard preamble rides in both the chip `prompt` and the fallback block, redefining the fallback baseline (#601)
 - `model-fleet-drift-guard-decision.md` — decision record: build a generational deny-list lint (`model-drift-lint.sh`) that flags enumerated legacy model versions in live surfaces; fails open; auto-discovered by `run-doc-lints.sh` (#752)
+- `thread-default-model-decision.md` — decision record: thread default Sonnet, sub-agent fallback Haiku, Medium starting effort for orchestration threads; model and effort are set at thread start (Issue #2604)
 - `scheduling-failure-modes.md` — recurring poll failure analysis
+- `prompt-cache-expiry.md` — the prompt-cache TTL for this setup (one hour in-plan on the main conversation, five minutes on usage credits and for other requests), how that was confirmed, which stable-state gaps stay, which 51–75m gaps are pulled back to 45m, and the cheap-read share floor (Issue #2608)
 - `workspace-sweep-cadence.md` — finished-only post-merge, PM tick and daily scheduling; registry, interval, logging and safety boundary (Issue #1962)
 - `lean-orchestrator.md` — delegate-first rule for a premium parent: permitted direct work, quiet unchanged ticks, compact worker results, the nested-worker answer, parent-run steps in `/pm` and `/subagent`, and the pending before/after measurement (Issue #2435)
 - `bgwork-ceiling.md` — why background work arms a turn-independent silence ceiling, why `Monitor` over `ScheduleWakeup`/`CronCreate`, and why the number stays unpublished (#803)
@@ -58,6 +60,7 @@ Back to the [reference index](../README.md).
 - `ask-menu-pause-points.md` — the named `AskUserQuestion` pause points and menu conventions moved out of `ask-menu.md` for the word budget (#2283)
 - `trust-dialog-repair.md` — why `~/.claude.json` re-prompts per worktree, the three flags, and repair-script behavior (`trust-dialog-fix.md`)
 - `double-loading-fix.md` — decision record for suppressing the duplicate global CLAUDE.md + rules copy via project-local `claudeMdExcludes` (#461)
+- `skill-double-listing.md` — decision record for the skill listing that shows each skill twice in this repo (personal symlink plus the repo tree); `claudeMdExcludes` does not apply, and the client fix is upstream (#2609)
 - `budget-cap-raise-decision.md` — decision record: the `.budget-soft-cap` ratchet is a visibility mechanism raisable with a PR-body justification line; the 12,000/13,000 word limits are the actual gate (#879)
 - `skill-authoring-patterns.md` — authoring *judgment* for skills/rules (description-as-trigger, match-form-to-failure, bulletproofing); complements CONTRIBUTING.md mechanics
 - `subagent-phase-guardrails.md` — verbatim-block home for the SAFETY/MINDSET/SKILLS blocks and RULES placeholder shared by `/subagent` Phase A/B/C spawn-prompt templates (SAFETY/MINDSET edit source: `.claude/rules/safety.md`); CI-guarded by `verbatim-block-lint.sh` (#805)

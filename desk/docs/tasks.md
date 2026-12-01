@@ -8,14 +8,24 @@ kept on GitHub, one list per repo, by `.claude/scripts/owner-task.sh` (issue
 
 | Subcommand | What it does |
 |------------|--------------|
-| `tasks [--json]` | Runs `owner-task.sh list --all-repos --json` and prints the open tasks by repo, oldest first, each with why it needs a person, where it came from, and since when. `--json`: `{"readable", "reason", "count", "repos", "tasks": [{id, repo, what, why, source, created_at, state, done_at, proof}]}`. Never connects to the store |
+| `tasks [--json]` | Runs `owner-task.sh list --all-repos --json` and prints the open tasks by repo, oldest first, each with why it needs a person, where it came from, and since when. `--json`: `{"readable", "reason", "count", "repos", "tasks": [{id, repo, what, why, source, created_at, state, done_at, proof}]}`. When the store is reachable, also stores each open task as a desk item (below) |
 | `checkin get --tasks [--json]` | The check-in (`docs/morning-check-in.md`) with the counts: the text line gains `· 3 open Decisions · 19 unreviewed Reviews · 2 open tasks`, the JSON a `tasks` object `{"readable", "open", "reason"}` (`open_decisions` is in `checkin get --json` either way). The card's "Waiting now" line shows all three |
 
-- **No second copy.** Nothing about tasks is stored in the desk: no schema
-  change, no item kind, no state key. Marking a task done happens on the list
-  itself (`owner-task.sh done ID --proof TEXT`). Moving tasks into the desk
-  database, so snooze and priority work on them, is a later change that needs
-  a migration of the item-kind and id-format rules.
+- **A desk copy, not a second list.** Migration `019_task_items.sql` adds
+  the item kind `task` and its id format `ht-` plus eight lowercase hex
+  digits — the same id `owner-task.sh` already prints. When
+  `HUMAN_QUEUE_DATABASE_URL` is set and the store is reachable, `tasks`
+  upserts each open task (repo, the one-line "what" as the question, why
+  and source as context) and closes a desk task that is no longer open.
+  Tags, a note, the personal priority, and a snooze are kept. `snooze`,
+  `tag`, `note`, and `mine` take that `ht-` id and refresh the copy first.
+  With no database URL, or when the store cannot be reached, the list is
+  still printed (one stderr line says the copy was not updated) and
+  nothing is stored.
+- **GitHub owns done-with-proof.** Marking a task done stays on the GitHub
+  list (`owner-task.sh done ID --proof TEXT`, or `--by operator`). The desk
+  never writes a proof and never calls `done`. Closing the desk copy only
+  means the task is not on the open list anymore.
 - **Finding the script.** `owner-task.sh` is the first executable of
   `~/.claude/skills-worktree/.claude/scripts/`, `~/.claude/scripts/`, and
   `.claude/scripts/` (relative to the current directory); the two installed
@@ -33,4 +43,7 @@ kept on GitHub, one list per repo, by `.claude/scripts/owner-task.sh` (issue
   text view.
 - **Tests.** `tests/tasks-offline.test.sh` stubs `owner-task.sh` under a
   throwaway `HOME`: the list, the empty case, each read failure, the
-  resolution order, the check-in's counts and card line, and the skill block.
+  resolution order, the check-in's counts and card line, the skill block,
+  and that a failed store does not hide the list. `tests/tasks.test.sh`
+  (needs the database) checks the task kind and id format, the copy, and
+  snooze, tag, and personal priority on an open task.

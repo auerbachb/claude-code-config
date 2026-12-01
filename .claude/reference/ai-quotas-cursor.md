@@ -36,8 +36,12 @@ wrong: this account's `sub` is `google-oauth2|<id>`, and the dashboard answers 4
 that prefix stripped. Verified end to end against the owner's live account on
 **2026-09-11**: all three endpoints returned 200.
 
-**No browser is launched on any path**, so the daily launchd job (#1700) runs with
-`sqlite3` and `curl` alone.
+**This IDE-token path launches no browser**, so the daily launchd job (#1700) runs
+with `sqlite3` and `curl` alone. `lib/ai-quotas-cursor.sh` never opens a page. An
+encrypted token is `unreadable` and the detail names a browser reading
+(`quotas-browser.py --print-instructions cursor`, or `--browser` on an already
+signed-in Chrome profile). That read does not sign in. It is the observation route
+below, not this path.
 
 **One IDE holds one account**, so one machine reads one Cursor account. A second Cursor
 subscription cannot be registered here; that is a property of the IDE, not a limit of
@@ -201,6 +205,7 @@ missing block must not read as `$0 spent`.
 |---------|------|
 | `ok` | the usage response was read; two rows follow |
 | `needs-login` | no readable state store, the store holds no access token, or HTTP 401/403 from the endpoint. The note carries the instruction **`open the Cursor IDE and sign in`** — there is no command to run, because the credential belongs to the IDE. |
+| `rate-limited` | the usage endpoint answered HTTP 429. The ledger status is `rate_limited` and the class is `http_429`. |
 | `unreadable` | the response arrived but its shape changed (no pool percentages, or a body that is not a JSON object), or the stored token carries no decodable `sub`. The note names the keys actually seen — **never a figure, never 0 %**. |
 | `unreachable` | no `sqlite3`, a state store `sqlite3` could not read, `curl` failed, or the usage endpoint answered any other non-200. The note names which. |
 
@@ -228,6 +233,60 @@ afterwards silently replaces the library's for the rest of the run. Since `run_b
 reads that clock twice to decide whether a child has overrun, a frozen `AI_QUOTAS_NOW`
 made both reads equal and every wall-clock bound in the script vanish — invisibly, and
 precisely under the test suite where the bounds are asserted. Do not rename it back.
+
+### Cursor Agent CLI (`agent` / `cursor-agent`) — Issue #2629
+
+Default source order is **`cli`, `ide-token`, `browser`**. An account that already stored an explicit `sources` list keeps that list; `ai-quotas-setup.sh sources <label> default` restores the new order, or the list can add `cli` itself.
+
+#### What the CLI exposes
+
+`agent` is the current entry point. `cursor-agent` remains a backward-compatible alias. The documented commands this tracker cares about:
+
+| Command | What it does |
+|---------|----------------|
+| `agent login` | Starts browser sign-in. `NO_OPEN_BROWSER=1 agent login` prints the URL instead of opening it. |
+| `agent status` | Reports whether the CLI is authenticated. No documented output format or exit-code contract, so the tracker does not parse it. |
+| `agent logout` | Removes the login. |
+| `/usage` | An interactive view inside the CLI, not a machine-readable billing command. |
+
+There is no supported command that prints plan usage. Cursor staff said so on 2026-05-19: no public usage API or CLI command for an individual plan ([forum thread](https://forum.cursor.com/t/usage-api-cli-command/160967)). A later thread (2026-11-17) records the same gap: the CLI has no machine-readable usage option ([forum thread](https://forum.cursor.com/t/is-a-local-script-that-reads-my-own-usage-from-the-clis-usage-screen-ok-under-the-terms/178652)). The Admin and Analytics APIs stay Team and Enterprise only.
+
+#### Where the credential lives
+
+| Store | Where |
+|-------|--------|
+| macOS Keychain | Service `cursor-access-token`, account `cursor-user`. A refresh item `cursor-refresh-token` sits beside it. The tracker reads only the access item, and only the value. |
+| File store | When `AGENT_CLI_CREDENTIAL_STORE=file`, an `auth.json` holds `accessToken`. Published paths disagree: `~/.cursor/auth.json` and `~/.config/cursor/auth.json`. The reader uses an explicit `AI_QUOTAS_CURSOR_CLI_AUTH_FILE` when set, and otherwise the first of those two that is a regular, non-symlink, owner-only file. |
+| Linux | Recent CLI builds use the system keyring, with an owner-only file as the fallback. This fleet reaches that file through the paths above. |
+| Windows | Not exercised here. The same auth-file override is the seam. |
+
+The Keychain identity is one fixed service/account pair. The CLI documents no profile switch and no second account. **One machine still registers one Cursor account.** The CLI does not change that limit.
+
+#### Credential contract
+
+Some process has to read the token value to use the login. The tracker does that the way the Claude reader borrows Claude Code's: the value stays in a shell variable, is handed to `curl` on stdin (`-K -`, never argv), and is cleared when the request returns. It is not printed, logged, written to history, last-known storage, or the outcomes ledger, and it is not refreshed. The refresh token is never read. The tracker does not run `agent`, does not type a credential, and does not write the store back.
+
+#### The call, and why it is viable
+
+Third-party measurements of the CLI's own usage view (SquirrelDev, cursor-agent 2026.10.01; PaceBar's Connect notes) show `POST {}` to `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` with `Authorization: Bearer` and `Connect-Protocol-Version: 1`. `GetPlanInfo` is the same shape of call and is enrichment only. The body those notes record is the dashboard payload this reader already normalises: `planUsage.autoPercentUsed`, `planUsage.apiPercentUsed`, cent amounts, and `billingCycleStart` / `billingCycleEnd` as epoch milliseconds. That is the viability decision for this change. The shared normaliser is not forked; a wrapped `result` object or a top-level `planName` is mapped onto those fields first.
+
+Spending-page parity on the owner's account, and whether `/usr/bin/security` prompts in an interactive shell or under the LaunchAgent, were **not** measured in the environment that wrote this section. One third-party note says a Keychain item the CLI created with `/usr/bin/security` can be read by that same binary without a prompt. A read that does not answer becomes `unreachable` / `cli_store_timeout` and the chain continues. The live check — `/quotas` with no browser, figures and reset against the Spending page, then `agent logout` and `agent login` — stays the owner's.
+
+#### CLI statuses
+
+| Row status | Class | When |
+|------------|-------|------|
+| `ok` | | HTTP 200 with at least one pool percentage. |
+| `needs-login` | `cli_not_installed` | No Keychain item, no usable auth file, and neither `agent` nor `cursor-agent` on `PATH` (an IDE-only machine). A standing condition: recorded, never counted toward a source-failed recommendation, and it adds no `agent login` hint to a row another source read. |
+| `needs-login` | `cli_not_signed_in` | No Keychain item and no usable auth file (which includes Linux with no `security`), or HTTP 401/403. The action is `Run \`agent login\` in a terminal, then rerun /quotas`, or `cursor-agent login` when only that alias is on `PATH`. |
+| `unreachable` | `cli_store_unavailable` | The Keychain read failed for a reason other than "not found", or the auth file is not an owner-only regular file. |
+| `unreachable` | `cli_store_timeout` | The Keychain read did not answer before its bound (an unanswered prompt). Ledger status `timeout`. |
+| `unreadable` | `cli_token_malformed` | The value is empty or not a header-safe JWT. It is not sent. |
+| `rate-limited` | `http_429` | HTTP 429. |
+| `unreachable` | `http_<code>` or `curl_<exit>` | Any other non-200, or curl failed. |
+| `unreadable` | | HTTP 200 with no usable pool. Null usage, never zero. A failed `GetPlanInfo` does not do this: the usage figures still render. |
+
+`login_hint` is a nullable field on the final rows. When an earlier attempt for that account was `needs-login` and the row that won came from a different source, the hint is that earlier source's sign-in step. `status`, `source`, the figures, and `action` stay the winning row's. The hint is shown in `--json` and as a note under the table row. It is not written to history, last-known storage, or the ledger. Display only.
 
 ### Cursor observation route and the encrypted IDE token (Issue #1870)
 

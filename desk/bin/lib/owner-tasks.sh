@@ -3,9 +3,10 @@
 # desk (issue #2542). Sourced, never executed.
 #
 # The tasks live on GitHub, one list per repo, kept by owner-task.sh (issue
-# #2538; .claude/reference/owner-tasks.md). The desk only reads them: it runs
-# `owner-task.sh list --all-repos --json` and stores nothing, so there is no
-# second copy of the data.
+# #2538; .claude/reference/owner-tasks.md). This library only reads that
+# list. The desk's own copy, so snooze and priority work, is written by
+# task-items.sh (issue #2565); GitHub stays the source of truth for
+# done-with-proof.
 #
 # hq_owner_tasks_read JSON_VAR REASON_VAR
 #   On success returns 0 and puts, into JSON_VAR, a JSON array of the OPEN

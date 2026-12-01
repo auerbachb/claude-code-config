@@ -19,7 +19,7 @@ USAGE
   human-queue.sh untag ID WORD... [--json]
 
 ARGUMENTS
-  ID     any item id, for example D-43 or R-88 (d-43 is accepted)
+  ID     any item id: D-43, R-88, or a human task ht-1a2b3c4d (any case)
   WORD   a tag `tag` added (#PRD is prd, as there). Several words remove
          several tags.
   --json print the item's to-do fields after the call, as `tag --json`

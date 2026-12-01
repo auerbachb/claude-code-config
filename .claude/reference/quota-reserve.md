@@ -52,7 +52,11 @@ A confirmed Claude reserve crossing uses the same fresh weekly quota read to
 suggest the registered Claude launcher with the most room. The notice points
 from the stopped account to `/go-on --resume-options --target <launcher>`.
 That opens the read-only list with the existing manual commands or handoffs
-for that account. It never opens a session or queries a provider again. If all
+for that account. The notice and that list name each stopped thread's
+approximate context size, small or just-compacted threads first, and the
+notice says what a move re-reads at full price. The size is a local reading
+of the transcript tail. It does not change the guard, and a missing size does
+not delay the notice or a launch. It never opens a session or queries a provider again. If all
 compatible alternatives are known ineligible, the notice says none has room;
 missing, unreadable or stale evidence that could change the choice says
 "next account unknown." An unknown reading keeps the last confirmed notice

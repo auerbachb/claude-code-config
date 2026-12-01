@@ -185,24 +185,40 @@ fi
 
 ### Step 9c: Offer the inline run before the closing table
 
-A capture session **offers to run every open issue it filed, right here in this thread, via `/subagent`** — not by emitting a separate-thread chip. Make the offer **once per session**, after the last issue is filed and before the final table (Step 9). No auto-start: execution begins only on an explicit "yes" in chat.
+A capture session **offers to run every open issue it filed, right here in this thread, via `/subagent`** — not by emitting a separate-thread chip. The ordinary inline offer is made **once per session**, after the last issue is filed and before the final table (Step 9). No auto-start: execution begins only on an explicit "yes" in chat. The epic offer is made **once per qualifying parent**: declining one parent does not answer a different parent filed later.
 
-**Epic branch — run this gate first.** One case changes the offer: this session's own filing created a tracking parent (`create:doc-gate`) whose recorded scope plans more than five children or leaves some not yet cut, and at least one of its children is filed. The gate reads only the `epic_parent` selector (`session:state`) over this session's rows — never a title, label or keyword. It prints nothing for every other capture, and the rest of this step runs exactly as written.
+**Epic branch — run this gate first.** One case changes the offer: this session's own filing created a tracking parent (`create:doc-gate`) whose recorded scope plans more than five children or leaves some not yet cut, and at least one of its children is filed. The gate reads only the `epic_parent` selector (`session:state`) over this session's rows — never a title, label or keyword — and skips a parent `epic_declined_match` already declined. It prints nothing for every other capture, and the rest of this step runs exactly as written.
 
 <!-- test-anchor: issue-maker-epic-gate -->
 ```bash
 EPIC_GATE=$(jq -ec --arg repo "$REPO" "$MINE_DEF"'. as $root |
   [.issues[] | epic_parent | . as $p
-   | select(any($root.issues[]; (mine | (.chain.role // "") != "parent") and .chain.chain_id == $p.chain.chain_id))
-   | .number] as $parents |
-  {parents:$parents, offer:(if .epic_offer != null and .epic_offer.repository == $repo then .epic_offer else null end)}' "$LOG") \
+   | select(any($root.issues[]; (mine | (.chain.role // "") != "parent") and .chain.chain_id == $p.chain.chain_id))] as $qual |
+  [$qual[] | select(epic_declined_match($root) | not) | .number] as $parents |
+  {parents:$parents, qualifying:[$qual[].number],
+   declined_chain:(if $root.epic_offer != null and $root.epic_offer.repository == $repo and $root.epic_offer.state == "declined" then
+     ([$root.issues[] | select(same_repo and .number == $root.epic_offer.parent) | (.chain.chain_id // "")] | first // "")
+     else "" end),
+   offer:(if $root.epic_offer != null and $root.epic_offer.repository == $repo then $root.epic_offer else null end)}' "$LOG") \
   || { echo "ERROR: could not read $LOG for the epic gate; stop before the offer" >&2; exit 1; }
 EPIC_RECORDED=$(printf '%s' "$EPIC_GATE" | jq -r '.offer.parent // empty')
-if [ -n "$EPIC_RECORDED" ] && printf '%s' "$EPIC_GATE" | jq -e '.offer.state == "offered" and (.offer.parent as $p | .parents | index($p) | not)' >/dev/null; then
+if [ -n "$EPIC_RECORDED" ] && printf '%s' "$EPIC_GATE" | jq -e '.offer.state == "offered" and (.offer.parent as $p | .qualifying | index($p) | not)' >/dev/null; then
   # The parent was retracted or no longer qualifies: drop the unanswered offer.
-  set_log 'if .epic_offer.state != "offered" or .epic_offer.parent != ($p|tonumber) then error("epic offer changed") else .epic_offer = null end' --arg p "$EPIC_RECORDED" || exit 1
+  # The guard is this repository and this parent; it never clears another receipt.
+  set_log 'if .epic_offer == null or .epic_offer.repository != $repo or .epic_offer.state != "offered" or .epic_offer.parent != ($p|tonumber) then error("epic offer changed") else .epic_offer = null end' --arg repo "$REPO" --arg p "$EPIC_RECORDED" || exit 1
   EPIC_RECORDED=""
   EPIC_GATE=$(printf '%s' "$EPIC_GATE" | jq -c '.offer = null')
+fi
+if [ -n "$EPIC_RECORDED" ] && printf '%s' "$EPIC_GATE" | jq -e '.offer.state == "declined" and (.parents | length > 0)' >/dev/null; then
+  # A declined receipt yields only to a new undeclined qualifying parent.
+  DECLINED_CHAIN=$(printf '%s' "$EPIC_GATE" | jq -r '.declined_chain // empty')
+  set_log 'if .epic_offer == null or .epic_offer.repository != $repo or .epic_offer.state != "declined" or .epic_offer.parent != ($p|tonumber) then error("epic offer changed")
+    else .epic_declined = ((.epic_declined // []) as $d
+      | if any($d[]; .repository == $repo and (.parent == ($p|tonumber) or (($cid != "") and .chain_id == $cid))) then $d
+        else $d + [{repository:$repo, parent:($p|tonumber), chain_id:(if $cid == "" then null else $cid end), declined_at:$ts}] end)
+      | .epic_offer = null end' \
+    --arg repo "$REPO" --arg p "$EPIC_RECORDED" --arg cid "$DECLINED_CHAIN" --arg ts "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" || exit 1
+  EPIC_RECORDED=""
 fi
 if [ -n "$EPIC_RECORDED" ]; then
   printf 'EPIC_OFFER_STATE=%s PARENT=%s\n' "$(printf '%s' "$EPIC_GATE" | jq -r '.offer.state')" "$EPIC_RECORDED"
@@ -217,7 +233,7 @@ fi
 
 **Repo-wide cap (before the offer, for a single issue or batch).** Resolve `active-work-cap.sh` to the first executable of `$HOME/.claude/skills-worktree/.claude/scripts/active-work-cap.sh`, `$HOME/.claude/scripts/active-work-cap.sh`, or `.claude/scripts/active-work-cap.sh` — this repo may carry no `.claude/` directory. Read the census once per session; the default output line gives `CAP`, `ACTIVE`, and `FREE` together. Offer inline while `FREE > 0`; at `FREE == 0` **defer**, naming `{ACTIVE}/{CAP}` and the scope: `hand-off deferred — repo-wide active-work cap ({ACTIVE}/{CAP} in motion across all threads)`. If the script does not resolve, print `DEGRADED: active-work-cap.sh not found (checked all three paths) — offering inline without a repo-wide bound` and offer it anyway (the run applies its own ceiling; withholding it strands the issues). A **non-zero exit** from a script that did resolve means the count could not be read — treat it as `FREE = 0` and defer, naming the read failure rather than a fabricated count.
 
-**Offer stamp.** When the offer is emitted, generate a local offer token (e.g. `offer-$(date +%s%N)`) and write it into `chip_task_id` on every open issue the offer covers — this is what stops `/wave` or `/pm` from launching a second offer for work already covered. The stamp is **not** a `spawn_task` return; it is a locally-generated string. It is written through `runnable` — `mine` minus a tracking parent (`create:doc-gate`) — so it reaches only `$REPO`'s session-filed open rows that `/subagent` can run, and can never overwrite a token that belongs to another session's batch. A tracking parent is never offered, never stamped, and never sent in `INLINE_REQUEST` (`/subagent` refuses it as tracking-only); its children are offered like any chain.
+**Offer stamp.** When the offer is emitted, generate a local offer token (e.g. `offer-$(date +%s%N)`) and write it into `chip_task_id` on every open issue the offer covers — this is what stops `/wave` or `/pm` from launching a second offer for work already covered. The stamp is **not** a live card tool return; it is a locally-generated string. It is written through `runnable` — `mine` minus a tracking parent (`create:doc-gate`) — so it reaches only `$REPO`'s session-filed open rows that `/subagent` can run, and can never overwrite a token that belongs to another session's batch. A tracking parent is never offered, never stamped, and never sent in `INLINE_REQUEST` (`/subagent` refuses it as tracking-only); its children are offered like any chain. An ordinary offer, and the first epic offer of a session, stamp every `runnable` row. When a pending same-repository epic receipt is `offered`, the stamp writes that receipt's token instead: every `runnable` row when `scope_chain_id` is null, and only that chain's `runnable` rows when it is set.
 
 <!-- test-anchor: issue-maker-step9c-offer-stamp -->
 ```bash
@@ -226,7 +242,11 @@ if jq -e '(.reg_tid // "") != "" or .handoff_checkpoint != null or .inline_check
   exit 1
 fi
 OFFER_TOKEN="offer-$(date +%s%N)"
-set_log "$MINE_DEF"'if (.reg_tid // "") != "" or .handoff_checkpoint != null or .inline_checkpoint != null or .offer_accepted == true or .delivery_mode == "chip" or .delivery_mode == "chip-pending" or .delivery_mode == "chip-reserved" then error("reconcile existing execution receipt") else . end | .delivery_mode = "inline" | (.issues[] | runnable | .chip_task_id) = $tok' \
+set_log "$MINE_DEF"'if (.reg_tid // "") != "" or .handoff_checkpoint != null or .inline_checkpoint != null or .offer_accepted == true or .delivery_mode == "chip" or .delivery_mode == "chip-pending" or .delivery_mode == "chip-reserved" then error("reconcile existing execution receipt") else . end | .delivery_mode = "inline"
+  | if .epic_offer != null and .epic_offer.repository == $repo and .epic_offer.state == "offered" then
+      .epic_offer.offer_token as $recorded | .epic_offer.scope_chain_id as $cid
+      | (.issues[] | runnable | select($cid == null or ((.chain.chain_id // "") == $cid)) | .chip_task_id) = $recorded
+    else (.issues[] | runnable | .chip_task_id) = $tok end' \
   --arg tok "$OFFER_TOKEN" --arg repo "$REPO"
 ```
 
@@ -247,7 +267,7 @@ Say **yes** to run them now in this thread. Say **no** to leave them filed; you 
 
 In **rapid-fire mode**, use terser framing: *"Run {N} issue(s) inline — {TIER} ({MODEL}/{EFFORT})? [yes/no]"*; prepend the same applicable model step-up warning from Step 9b (including the Heavy-on-lower-tier recommendation), keeping it to one concise line. Rapid-fire trims commentary, never the pre-acceptance model/effort information
 
-**On yes — acceptance.** Explicit user acceptance is required. The guard below records an invocation intent, not success. Set `USER_ACCEPTED=true` only from the user's actual yes; a guard's exit0 never authorizes marking execution accepted.
+**On yes — acceptance.** Explicit user acceptance is required. The guard below records an invocation intent, not success. Set `USER_ACCEPTED=true` only from the user's actual yes; a guard's exit0 never authorizes marking execution accepted. A same-repository epic receipt in state `inline` with a non-null `scope_chain_id` snapshots only the runnable rows on that chain; otherwise the snapshot is every `runnable` row.
 
 ```bash
 [ "${USER_ACCEPTED:-false}" = true ] || { echo "HOLD: explicit inline acceptance required" >&2; exit 1; }
@@ -256,7 +276,10 @@ if jq -e '(.reg_tid // "") != "" or .handoff_checkpoint != null or .inline_check
   exit 1
 fi
 INLINE_ATTEMPT_ID="inline-$(date -u +%s)-$$-$RANDOM-$RANDOM"
-set_log "$MINE_DEF"'if (.reg_tid // "") != "" or .handoff_checkpoint != null or .inline_checkpoint != null or .offer_accepted == true or .delivery_mode == "chip" or .delivery_mode == "chip-pending" or .delivery_mode == "chip-reserved" then error("reconcile existing execution receipt") else . end | [.issues[] | runnable | .number] as $covered |
+set_log "$MINE_DEF"'if (.reg_tid // "") != "" or .handoff_checkpoint != null or .inline_checkpoint != null or .offer_accepted == true or .delivery_mode == "chip" or .delivery_mode == "chip-pending" or .delivery_mode == "chip-reserved" then error("reconcile existing execution receipt") else . end
+  | (if .epic_offer != null and .epic_offer.repository == $repo and .epic_offer.state == "inline" and (.epic_offer.scope_chain_id // "") != ""
+     then .epic_offer.scope_chain_id as $cid | [.issues[] | runnable | select((.chain.chain_id // "") == $cid) | .number]
+     else [.issues[] | runnable | .number] end) as $covered |
   if ($covered|length)==0 then error("no session issues") else
   .inline_checkpoint = {attempt_id:$attempt,state:"invocation-pending", repository:$repo, issues:$covered} end' --arg repo "$REPO" --arg attempt "$INLINE_ATTEMPT_ID" || exit 1
 printf 'INLINE_REQUEST=%s\n' "$(jq -c '.inline_checkpoint' "$LOG")"
@@ -301,7 +324,7 @@ A capture session ends with exactly one of **five** outcomes for its filed issue
 2. **deferred offer** — the repo-wide cap left no headroom (`FREE == 0`, or the count could not be read);
 3. **inline-run offer (DEGRADED)** — active-work-cap.sh did not resolve; offer is still made without a repo-wide bound (a single inline run applies its own ceiling);
 4. **on-request hand-off only** — the user explicitly asked for a chip instead of the inline path;
-5. **epic offer** — the epic gate above printed a parent: `create:epic-offer` recommends a new `/pm epic #N` thread and keeps outcome 1 as the second choice (or, with an epic already bound in this repo, recommends outcome 1).
+5. **epic offer** — the epic gate above printed a parent: `create:epic-offer` recommends a new `/pm epic #N` thread and keeps outcome 1 as the second choice (or, when this parent is already bound or its binding is unreadable, recommends outcome 1).
 
 Outcome 2 defers the offer, never the issues: every issue is still filed, logged, and its URL still printed. Say so in one line and give the retry:
 

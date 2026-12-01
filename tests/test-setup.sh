@@ -1,7 +1,8 @@
 #!/bin/bash
 # test-setup.sh — Automated test suite for setup.sh and setup-skills-worktree.sh
-# Runs 7 test scenarios validating fresh install, idempotency, settings merge,
-# hook migration, symlink recovery, hook resolution, and from-scratch creation.
+# Runs the setup scenarios: fresh install, idempotency, settings merge,
+# hook migration, symlink recovery, hook resolution, from-scratch creation,
+# stale-hook pruning, user-owned skill links, and a zero-byte settings file.
 #
 # Usage: bash tests/test-setup.sh  (or via Docker entrypoint)
 # Exit code: 0 = all pass, 1 = any fail
@@ -97,6 +98,8 @@ test_1_fresh_install() {
   assert "No placeholder paths in settings.json" "! grep -q '/path/to/' '$HOME/.claude/settings.json'"
   # Graphite retired 2026-11-03 (#1889): a fresh install seeds none of its plugins.
   assert "Graphite plugins not seeded" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert 'claude-code-graphite' not in d.get('extraKnownMarketplaces',{}) and not any('graphite' in k for k in d.get('enabledPlugins',{}))\""
+  assert "Fresh install seeds model sonnet" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d.get('model') == 'sonnet', d.get('model')\""
+  assert "Fresh install seeds sub-agent fallback haiku" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d.get('env', {}).get('CLAUDE_CODE_SUBAGENT_MODEL') == 'haiku', d.get('env')\""
 }
 
 # ── Test 2: Idempotent re-run ────────────────────────────────────────────────
@@ -149,9 +152,11 @@ path = '$HOME/.claude/settings.json'
 with open(path) as f:
     data = json.load(f)
 
-data['model'] = 'sonnet'
+# Owner values must differ from the seeded defaults (sonnet / haiku). An
+# overwrite with the template would otherwise still satisfy the assertion.
+data['model'] = 'opus'
 data['permissions'] = {'allow': ['Read']}
-data['env'] = {'CUSTOM_VAR': 'keep_me', 'ANOTHER': 'also_keep'}
+data['env'] = {'CUSTOM_VAR': 'keep_me', 'ANOTHER': 'also_keep', 'CLAUDE_CODE_SUBAGENT_MODEL': 'opus'}
 data['extraKnownMarketplaces'] = {'test': True}
 # Remove a template-provided key to test that setup.sh re-seeds it
 data.pop('permissions', None)
@@ -167,7 +172,8 @@ with open(path, 'w') as f:
   assert "setup.sh exits 0" "[ $exit_code -eq 0 ]"
 
   # Check preserved keys
-  assert "model key preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['model'] == 'sonnet', f'got {d[\\\"model\\\"]}'\""
+  assert "model key preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['model'] == 'opus', f'got {d[\\\"model\\\"]}'\""
+  assert "env.CLAUDE_CODE_SUBAGENT_MODEL preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['env']['CLAUDE_CODE_SUBAGENT_MODEL'] == 'opus', d['env'].get('CLAUDE_CODE_SUBAGENT_MODEL')\""
   assert "permissions key re-seeded" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert 'permissions' in d, 'permissions not re-seeded'\""
   assert "env.CUSTOM_VAR preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['env']['CUSTOM_VAR'] == 'keep_me'\""
   assert "env.ANOTHER preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['env']['ANOTHER'] == 'also_keep'\""
@@ -581,6 +587,28 @@ test_9_user_owned_skill_symlinks() {
   # Cleanup happens via the RETURN trap registered above.
 }
 
+# ── Test 10: Zero-byte settings.json ─────────────────────────────────────────
+
+test_10_zero_byte_settings() {
+  section "Test 10: Zero-byte settings.json is backed up and seeded"
+
+  clean_slate
+  mkdir -p "$HOME/.claude"
+  : > "$HOME/.claude/settings.json"
+  assert "settings file starts empty" "[ ! -s '$HOME/.claude/settings.json' ]"
+
+  local output
+  output=$(run_setup)
+  local exit_code=$?
+
+  assert "setup.sh exits 0" "[ $exit_code -eq 0 ]"
+  assert "setup reports the backup" "grep -q 'Backed up to' <<<\"\$output\""
+  assert "invalid settings backed up" "[ -f '$HOME/.claude/settings.json.bak' ]"
+  assert "backup is the zero-byte original" "[ ! -s '$HOME/.claude/settings.json.bak' ]"
+  assert "zero-byte install seeds model sonnet" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d.get('model') == 'sonnet', d.get('model')\""
+  assert "zero-byte install seeds sub-agent fallback haiku" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d.get('env', {}).get('CLAUDE_CODE_SUBAGENT_MODEL') == 'haiku', d.get('env')\""
+}
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 echo ""
@@ -599,6 +627,7 @@ test_6_hooks_resolve
 test_7_no_settings_json
 test_8_stale_hook_pruned
 test_9_user_owned_skill_symlinks
+test_10_zero_byte_settings
 
 # ── Summary ──────────────────────────────────────────────────────────────────
 

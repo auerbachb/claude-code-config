@@ -650,9 +650,43 @@ run add cursor quitter@example.com
 check_eq "$RC" "1" "add cursor against a signed-out IDE exits 1"
 check_eq "$(account_count)" "READ-ERROR" "and nothing is registered"
 check_contains "$OUT" "not signed in" "the message says the IDE is not signed in"
+check_contains "$OUT" "Run \`agent login\`" "signed-out guidance names agent login first"
 check_contains "$OUT" "open the Cursor IDE and sign in" \
-  "and gives the only instruction that can fix it"
+  "and still names the IDE alternative"
 CURSOR_DB_UNDER_TEST=""
+
+# A CLI login is enough. The IDE store is signed out, and the probe must not
+# ask security(1) for the password value.
+new_case "cursor-cli-only"
+CURSOR_DB_UNDER_TEST="$CURSOR_DB_SIGNED_OUT"
+printf 'cursor-access-token\n' >> "$STUB_KEYCHAIN_DB"
+run add cursor cli-only@example.com
+check_eq "$RC" "0" "a CLI-only login registers Cursor with no IDE token"
+check_contains "$OUT" "Cursor CLI" "add says the CLI login was found"
+check_eq "$(status_of cli-only@example.com cursor)" "ok" "list treats the CLI login as signed in"
+check_contains "$(detail_of cli-only@example.com cursor)" "Cursor CLI is signed in" "the note names the CLI login"
+run list
+check_contains "$OUT" "sources: cli,ide-token,browser" "list shows the default cli,ide-token,browser order"
+
+new_case "cursor-cli-auth-file"
+CURSOR_DB_UNDER_TEST="$CURSOR_DB_SIGNED_OUT"
+printf '{}\n' > "$CASE_DIR/auth.json"
+chmod 600 "$CASE_DIR/auth.json"
+export AI_QUOTAS_CURSOR_CLI_AUTH_FILE="$CASE_DIR/auth.json"
+run add cursor file-only@example.com
+unset AI_QUOTAS_CURSOR_CLI_AUTH_FILE
+check_eq "$RC" "0" "an auth.json file registers Cursor without an IDE token"
+check_contains "$OUT" "Cursor CLI" "add names the file login"
+
+# A loose auth file is what the reader calls unreadable, so setup must not call it signed in.
+new_case "cursor-cli-auth-file-loose"
+CURSOR_DB_UNDER_TEST="$CURSOR_DB_SIGNED_OUT"
+printf '{}\n' > "$CASE_DIR/auth.json"
+chmod 644 "$CASE_DIR/auth.json"
+export AI_QUOTAS_CURSOR_CLI_AUTH_FILE="$CASE_DIR/auth.json"
+run add cursor loose-file@example.com
+unset AI_QUOTAS_CURSOR_CLI_AUTH_FILE
+check_eq "$RC" "1" "a group-readable auth.json does not register Cursor as signed in"
 
 # Nothing about the IDE store may reach the tool's output or the config. The
 # fixture token is token-shaped, so this is a real detector rather than a
@@ -1771,6 +1805,14 @@ mv "$CASE_DIR/bad-config" "$CONFIG"
 run list
 check_eq "$RC" "5" "setup validator refuses wrong-type source order"
 
+new_case "cursor-cli-sources"
+run add cursor src-cursor@example.com
+run sources src-cursor@example.com cli,browser
+check_eq "$RC" "0" "cursor accepts a cli,browser source order"
+check_eq "$(jq -r '.accounts[0].sources|join(",")' "$CONFIG")" "cli,browser" "the cli order is stored"
+run sources src-cursor@example.com cli,nope
+check_eq "$RC" "3" "an unknown cursor source is rejected"
+
 new_case "source-label-edge-cases"
 run add codex threshold --no-login
 run sources threshold http,app-server
@@ -2406,6 +2448,294 @@ check_eq "$RC" "0" "remove exits 0"
 check_eq "$([[ -e "$LK_SETUP_DIR/codex--report@example.com.json" ]] && echo present || echo gone)" "gone" \
   "remove clears that account's saved readings, so a reused label starts clean"
 unset AI_QUOTAS_LAST_KNOWN_DIR
+
+# --- 17. adopt an existing signed-in folder (#2630) --------------------------
+#
+# The folder is outside the profile root and already holds a credential marker.
+# add --adopt records that path and must not launch a login or copy the marker
+# into the registry. An empty folder is refused with the registry unchanged.
+# remove leaves the folder on disk.
+
+new_case "adopt-marker"
+CLAUDE_DIR="$CASE_DIR/signed-in/claude-work"
+CODEX_DIR="$CASE_DIR/signed-in/codex-work"
+mkdir -p "$CLAUDE_DIR" "$CODEX_DIR"
+printf '{"claudeAiOauth":{"accessToken":"%s","expiresAt":1893456000000}}\n' "$FIXTURE_SECRET" > "$CLAUDE_DIR/.credentials.json"
+printf '{"tokens":{"access_token":"%s","account_id":"acct-123"}}\n' "$FIXTURE_SECRET" > "$CODEX_DIR/auth.json"
+: > "$STUB_CALL_LOG"
+run add claude adopt-c@example.com --nick "Claude Adopt" --adopt "$CLAUDE_DIR"
+check_eq "$RC" "0" "adopting a claude folder that holds a credential exits 0"
+check_contains "$OUT" "no sign-in was opened" "and says no sign-in was opened"
+check_eq "$(jq -r '.accounts[0].profile_dir' "$CONFIG")" "$CLAUDE_DIR" "the claude profile_dir is the adopted path"
+check_eq "$(jq -r '.accounts[0].profile_origin' "$CONFIG")" "adopted" "the claude row is marked adopted"
+check_eq "$(status_of adopt-c@example.com claude)" "ok" "list shows the adopted claude account as ok"
+if [[ ! -s "$STUB_CALL_LOG" ]]; then ok "adopting claude launches no login"; else bad "adopting claude launched a login: $(cat "$STUB_CALL_LOG")"; fi
+if [[ ! -d "$PROFILES/adopt-c@example.com" ]]; then ok "adopting claude creates no placeholder profile"; else bad "adopting claude created a placeholder"; fi
+run add codex adopt-x@example.com --nick "Codex Adopt" --adopt "$CODEX_DIR"
+check_eq "$RC" "0" "adopting a codex folder that holds a credential exits 0"
+check_eq "$(jq -r '.accounts[] | select(.provider=="codex") | .profile_dir' "$CONFIG")" "$CODEX_DIR" "the codex profile_dir is the adopted path"
+check_eq "$(status_of adopt-x@example.com codex)" "ok" "list shows the adopted codex account as ok"
+run list
+check_contains "$OUT" "$CLAUDE_DIR" "text list shows the adopted claude path"
+check_contains "$OUT" "$CODEX_DIR" "text list shows the adopted codex path"
+check_not_contains "$(cat "$CONFIG")" "$FIXTURE_SECRET" "the adopted credential value never reaches the registry"
+check_not_contains "$OUT" "$FIXTURE_SECRET" "list never prints the adopted credential"
+
+# Prompt path: a non-terminal is forced interactive and the path is the answer.
+PROMPT_DIR="$CASE_DIR/signed-in/claude-prompt"
+mkdir -p "$PROMPT_DIR"
+printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' "$FIXTURE_SECRET" > "$PROMPT_DIR/.credentials.json"
+PROMPT_OUT="$(printf '%s\n' "$PROMPT_DIR" | \
+  HOME="$CASE_DIR/home" AI_QUOTAS_CONFIG="$CONFIG" AI_QUOTAS_PROFILE_ROOT="$PROFILES" \
+  AI_QUOTAS_PLATFORM=Linux AI_QUOTAS_ADOPT_INTERACTIVE=1 \
+  AI_QUOTAS_CLAUDE_BIN="$BIN/claude-file" AI_QUOTAS_CODEX_BIN="$BIN/codex-file" \
+  AI_QUOTAS_SECURITY_BIN="$BIN/security" \
+  "$SCRIPT" add claude prompt@example.com 2>&1)" && PROMPT_RC=0 || PROMPT_RC=$?
+check_eq "$PROMPT_RC" "0" "the adopt prompt accepts a path"
+check_contains "$PROMPT_OUT" "Paste its path" "the prompt offers an existing folder"
+check_eq "$(jq -r '.accounts[] | select(.label=="prompt@example.com") | .profile_dir' "$CONFIG")" "$PROMPT_DIR" "the prompted path is recorded"
+check_not_contains "$PROMPT_OUT" "$FIXTURE_SECRET" "the prompt path prints no credential"
+
+new_case "adopt-empty"
+EMPTY="$CASE_DIR/empty-folder"
+mkdir -p "$EMPTY"
+CODEX_BIN_UNDER_TEST="$BIN/codex-nothing"
+run add codex empty@example.com --adopt "$EMPTY"
+check_eq "$RC" "1" "adopting an empty folder exits 1"
+check_contains "$OUT" "no credential" "the refusal says there is no credential"
+check_contains "$OUT" "nothing was registered" "and that nothing was registered"
+if [[ ! -e "$CONFIG" ]]; then ok "a refused adopt leaves no registry"; else bad "a refused adopt wrote a registry"; fi
+if [[ ! -e "$EMPTY/auth.json" && -d "$EMPTY" ]]; then ok "a refused adopt leaves the empty folder unchanged"; else bad "a refused adopt changed the empty folder"; fi
+run add claude also-empty@example.com --adopt "$CASE_DIR/no-such-folder"
+check_eq "$RC" "1" "adopting a missing folder exits 1"
+if [[ ! -e "$CONFIG" ]]; then ok "a missing folder still leaves no registry"; else bad "a missing folder wrote a registry"; fi
+CODEX_BIN_UNDER_TEST=""
+run add cursor ide@example.com --adopt "$EMPTY"
+check_eq "$RC" "3" "--adopt on cursor is refused"
+run add claude both@example.com --adopt "$EMPTY" --no-login
+check_eq "$RC" "3" "--adopt and --no-login cannot be combined"
+
+new_case "adopt-remove"
+KEEP="$CASE_DIR/keep/codex"
+mkdir -p "$KEEP"
+printf '{"tokens":{"access_token":"%s"}}\n' "$FIXTURE_SECRET" > "$KEEP/auth.json"
+cp "$KEEP/auth.json" "$CASE_DIR/auth-before"
+run add codex keep@example.com --adopt "$KEEP"
+check_eq "$RC" "0" "setup: an adopted codex account to remove"
+run remove keep@example.com codex
+check_eq "$RC" "0" "remove of an adopted account exits 0"
+check_contains "$OUT" "left in place" "remove says the profile was left in place"
+check_eq "$(account_count)" "0" "the registry row is gone"
+if cmp -s "$KEEP/auth.json" "$CASE_DIR/auth-before"; then ok "remove leaves the adopted folder and its credential file on disk"; else bad "remove changed the adopted folder"; fi
+
+new_case "adopt-switch"
+run add claude holder@example.com --no-login
+check_eq "$RC" "0" "an empty placeholder is registered"
+PLACEHOLDER="$PROFILES/holder@example.com/claude"
+if [[ -d "$PLACEHOLDER" ]]; then ok "the placeholder directory exists"; else bad "the placeholder directory was not created"; fi
+SWITCH="$CASE_DIR/switch/claude"
+mkdir -p "$SWITCH"
+printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' "$FIXTURE_SECRET" > "$SWITCH/.credentials.json"
+: > "$STUB_CALL_LOG"
+run add claude holder@example.com --adopt "$SWITCH"
+check_eq "$RC" "0" "an empty placeholder can be pointed at an adopted folder"
+check_eq "$(jq -r '.accounts[0].profile_dir' "$CONFIG")" "$SWITCH" "the registry now stores the adopted path"
+check_eq "$(jq -r '.accounts[0].profile_origin' "$CONFIG")" "adopted" "the switched row is marked adopted"
+check_eq "$(status_of holder@example.com)" "ok" "the switched account lists as ok"
+if [[ -d "$PLACEHOLDER" ]]; then ok "switching leaves the empty placeholder on disk"; else bad "switching deleted the placeholder"; fi
+if [[ ! -s "$STUB_CALL_LOG" ]]; then ok "switching launches no login"; else bad "switching launched a login"; fi
+# A live login is not retargeted.
+run add claude busy@example.com
+check_eq "$RC" "0" "setup: a signed-in managed account"
+BUSY_DIR="$(jq -r '.accounts[] | select(.label=="busy@example.com") | .profile_dir' "$CONFIG")"
+BUSY_TARGET="$CASE_DIR/other-signed/claude"
+mkdir -p "$BUSY_TARGET"
+printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' "$FIXTURE_SECRET" > "$BUSY_TARGET/.credentials.json"
+run add claude busy@example.com --adopt "$BUSY_TARGET"
+check_eq "$RC" "3" "a signed-in account is not retargeted"
+check_contains "$OUT" "already signed in" "the refusal says it is already signed in"
+check_eq "$(jq -r '.accounts[] | select(.label=="busy@example.com") | .profile_dir' "$CONFIG")" "$BUSY_DIR" "its profile_dir is unchanged"
+
+new_case "adopt-actions"
+LIVE="$CASE_DIR/live/claude"
+mkdir -p "$LIVE"
+printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' "$FIXTURE_SECRET" > "$LIVE/.credentials.json"
+cp "$LIVE/.credentials.json" "$CASE_DIR/live-before"
+run add claude live@example.com --nick "Claude Live" --adopt "$LIVE"
+check_eq "$RC" "0" "setup: an adopted account for the other actions"
+run doctor
+check_eq "$RC" "0" "doctor exits 0 for an adopted folder"
+check_contains "$OUT" "custom" "doctor reports the adopted path as custom"
+run doctor --json
+check_contains "$OUT" "outside label/provider layout" "the finding says the path is outside the managed layout"
+run repair-layout claude
+check_eq "$RC" "0" "repair does not treat an adopted folder as a mismatch"
+check_contains "$OUT" "Nothing to repair" "and says there is nothing to repair"
+if cmp -s "$LIVE/.credentials.json" "$CASE_DIR/live-before"; then ok "repair leaves the adopted folder untouched"; else bad "repair changed the adopted folder"; fi
+run launchers
+check_eq "$RC" "0" "launchers accepts an adopted account"
+check_contains "$OUT" "claude-live" "the launcher is named from the nickname"
+LIST_PATH="$(HOME="$CASE_DIR/home" AI_QUOTAS_CONFIG="$CONFIG" AI_QUOTAS_PROFILE_ROOT="$PROFILES" \
+  AI_QUOTAS_PLATFORM=Linux AI_QUOTAS_CLAUDE_BIN="$BIN/claude-file" AI_QUOTAS_SECURITY_BIN="$BIN/security" \
+  "$SCRIPT" list --json | jq -r '.[] | select(.label=="live@example.com") | .profile_dir')"
+check_eq "$LIST_PATH" "$LIVE" "launchers' by-label lookup sees the adopted path"
+PRIMARY="$CASE_DIR/primary-claude"
+mkdir -p "$PRIMARY"
+printf '{}\n' > "$CASE_DIR/primary-claude.json"
+export AI_QUOTAS_PRIMARY_CLAUDE_DIR="$PRIMARY" AI_QUOTAS_PRIMARY_CLAUDE_JSON="$CASE_DIR/primary-claude.json"
+run share-config live@example.com claude
+check_eq "$RC" "3" "share-config refuses an adopted folder outside the profile root"
+check_contains "$OUT" "outside the profile root" "and says it is outside the profile root"
+check_contains "$OUT" "left untouched" "and says the folder was left untouched"
+if cmp -s "$LIVE/.credentials.json" "$CASE_DIR/live-before"; then ok "share-config leaves the adopted credential file untouched"; else bad "share-config changed the adopted folder"; fi
+unset AI_QUOTAS_PRIMARY_CLAUDE_DIR AI_QUOTAS_PRIMARY_CLAUDE_JSON
+: > "$STUB_CALL_LOG"
+run relogin live@example.com claude
+check_eq "$RC" "0" "relogin against an adopted folder exits 0"
+check_contains "$(cat "$STUB_CALL_LOG")" "$LIVE" "relogin runs the login in the adopted folder"
+if [[ ! -d "$PROFILES/live@example.com" ]]; then ok "relogin does not create a managed profile for an adopted account"; else bad "relogin created a managed profile"; fi
+EXPORT="$CASE_DIR/adopt-export.json"
+run export --out "$EXPORT"
+check_eq "$RC" "0" "export of an adopted account exits 0"
+check_eq "$(jq -r '.accounts[0].login.adopted' "$EXPORT")" "true" "export records that the account was adopted"
+check_eq "$(jq -r '.accounts[0] | has("profile_dir")' "$EXPORT")" "false" "export still carries no profile path"
+check_not_contains "$(cat "$EXPORT")" "$FIXTURE_SECRET" "export carries no credential value"
+check_not_contains "$(cat "$EXPORT")" "$LIVE" "export carries no adopted path"
+SAVED="$CASE_DIR/registry-before-import.json"
+cp "$CONFIG" "$SAVED"
+rm -f "$CONFIG"
+: > "$STUB_CALL_LOG"
+run import "$EXPORT"
+check_eq "$RC" "0" "import of an adopted account exits 0"
+check_contains "$OUT" "--adopt <folder>" "import tells you to point the account at the folder"
+check_contains "$OUT" "needs you" "and does not start a sign-in"
+if [[ ! -s "$STUB_CALL_LOG" ]]; then ok "import of an adopted account starts no login"; else bad "import started a login: $(cat "$STUB_CALL_LOG")"; fi
+run add claude live@example.com --adopt "$LIVE"
+check_eq "$RC" "0" "the imported placeholder can be switched to the adopted folder"
+check_eq "$(jq -r '.accounts[0].profile_dir' "$CONFIG")" "$LIVE" "the imported account now uses the adopted path"
+check_eq "$(status_of live@example.com)" "ok" "and lists as ok"
+rm -f "$LIVE/.credentials.json"
+run list
+check_eq "$(status_of live@example.com)" "needs-login" "a lapsed adopted login lists as needs-login"
+check_contains "$OUT" "relogin live@example.com claude" "and names the one-line command for that account"
+check_not_contains "$OUT" "$FIXTURE_SECRET" "the lapsed listing prints no credential"
+cp "$SAVED" "$CONFIG"
+
+new_case "adopt-keychain"
+PLATFORM_UNDER_TEST="Darwin"
+KC_DIR="$CASE_DIR/keychain-claude"
+mkdir -p "$KC_DIR"
+KC_SERVICE="$(python3 -c 'import hashlib,sys,unicodedata
+raw=unicodedata.normalize("NFC", sys.argv[1]).encode()
+print("Claude Code-credentials-"+hashlib.sha256(raw).hexdigest()[:8])' "$KC_DIR")"
+printf '%s\n' "$KC_SERVICE" >> "$STUB_KEYCHAIN_DB"
+: > "$STUB_SECURITY_VALUE_REQUESTS"
+run add claude key@example.com --adopt "$KC_DIR"
+check_eq "$RC" "0" "adopting a macOS folder with a bound Keychain item exits 0"
+check_eq "$(status_of key@example.com)" "ok" "the keychain-backed adopted account lists as ok"
+check_eq "$(service_of key@example.com)" "$KC_SERVICE" "the derived service name is recorded"
+if [[ ! -s "$STUB_SECURITY_VALUE_REQUESTS" ]]; then ok "adopting a Keychain item never requests the value"; else bad "adopting requested a Keychain value"; fi
+check_not_contains "$(cat "$CONFIG")" "$FIXTURE_SECRET" "a keychain adopt stores no credential value"
+# No item: refused, registry unchanged.
+: > "$STUB_KEYCHAIN_DB"
+BEFORE="$(cat "$CONFIG")"
+run add claude other-key@example.com --adopt "$KC_DIR"
+check_eq "$RC" "1" "a Claude folder with no file and no Keychain item is refused"
+check_eq "$(cat "$CONFIG")" "$BEFORE" "and the registry is unchanged"
+PLATFORM_UNDER_TEST="Linux"
+
+# /quotas reads the adopted folders. Curl and the provider CLIs are stubs, so
+# the figures come from the adopted path and nowhere else.
+new_case "adopt-reader"
+READ_CLAUDE="$CASE_DIR/reader/claude"
+READ_CODEX="$CASE_DIR/reader/codex"
+mkdir -p "$READ_CLAUDE" "$READ_CODEX"
+printf '{"claudeAiOauth":{"accessToken":"%s","expiresAt":1893456000000}}\n' "$FIXTURE_SECRET" > "$READ_CLAUDE/.credentials.json"
+printf '{"tokens":{"access_token":"%s","account_id":"acct-adopt"}}\n' "$FIXTURE_SECRET" > "$READ_CODEX/auth.json"
+run add claude read-c@example.com --adopt "$READ_CLAUDE"
+check_eq "$RC" "0" "reader setup: adopted claude"
+run add codex read-x@example.com --adopt "$READ_CODEX"
+check_eq "$RC" "0" "reader setup: adopted codex"
+run sources read-x@example.com http codex
+check_eq "$RC" "0" "the codex account reads through the HTTP source"
+READER_BIN="$CASE_DIR/reader-bin"
+mkdir -p "$READER_BIN"
+cat > "$READER_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+out=""
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -D|-w|-H|--max-time) shift 2 ;;
+    -K) shift; [[ "${1:-}" == "-" ]] && shift ;;
+    -sS|-s) shift ;;
+    http*|https*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+cat >/dev/null
+printf '%s\n' "$url" >> "${STUB_READER_CURL_LOG:-/dev/null}"
+case "$url" in
+  *anthropic*) cat "$STUB_ANTHROPIC_BODY" > "$out"; printf '200' ;;
+  *chatgpt*|*wham*) cat "$STUB_CHATGPT_BODY" > "$out"; printf '200' ;;
+  *) echo "stub curl unexpected url: ${url}" >&2; exit 92 ;;
+esac
+EOF
+cat > "$READER_BIN/claude" <<'EOF'
+#!/usr/bin/env bash
+printf '2.1.312 (Claude Code)\n'
+exit 0
+EOF
+cat > "$READER_BIN/codex" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_READER_CODEX_LOG:-/dev/null}"
+exit 1
+EOF
+chmod +x "$READER_BIN/curl" "$READER_BIN/claude" "$READER_BIN/codex"
+WEEK_RESET="2027-06-01T00:00:00Z"
+jq -n --arg week "$WEEK_RESET" '{seven_day: {utilization: 64, resets_at: $week}, five_hour: {utilization: 12, resets_at: $week}}' > "$CASE_DIR/anthropic.json"
+jq -n '{plan_type: "pro", rate_limit: {primary_window: {used_percent: 71, limit_window_seconds: 604800, reset_at: 1810000000}}}' > "$CASE_DIR/wham.json"
+export STUB_READER_CURL_LOG="$CASE_DIR/reader-curl.log" STUB_ANTHROPIC_BODY="$CASE_DIR/anthropic.json" STUB_CHATGPT_BODY="$CASE_DIR/wham.json"
+export STUB_READER_CODEX_LOG="$CASE_DIR/reader-codex.log"
+: > "$STUB_READER_CURL_LOG"
+READER="$ROOT/.claude/scripts/ai-quotas.sh"
+READER_OUT="$(HOME="$CASE_DIR/home" \
+  AI_QUOTAS_CONFIG="$CONFIG" \
+  AI_QUOTAS_PLATFORM=Linux \
+  AI_QUOTAS_CURL_BIN="$READER_BIN/curl" \
+  AI_QUOTAS_CLAUDE_BIN="$READER_BIN/claude" \
+  AI_QUOTAS_CODEX_BIN="$READER_BIN/codex" \
+  AI_QUOTAS_SECURITY_BIN="$BIN/security" \
+  AI_QUOTAS_HISTORY="$CASE_DIR/history.jsonl" \
+  AI_QUOTAS_LAST_KNOWN_DIR="$CASE_DIR/last-known" \
+  AI_QUOTAS_HTTP_TIMEOUT=5 \
+  "$READER" --json 2>"$CASE_DIR/reader.err")" && READER_RC=0 || READER_RC=$?
+check_eq "$READER_RC" "0" "/quotas reads adopted accounts (exit 0)"
+check_eq "$(printf '%s' "$READER_OUT" | jq -r '.rows[] | select(.provider=="claude" and .label=="read-c@example.com" and .window=="7-day") | .status')" "ok" "the adopted claude folder is read as ok"
+check_eq "$(printf '%s' "$READER_OUT" | jq -r '.rows[] | select(.provider=="claude" and .label=="read-c@example.com" and .window=="7-day") | .used_pct')" "64" "the adopted claude folder supplies its usage figure"
+check_eq "$(printf '%s' "$READER_OUT" | jq -r '.rows[] | select(.provider=="codex" and .label=="read-x@example.com" and .window=="7-day") | .status')" "ok" "the adopted codex folder is read as ok"
+check_eq "$(printf '%s' "$READER_OUT" | jq -r '.rows[] | select(.provider=="codex" and .label=="read-x@example.com" and .window=="7-day") | .used_pct')" "71" "the adopted codex folder supplies its usage figure"
+check_not_contains "$READER_OUT" "$FIXTURE_SECRET" "/quotas does not print the adopted credential"
+check_contains "$(cat "$STUB_READER_CURL_LOG")" "api.anthropic.com" "the claude read used the usage endpoint"
+# Lapsed login: the tracker names the account and the one-line command.
+rm -f "$READ_CLAUDE/.credentials.json"
+LAPSED="$(HOME="$CASE_DIR/home" \
+  AI_QUOTAS_CONFIG="$CONFIG" \
+  AI_QUOTAS_PLATFORM=Linux \
+  AI_QUOTAS_CURL_BIN="$READER_BIN/curl" \
+  AI_QUOTAS_CLAUDE_BIN="$READER_BIN/claude" \
+  AI_QUOTAS_CODEX_BIN="$READER_BIN/codex" \
+  AI_QUOTAS_SECURITY_BIN="$BIN/security" \
+  AI_QUOTAS_HISTORY="$CASE_DIR/history.jsonl" \
+  AI_QUOTAS_LAST_KNOWN_DIR="$CASE_DIR/last-known" \
+  AI_QUOTAS_HTTP_TIMEOUT=5 \
+  "$READER" --json 2>>"$CASE_DIR/reader.err")" && LAPSED_RC=0 || LAPSED_RC=$?
+check_eq "$LAPSED_RC" "0" "a lapsed adopted login still produces a report"
+check_eq "$(printf '%s' "$LAPSED" | jq -r '.rows[] | select(.provider=="claude" and .label=="read-c@example.com") | .status' | head -n 1)" "needs-login" "the lapsed claude account is needs-login"
+check_contains "$LAPSED" "/quotas-setup relogin read-c@example.com claude" "and the report gives the one-line command for that account"
+check_not_contains "$LAPSED" "$FIXTURE_SECRET" "the lapsed report prints no credential"
+unset STUB_READER_CURL_LOG STUB_ANTHROPIC_BODY STUB_CHATGPT_BODY STUB_READER_CODEX_LOG
 
 # --- summary -----------------------------------------------------------------
 

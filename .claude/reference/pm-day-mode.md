@@ -21,6 +21,10 @@ What none of them supplied is **a reason for the thread to still be running in t
 
 Day mode adds exactly two things: **between-turn persistence**, and **a contract for when to stop**. It is a composition layer, not new capability. Every gate that governed a `/pm` turn governs a day tick unchanged — claims, overlap chains, the 3–4 pipeline ceiling, the repo-wide cap, the too-big partition, #1193 decomposition, and the human refill pause.
 
+### Epic scope on a tick
+
+A tick runs in the session that armed the loop and restores through `shared:epic`'s Restore block, the same read refill uses. That restores this session's slot (`.repos[<key>].epics[<session>]`), including after compaction, when the session id is unchanged. A tick with no usable session id follows the `no-session-id` rule: it pauses when any epic is bound and otherwise has no epic. It never widens to the whole backlog to get past a binding it cannot read. `refill.scope` stays per repository. The tick intersects it with this session's open children; it does not keep a second copy of the epic.
+
 ## The tick, and why it borrows rather than invents
 
 A day tick is `monitor-mode.md`'s existing per-cycle checklist wrapped in a `Monitor`. D1 (reconcile and transition) is items 1–3 of that checklist verbatim; D2 (refill) is `/pm` Step 3.4 verbatim. Only D0, D3, D4, and D5 are new, and three of those are bookkeeping.
@@ -224,6 +228,18 @@ Staleness is resolved by a freshness window rather than by trusting `active`, bo
 **Every read of that state keeps its exit code.** `cadence_effective_minutes` is the field where a `|| echo 5` fallback does real damage: for a loop widened to 30 minutes it shrinks the window from `max(3 × 30, 15) = 90m` to `15m`, so a live loop that ticked 20 minutes ago reads as dead and a second owner arms alongside it. The general form of that bug — a substituted default being indistinguishable from a real reading, so "we failed to look" presents itself as "nothing is there" — is why both sides refuse to arm on any exit code other than `0` (a value) or `3` (no state file has ever been written). It is the same fail-closed reading `/pm` 3.4 already applies to `refill.paused`.
 
 **And the arm publishes before it verifies.** See `pm-monitoring-decision.md` "The day-mode carve-out" for why read-then-arm leaves a race and publish-then-verify closes it.
+
+## Lane-scoped days (issue #2588)
+
+An unscoped `/pm day` still reserves `.repos[<key>].day` and owns every PR. `--lane NAME` with `--lane-paths` and `--lane-labels` reserves `.repos[<key>].day_lanes[NAME]` instead, so several PM threads can run on one repo when their scopes are disjoint. The lane name is the reservation key. Paths and labels are the ownership scope.
+
+`pm-day-lane.sh` decides the arm. Two path-only scopes overlap only at a directory boundary (`src/api` overlaps `src/api/handlers`, not `src/api2`). Two label-only scopes overlap on an equal name. A path-only scope and a label-only scope, or any scope that names both, is not provably disjoint, so the second start does not arm. An empty scope owns every PR. A live or unpublished unscoped day owns every PR. A stale record does not hold.
+
+The usage-limit park stays on the shared `.day` object. A lane does not arm while that park stands. Park writers are not retargeted onto the lane.
+
+`/pr-monitor-and-manage` stands down while any lane holds, including a live published lane. Before a launch or a `/fixpr` / `/wrap`, the tick asks `owners` and then `assign`. It dispatches only when the answer is this lane, or `repo` for the unscoped day. `conflict` is named and not touched. `none` is outside the loop.
+
+A draft no live pipeline owns, and a PR titled or labelled HOLD, does not fill `active-work-cap.sh`. That is what let a stack of held proposal PRs report `free=0` and block refill.
 
 ## Deliberately not built
 

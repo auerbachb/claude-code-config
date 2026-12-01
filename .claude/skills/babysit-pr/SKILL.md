@@ -814,8 +814,10 @@ if [[ "$DIGEST" == "$PREV_DIGEST" ]]; then STREAK=$((PREV_STREAK + 1)); else STR
 
 ```bash
 # Widened cadence: at least 15m, and at least 3× the base — whichever is larger.
-# base 5m → 15m (satisfies the AC); base 1m → 15m; base 20m → 60m (still slower).
+# base 5m → 15m (satisfies the AC); base 1m → 15m; base 20m → 45m (51–75m is
+# just past the one-hour prompt cache, so it is pulled back inside it).
 WIDE_MIN=$(( BASE_MIN * 3 )); (( WIDE_MIN < 15 )) && WIDE_MIN=15
+(( WIDE_MIN >= 51 && WIDE_MIN <= 75 )) && WIDE_MIN=45
 (( WIDE_MIN < BASE_MIN )) && WIDE_MIN=$BASE_MIN     # guard: never faster than base
 PREV_EFFECTIVE_MIN=$("$SESSION_STATE_SH" --get ".prs[\"$PR\"].babysit.cadence_effective_minutes" 2>/dev/null || echo "$BASE_MIN")
 [[ "$PREV_EFFECTIVE_MIN" =~ ^[0-9]+$ ]] || PREV_EFFECTIVE_MIN=$BASE_MIN
@@ -825,7 +827,7 @@ if (( STREAK >= 3 )); then EFFECTIVE_MIN=$WIDE_MIN; else EFFECTIVE_MIN=$BASE_MIN
 # that `subagent-thread-limit-park.md` §7.4 uses for the same window, so a
 # stood-down watcher polls at the rate the park's own wake probes at instead of
 # hammering a closed window at 5m. It only ever WIDENS: max() against the
-# backoff tier keeps a frozen-state 60m cadence from being pulled back to 30m.
+# backoff tier keeps a frozen-state 45m cadence from being pulled back to 30m.
 # `approaching` and `unknown` do NOT widen — `unknown` especially, since a
 # routinely-displaced session (§7.3) would otherwise drift its own cadence out
 # on a posture that means nothing about this account's runway.
@@ -847,7 +849,7 @@ fi
 | `digest_streak` | Effective cadence |
 |-----------------|-------------------|
 | `< 3` | base (`--cadence`, default 5m) |
-| `>= 3` | `WIDE_MIN` = `max(15m, 3 × base)` — for the default 5m base this is **15m** (satisfies the AC) |
+| `>= 3` | `WIDE_MIN` = `max(15m, 3 × base)`, then 51–75m is pulled back to 45m — for the default 5m base this is **15m** (satisfies the AC) |
 | `>= 9` | Retain the widened tier while CI or review is pending. Apply T6 to other states. |
 
 **Revert to base cadence on any state change** (digest differs → `STREAK` reset to 1 → `cadence_effective_minutes` returns to `BASE_MIN`).

@@ -274,7 +274,7 @@ for SH in $SHELLS; do
   expect_rc "$SH" 4 "get with a malformed id" "invalid item id" get 43
   expect_rc "$SH" 4 "get with an unknown flag" "unknown option '--yaml'" get D-1 --yaml
   expect_rc "$SH" 4 "show with two ids" "takes one item id" show D-1 R-1
-  expect_rc "$SH" 4 "list with an unknown kind" "--kind must be decision or review" list --kind idea
+  expect_rc "$SH" 4 "list with an unknown kind" "--kind must be decision, review, or task" list --kind idea
   expect_rc "$SH" 4 "list with an unknown status" "--status must be one of" list --status pending
   expect_rc "$SH" 4 "list with a repeated filter" "--kind given more than once" \
     list --kind review --kind decision

@@ -19,7 +19,7 @@ USAGE
   human-queue.sh unsnooze ID [--json]
 
 ARGUMENTS
-  ID      any item id, for example D-43 or R-88 (d-43 is accepted)
+  ID      any item id: D-43, R-88, or a human task ht-1a2b3c4d (any case)
   --json  print the item's to-do fields after the call, as `tag --json`
           does; changed is false when the item was not snoozed
 

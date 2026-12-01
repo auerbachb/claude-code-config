@@ -87,12 +87,28 @@ npm install -g ccusage
 |------|----------------------|--------------------------|------------------------|-------------------|---------------|-------|
 | 2026-11-09 | ≈67,700 | ≈11,800 | Not sampled | Not sampled | Not sampled | Claude Code 2.1.321, Sonnet 4.6, fresh interactive `/context all` before any chat prompt; MCP loaded on demand. See breakdown below. |
 | 2026-12-01 | A: Not sampled — blocked. B: Not sampled — blocked | A: Not sampled — blocked. B: Not sampled — blocked | Not sampled | Not sampled | Not sampled | Desktop Code tab not opened. Both readings are blocked. See [Desktop account connectors](#desktop-account-connectors). |
+| 2026-12-01 before | unavailable | unavailable | Not sampled | Not sampled | Not sampled | Issue #2609, commit `4a0703e0`. No Claude Code session (`claude` absent, `~/.claude/skills` absent). Skills category, four-category floor, and total were not read. Source size of the skill listing is in the section below. |
+| 2026-12-01 after | unavailable | unavailable | Not sampled | Not sampled | Not sampled | Same conditions. Nothing in this change drops a listing entry, so there is no second live reading. Duplicate source size and upstream report: section below. |
 
 **How to fill in the context floor:** Run `/context` during a session in this repo, copy the token counts from the System prompt + System tools + MCP tools + Memory sections, sum them, and enter here.
 
 **First capture, 2026-11-09 UTC:** At repository commit `c73bf0f1`, Claude Code estimated 7.8k system prompt, 12.2k system tools, 11.8k MCP tools, and 35.9k memory-file tokens. Their sum is about 67.7k. The UI's full reading was 72k/200k (36%); it also included 1.6k MCP server instructions, 514 custom-agent tokens, 2.2k skills tokens, and 8 message tokens. Those categories are outside the four-part floor. The on-demand MCP listing showed 15 loaded tools: documentation (3, ≈0.47k), meetings (5, ≈6.16k), and artifacts (7, ≈5.14k), summing to about 11.8k after rounding. The table's cost and window-token columns are for `ccusage`; this capture did not measure them.
 
 **Connector capture, 2026-12-01 UTC:** Thread A and Thread B were not read. The floor and MCP cells are blocked. Detail is in [Desktop account connectors](#desktop-account-connectors). That section is a Desktop Code-tab measurement; the 2026-11-09 row is a terminal session and is not the same surface.
+
+### Skill-listing duplicate, 2026-12-01 UTC (issue #2609)
+
+The two baseline rows above are paired before/after readings for the skill listing. Both live `/context` readings are **unavailable**. The measuring environment had no `claude` binary and no `~/.claude/skills` directory, so the skills category, the four-category floor, and the session total were not read. Unavailable is not zero. Session conditions: no desktop thread, no terminal thread, no model, no MCP mode, no active `CLAUDE_CONFIG_DIR` profile.
+
+What was measured is source size at commit `4a0703e0`, from the frontmatter `description` of each `.claude/skills/*/SKILL.md`. This is source size, not tokens. One plain listing line is `- /<name>: <description>`.
+
+| | Entries | Characters | Words |
+|---|---:|---:|---:|
+| One listing | 40 | 15,213 | 2,275 |
+| Description text alone | 40 | 14,580 | 2,195 |
+| Extra copy when each skill is listed twice | 40 | 15,213 | 2,275 |
+
+Every description is shorter than the 1,536-character listing cap (longest: `quotas-setup`, 912), so a prefixed entry that includes the description repeats it in full. The duplicate is the personal symlink plus this repo's skill tree. No setting in this repo drops one of them. The upstream report, which carries this cost, is [anthropics/claude-code#113346](https://github.com/anthropics/claude-code/issues/113346). Full record: [`skill-double-listing.md`](skill-double-listing.md).
 
 ---
 
@@ -119,12 +135,14 @@ npm install -g ccusage
 
 | Server | Tool prefix | Referenced in harness | Classification |
 |--------|------------|----------------------|----------------|
-| Claude Browser | `mcp__Claude_Browser__*` | `safety.md` capability-discovery rung 4; `cr-github-review.md` fallback | **KEEP** — used in browser capability ladder. Account connector: keep |
+| Claude Browser | `mcp__Claude_Browser__*` | `safety.md` capability-discovery rung 4; `cr-github-review.md` fallback | **KEEP** — used in browser capability ladder. Built-in browser tool, kept as-is |
 | CCD Session | `mcp__ccd_session__*` | `monitor-mode.md`, `subagent-orchestration.md` (spawn_task, dismiss_task) | **KEEP** — orchestration primitive. Session management, not an account connector |
-| Claude-in-Chrome | `mcp__claude-in-chrome__*` | `safety.md` (logged-in-session browser rung) | **KEEP** — alternate browser rung. Account connector: keep |
+| Claude-in-Chrome | `mcp__claude-in-chrome__*` | `safety.md` (logged-in-session browser rung) | **KEEP** — alternate browser rung. Browser-extension tool, kept as-is |
 | Scheduled Tasks | `mcp__scheduled-tasks__*` | `scheduling-reliability.md` (not used — explicitly declined per #827) | **KEEP LISTED, NOT USED** — harness intentionally uses Monitor instead. Account-connector decision for coding threads: switch off |
 
 The browser and scheduled-tasks decisions for Desktop-delivered connectors are in [Desktop account connectors](#desktop-account-connectors). `mcp__ccd_session__*` and `mcp__ccd_session_mgmt__*` stay session management.
+
+**Note (2026-12-01, Issue #2346).** The CCD Session row names `spawn_task` because that was the chip tool this snapshot's harness text called. Chip instructions now say **live card tool**: `spawn_task` when the session still exposes it, otherwise `start_session` with `initiation: own_initiative`, otherwise whatever later name offers the card. The snapshot row above is unchanged.
 
 ### MCP Disable Paths
 
@@ -370,7 +388,7 @@ Runtime prefixes for mail, drive, meeting notes, documents, screen control, and 
 | Drive | Not observed | **Switch off** | No call in the search scope |
 | Meeting notes | Not observed | **Switch off** | No call in the search scope |
 | Documents | No `mcp__*` identifier. Skills say "docs tool" | **Keep** | `.claude/skills/issue-maker/modules/create/doc-gate.md` offers a shared doc only when the session has a docs tool or skill. `.claude/skills/issue-maker/modules/create/coherence.md` reads that doc with the docs tool that wrote it. The live mapping from that phrase to a Desktop connector prefix is not sampled |
-| Browser | `mcp__Claude_Browser__*`, `mcp__claude-in-chrome__*` | **Keep** | `.claude/rules/safety.md` and `.claude/skills/quotas/SKILL.md` prescribe both prefixes. `.claude/skills/pr-monitor-and-manage/SKILL.md` prescribes the same ladder. `.claude/reference/browser-capability-rung.md` is the ladder those calls follow |
+| Browser | `mcp__Claude_Browser__*`, `mcp__claude-in-chrome__*` | **Keep** (built-in and extension browser tools, not account connectors) | `.claude/rules/safety.md` and `.claude/skills/quotas/SKILL.md` prescribe both prefixes. `.claude/skills/pr-monitor-and-manage/SKILL.md` prescribes the same ladder. `.claude/reference/browser-capability-rung.md` is the ladder those calls follow |
 | Screen control | Not observed | **Switch off** | No call in the search scope. The same search found no "screen control", "computer use", or `computer-use` call |
 | Scheduled tasks | `mcp__scheduled-tasks__*` | **Switch off** | `.claude/rules/scheduling-reliability.md` names the prefix and declines it in favor of Monitor. `.claude/reference/cross-session-durability.md` records why |
 | Artifacts | No `mcp__*` identifier | **Keep** | `.claude/skills/pm/modules/flow/progress.md` and `.claude/skills/pm/modules/flow/launch.md` point at the persistent project board in `.claude/reference/pm-output-templates.md`. That section publishes through a private Artifact publisher after the operator chooses publication. The live mapping to a Desktop connector prefix is not sampled |
@@ -396,7 +414,7 @@ The open question on the issue is answered from those pages: a project settings 
 
 **Connector instruction text:** `blocked`. No all-on Code-tab thread was opened, so a `general-purpose` sub-agent was not spawned there, and neither was `phase-c-merger` or `researcher`. This page does not claim that sub-agents inherit the connector instruction blocks, and it does not claim that the blocks are absent. The next check is the one the issue names: in a fresh all-on Code-tab thread, spawn `general-purpose` with a brief that does not mention connectors or the browser, and record three separate counts — instruction text present and where it sits, connector tool names available, and tools actually called. Do not ask for a connector call. A self-report without provenance stays `inconclusive`.
 
-**Tool access is a different record.** `.claude/reference/browser-capability-rung.md` §Subagent reachability already lists it. `phase-a-fixer`, `phase-b-reviewer`, and `pm-worker` declare no `tools:` line, so they inherit the full tool set of the session that spawns them. `phase-c-merger`, `researcher`, and `silent-failure-hunter` declare `tools:` and do not list a connector prefix, so those tools are outside their set. Custom agents also inherit the project `CLAUDE.md` and `.claude/rules/*.md` snapshot (`.claude/reference/phase-decomposition.md`). That snapshot is the rule corpus. It is not a measurement of the Desktop connector instruction blocks.
+**Tool access is a different record.** `.claude/reference/browser-capability-rung.md` §Subagent reachability lists `phase-a-fixer`, `phase-b-reviewer`, `pm-worker`, `phase-c-merger`, and `researcher`; it has no row for `silent-failure-hunter`. `phase-a-fixer`, `phase-b-reviewer`, and `pm-worker` declare no `tools:` line, so they inherit the full tool set of the session that spawns them. `phase-c-merger`, `researcher`, and `silent-failure-hunter` declare `tools:` and do not list a connector prefix, so those tools are outside their set. Custom agents also inherit the project `CLAUDE.md` and `.claude/rules/*.md` snapshot (`.claude/reference/phase-decomposition.md`). That snapshot is the rule corpus. It is not a measurement of the Desktop connector instruction blocks.
 
 ### Smoke tests
 

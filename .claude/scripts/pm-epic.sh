@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pm-epic.sh — Read the children of an epic the operator named with `/pm epic #N`, and close it when they are done.
-# catalog: backlog-pm — `/pm epic #N` (issues #2545, #2546): parse the epic argument, read a named parent's same-repo children from its `## Increment chain` checklist, GitHub sub-issues and `#N` task-list items, keep the parent's `## Epic scope` coverage record (covered vs remaining items, wave by wave, at most five children a wave), decide when the next wave is due, and close the parent only once every child is closed and no scope remains
+# catalog: backlog-pm — `/pm epic #N` (issues #2545, #2546, #2584): parse the epic argument, read a named parent's same-repo children from its `## Increment chain` checklist, GitHub sub-issues and `#N` task-list items, keep the parent's `## Epic scope` coverage record (covered vs remaining items, wave by wave, at most five children a wave), decide when the next wave is due, close the parent only once every child is closed and no scope remains, and bind that epic per session (one session per epic, legacy repo value kept until a same-number claim migrates it)
 #
 # PURPOSE
 #   `/pm epic #N` scopes a /pm thread to one parent's children. Only the
@@ -38,6 +38,12 @@
 #   pm-epic.sh wave-open <owner/repo> <N> <K> <count>
 #   pm-epic.sh record <owner/repo> <N> <S-id> <child>
 #   pm-epic.sh stop <owner/repo> <N> <reason>
+#   pm-epic.sh binding
+#   pm-epic.sh claim <N>
+#   pm-epic.sh unbind
+#   pm-epic.sh complete <N>
+#   pm-epic.sh bound-by <N>
+#   pm-epic.sh takeover <N> <session> <observed-json>
 #   pm-epic.sh --help | -h
 #
 # VERBS
@@ -119,8 +125,8 @@
 #   open (exit 4), and re-reads after to verify; GitHub has no conditional edit, so two
 #   writers at once can still race: the verify step catches an overwrite only
 #   when it is already visible at that re-read, so a writer whose stale body
-#   lands after another's verify can still drop that write. Run one writer per
-#   parent (one /pm thread per epic); the dedup ladder and `record`'s refusal
+#   lands after another's verify can still drop that write. One session holds
+#   each epic (the binding verbs below); the dedup ladder and `record`'s refusal
 #   of a second child per item bound what a race can cost.
 #
 #   scope          prints the record as JSON: {present, wave, planned, after, last,
@@ -165,6 +171,36 @@
 #   stop           records `Stopped: <reason>` (one line). wave-due then says
 #                  `stopped` and wave-open refuses until a person removes it.
 #
+# BINDING — one session per epic (issue #2584). These verbs never call GitHub.
+#   The bound epic lives at .repos[<key>].epics[<session>], not one value per
+#   repo. The session id is CLAUDE_SESSION_ID, or CLAUDE_CODE_SESSION_ID when
+#   that is unset. If both are set and differ, or the id is empty, "default",
+#   "null", or outside [A-Za-z0-9_.:-], there is no usable session id.
+#   The repo key is session-state.sh --repo-key. "_unknown" is refused.
+#   refill.scope stays per repository on purpose: it is a human narrowing and
+#   is intersected with this session's open children, not copied per session.
+#   A slot is {number, set_at, completed_at?} (completed_at a string means
+#   finished; false is unreadable), {number:null, cleared_at} after unbind, or
+#   {number:null, released_at, released_to} after takeover. Unknown fields are
+#   kept. The legacy .repos[<key>].epic value is read-only evidence: a claim of
+#   that same number moves it into the caller's slot (migrated_from:"legacy")
+#   and sets it to null; any other claim leaves it untouched. A finished epic
+#   does not hold the slot. Takeover is only the explicit verb, never by age,
+#   and it must be given the exact foreign slot JSON it is replacing.
+#   binding        one status line: none | active N | completed N | cleared |
+#                  released | legacy-pending N | no-session-id |
+#                  no-session-id bound | unreadable
+#   claim <N>      bind epic N for this session. Refuses when another session
+#                  holds it. Same-number legacy is migrated in that write.
+#   unbind         this session's slot becomes the cleared tombstone.
+#   complete <N>   set completed_at only while this session still holds N.
+#   bound-by <N>   free, or bound<TAB>session<TAB><sid><TAB><json>, or
+#                  bound<TAB>legacy<TAB><json>. No session id required.
+#                  Unreadable, or more than one owner, fails closed.
+#   takeover       <N> <session> <observed-json>. Releases that exact slot and
+#                  binds N here, in one compare-and-set. A changed slot is
+#                  refused.
+#
 # EXIT CODES
 #   0  success (children: the parent is open and has at least one child)
 #   1  a GitHub read or the close failed
@@ -179,7 +215,13 @@
 #      must not bind or work it
 #   7  the `## Epic scope` record is malformed (one-line reason on stderr)
 #   8  a scope write was refused (record exists, wave not next, cap reached,
-#      item covered by another child, filing stopped)
+#      item covered by another child, filing stopped). Binding: another
+#      session holds this epic, takeover's foreign slot changed, or complete
+#      does not match this session's active number.
+#   9  binding: no usable session id (stdout names it)
+#   11 binding: the repo key, a slot, or the legacy epic value is unreadable
+#      (stdout: unreadable). A compare-and-set that loses after retries is 7;
+#      a state-lock timeout (session-state exit 6) is retried the same way.
 
 set -uo pipefail
 
@@ -1039,6 +1081,466 @@ stop_cmd() {
   printf 'stopped filing on #%s: %s\n' "$n" "$reason"
 }
 
+# ---- per-session epic binding (issue #2584) ---------------------------------
+# Local session state only. These verbs never call GitHub.
+#
+# Slot shapes under .repos[<key>].epics[<session>]:
+#   {number, set_at, completed_at?}          active, or completed when completed_at is a string
+#   {number: null, cleared_at}               this session cleared its own binding
+#   {number: null, released_at, released_to} another session took this binding over
+# Unknown fields are kept when a slot is rewritten. completed_at false is unreadable.
+# The legacy repo value .repos[<key>].epic is read-only evidence. A claim of that
+# same number moves it into the caller's slot (migrated_from:"legacy") and clears it.
+# Takeover is explicit: age never authorizes it, and the caller must pass the
+# exact foreign slot it observed.
+
+BIND_OWNED='["number","set_at","completed_at","cleared_at","released_at","released_to","migrated_from"]'
+
+bind_finish() {
+  printf '%s\n' "$2"
+  if [[ -n "${3:-}" ]]; then printf 'pm-epic.sh: %s\n' "$3" >&2; fi
+  exit "$1"
+}
+
+bind_state_sh() {
+  local script_dir candidate
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
+  BIND_STATE=""
+  for candidate in "$script_dir/session-state.sh" \
+      "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/session-state.sh}" \
+      "${HOME:+$HOME/.claude/scripts/session-state.sh}" \
+      ".claude/scripts/session-state.sh"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then BIND_STATE="$candidate"; return 0; fi
+  done
+  return 1
+}
+
+bind_json_key() { jq -cn --arg v "$1" '$v'; }
+
+# SESSION_ID_RC: 0 usable, 9 not. bound-by does not need one.
+bind_session() {
+  local a="${CLAUDE_SESSION_ID-}" b="${CLAUDE_CODE_SESSION_ID-}" id=""
+  SESSION_ID=""
+  SESSION_ID_RC=0
+  if [[ -n "$a" && -n "$b" && "$a" != "$b" ]]; then
+    SESSION_ID_RC=9
+    SESSION_ID_ERR="no usable session id: CLAUDE_SESSION_ID and CLAUDE_CODE_SESSION_ID differ"
+    return 0
+  fi
+  if [[ -n "$a" ]]; then id="$a"; else id="$b"; fi
+  if [[ -z "$id" || "$id" == default || "$id" == null || ! "$id" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
+    SESSION_ID_RC=9
+    SESSION_ID_ERR="no usable session id: cannot bind"
+    return 0
+  fi
+  SESSION_ID="$id"
+}
+
+bind_repo() {
+  local rc=0
+  REPO_KEY=""
+  REPO_KEY=$("$BIND_STATE" --repo-key 2>/dev/null) || rc=$?
+  if [[ "$rc" -ne 0 || -z "$REPO_KEY" || "$REPO_KEY" == _unknown || ! "$REPO_KEY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    return 11
+  fi
+  local repo_json
+  repo_json=$(bind_json_key "$REPO_KEY") || return 11
+  BIND_REPO_PATH=".repos[$repo_json]"
+  BIND_EPICS_PATH="$BIND_REPO_PATH.epics"
+  BIND_LEGACY_PATH="$BIND_REPO_PATH.epic"
+  return 0
+}
+
+bind_slot_path() {
+  local sid_json
+  sid_json=$(bind_json_key "$1") || return 1
+  printf '%s\n' "$BIND_EPICS_PATH[$sid_json]"
+}
+
+# CLASS is one JSON object describing the migrated repo record.
+bind_read() {
+  local rc=0
+  REPO_JSON=""
+  REPO_JSON=$("$BIND_STATE" --raw-path --get-json "$BIND_REPO_PATH" 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) ;;
+    3) REPO_JSON='null' ;;
+    *) return 11 ;;
+  esac
+  if [[ "$REPO_JSON" == "null" ]]; then REPO_JSON='{}'; fi
+  CLASS=$(jq -c --arg sid "${SESSION_ID:-}" --argjson owned "$BIND_OWNED" '
+    def field($k): if type == "object" and has($k) then .[$k] else null end;
+    def kind:
+      if . == null then "absent"
+      elif type != "object" then "bad"
+      elif (.number == null) then
+        if ((field("cleared_at")|type) == "string") and ((field("released_at")|type) == "null") and ((field("released_to")|type) == "null") then "cleared"
+        elif ((field("released_at")|type) == "string") and ((field("released_to")|type) == "string") and ((field("cleared_at")|type) == "null") then "released"
+        else "bad" end
+      elif ((.number|type) != "number") or (.number < 1) or (.number != (.number|floor)) then "bad"
+      elif ((field("completed_at")|type) == "null") then "active"
+      elif ((field("completed_at")|type) == "string") then "completed"
+      else "bad" end;
+    def slot_kind:
+      (kind) as $k
+      | if $k == "active" and ((field("set_at")|type) != "string") then "bad" else $k end;
+    def legacy_kind:
+      if . == null then "absent"
+      else (kind) as $k | if $k == "active" or $k == "completed" then $k else "bad" end end;
+    . as $repo
+    | (if ($repo|has("epic")) then $repo.epic else null end) as $legacy
+    | (if ($repo|has("epics")) then $repo.epics else null end) as $epics
+    | (if $epics == null then {slots:[], epics_bad:false}
+       elif ($epics|type) != "object" then {slots:[], epics_bad:true}
+       else ([ $epics | to_entries[] | {sid:.key, kind:(.value|slot_kind), number:(.value|field("number")), json:.value} ]) as $slots
+            | {slots:$slots, epics_bad: any($slots[]; .kind == "bad")} end) as $map
+    | {
+        legacy_kind: ($legacy|legacy_kind),
+        legacy_number: (if ($legacy|type) == "object" and (($legacy.number|type) == "number") then $legacy.number else null end),
+        legacy: $legacy,
+        epics: $epics,
+        epics_bad: $map.epics_bad,
+        slots: $map.slots,
+        own: (if $sid == "" or $map.epics_bad then null
+              else ([ $map.slots[] | select(.sid == $sid) ] | if length == 0 then {kind:"absent", number:null, json:null} else .[0] end) end)
+      }
+  ' <<<"$REPO_JSON") || return 11
+}
+
+bind_require_readable() {
+  local bad
+  bad=$(jq -r 'if .epics_bad or .legacy_kind == "bad" then "yes" else "no" end' <<<"$CLASS") || return 11
+  [[ "$bad" == "no" ]]
+}
+
+bind_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+bind_active_json() { # old-json number now migrate(yes/no)
+  jq -c --argjson owned "$BIND_OWNED" --argjson n "$2" --arg now "$3" --arg mig "$4" '
+    def unknown: if type == "object" then with_entries(select(.key as $k | $owned | index($k) | not)) else {} end;
+    (if . == null then {} else unknown end) + {number:$n, set_at:$now}
+      + (if $mig == "yes" then {migrated_from:"legacy"} else {} end)
+  ' <<<"$1"
+}
+
+bind_cleared_json() { # old-json now
+  jq -c --argjson owned "$BIND_OWNED" --arg now "$2" '
+    def unknown: if type == "object" then with_entries(select(.key as $k | $owned | index($k) | not)) else {} end;
+    (if . == null then {} else unknown end) + {number:null, cleared_at:$now}
+  ' <<<"$1"
+}
+
+bind_released_json() { # old-json now released_to
+  jq -c --argjson owned "$BIND_OWNED" --arg now "$2" --arg to "$3" '
+    def unknown: if type == "object" then with_entries(select(.key as $k | $owned | index($k) | not)) else {} end;
+    (if . == null then {} else unknown end) + {number:null, released_at:$now, released_to:$to}
+  ' <<<"$1"
+}
+
+bind_completed_json() { # old-json now
+  jq -c --arg now "$2" '. + {completed_at:$now}' <<<"$1"
+}
+
+# cas_slot NEW_JSON EXTRA_SET_PATH EXTRA_SET_VALUE(or empty to skip)
+# Returns 0, 7, or another session-state code. Uses the CLASS snapshot.
+bind_cas() {
+  local new_json="$1" set_path="${2:-}" set_value="${3:-}"
+  local old_json epics_json legacy_json rc
+  old_json=$(jq -c '.own.json' <<<"$CLASS") || return 11
+  epics_json=$(jq -c '.epics' <<<"$CLASS") || return 11
+  legacy_json=$(jq -c '.legacy' <<<"$CLASS") || return 11
+  local slot_path
+  slot_path=$(bind_slot_path "$SESSION_ID") || return 11
+  local -a args
+  args=(--raw-path --cas "$slot_path=$new_json" --expect "$old_json"
+        --expect-at "$BIND_EPICS_PATH" "$epics_json"
+        --expect-at "$BIND_LEGACY_PATH" "$legacy_json")
+  if [[ -n "$set_path" ]]; then
+    args+=(--set "$set_path=$set_value")
+  fi
+  rc=0
+  "$BIND_STATE" "${args[@]}" >/dev/null || rc=$?
+  return "$rc"
+}
+
+bind_other_holders() { # number, excluding SESSION_ID; prints sids
+  jq -r --argjson n "$1" --arg self "${SESSION_ID:-}" '
+    .slots[] | select(.kind == "active" and .number == $n and .sid != $self) | .sid
+  ' <<<"$CLASS"
+}
+
+bind_any_active() {
+  jq -r 'if any(.slots[]; .kind == "active") or .legacy_kind == "active" then "yes" else "no" end' <<<"$CLASS"
+}
+
+bind_prepare() { # need_session: yes/no. Exits via bind_finish on hard failure.
+  local need="$1"
+  command -v jq >/dev/null 2>&1 || die 1 'jq is required'
+  bind_state_sh || die 1 'session-state.sh not found — epic binding unavailable'
+  local rc=0
+  bind_repo || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    bind_finish 11 unreadable "repo key is _unknown or unusable; epic scope unavailable"
+  fi
+  bind_session
+  if [[ "$need" == yes && "$SESSION_ID_RC" -ne 0 ]]; then
+    bind_finish 9 no-session-id "$SESSION_ID_ERR"
+  fi
+  rc=0
+  bind_read || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    bind_finish 11 unreadable "could not read the epic binding"
+  fi
+  if ! bind_require_readable; then
+    bind_finish 11 unreadable "an epic slot or the legacy epic value is unreadable"
+  fi
+}
+
+cmd_binding() {
+  [[ $# -eq 0 ]] || die 2 'usage: pm-epic.sh binding'
+  bind_prepare no
+  if [[ "$SESSION_ID_RC" -ne 0 ]]; then
+    local any
+    any=$(bind_any_active) || bind_finish 11 unreadable "could not read the epic binding"
+    if [[ "$any" == yes ]]; then
+      bind_finish 9 "no-session-id bound" "$SESSION_ID_ERR"
+    fi
+    bind_finish 9 no-session-id "$SESSION_ID_ERR"
+  fi
+  local kind number legacy_kind legacy_number
+  kind=$(jq -r '.own.kind' <<<"$CLASS")
+  number=$(jq -r '.own.number // empty' <<<"$CLASS")
+  legacy_kind=$(jq -r '.legacy_kind' <<<"$CLASS")
+  legacy_number=$(jq -r '.legacy_number // empty' <<<"$CLASS")
+  case "$kind" in
+    absent)
+      if [[ "$legacy_kind" == active ]]; then bind_finish 0 "legacy-pending $legacy_number"; fi
+      bind_finish 0 none ;;
+    active) bind_finish 0 "active $number" ;;
+    completed) bind_finish 0 "completed $number" ;;
+    cleared) bind_finish 0 cleared ;;
+    released) bind_finish 0 released ;;
+    *) bind_finish 11 unreadable "this session's epic slot is unreadable" ;;
+  esac
+}
+
+cmd_claim() {
+  [[ $# -eq 1 ]] || die 2 'usage: pm-epic.sh claim <N>'
+  local n raw
+  raw=$(parse_arg "$1") || exit 2
+  n="$raw"
+  local attempt rc new_json mig legacy_kind holders holder
+  for attempt in 1 2 3 4 5; do
+    bind_prepare yes
+    legacy_kind=$(jq -r '.legacy_kind' <<<"$CLASS")
+    holders=$(bind_other_holders "$n") || bind_finish 11 unreadable "could not read the epic binding"
+    if [[ -n "$holders" ]]; then
+      holder=${holders%%$'\n'*}
+      bind_finish 8 "refused $n" "epic #$n is already bound by session $holder"
+    fi
+    local own_kind own_number legacy_number old_json
+    own_kind=$(jq -r '.own.kind' <<<"$CLASS")
+    own_number=$(jq -r '.own.number // empty' <<<"$CLASS")
+    legacy_number=$(jq -r '.legacy_number // empty' <<<"$CLASS")
+    mig=no
+    if [[ "$legacy_kind" == active && "$legacy_number" == "$n" ]]; then mig=yes; fi
+    if [[ "$own_kind" == active && "$own_number" == "$n" && "$mig" == no ]]; then
+      bind_finish 0 "claimed $n"
+    fi
+    old_json=$(jq -c '.own.json' <<<"$CLASS") || bind_finish 11 unreadable "could not read the epic binding"
+    new_json=$(bind_active_json "$old_json" "$n" "$(bind_now)" "$mig") || bind_finish 11 unreadable "could not build the epic slot"
+    rc=0
+    if [[ "$mig" == yes ]]; then
+      bind_cas "$new_json" "$BIND_LEGACY_PATH" null || rc=$?
+    else
+      bind_cas "$new_json" || rc=$?
+    fi
+    if [[ "$rc" -eq 0 ]]; then
+      if [[ "$mig" == yes ]]; then bind_finish 0 "claimed $n migrated"; fi
+      bind_finish 0 "claimed $n"
+    fi
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
+      bind_finish 1 unreadable "could not save the epic binding (session-state exit $rc)"
+    fi
+  done
+  bind_finish 7 unreadable "epic binding changed while it was being saved; retry"
+}
+
+cmd_unbind() {
+  [[ $# -eq 0 ]] || die 2 'usage: pm-epic.sh unbind'
+  local attempt rc own_kind old_json new_json
+  for attempt in 1 2 3 4 5; do
+    bind_prepare yes
+    own_kind=$(jq -r '.own.kind' <<<"$CLASS")
+    case "$own_kind" in
+      cleared) bind_finish 0 cleared ;;
+      bad) bind_finish 11 unreadable "this session's epic slot is unreadable" ;;
+    esac
+    old_json=$(jq -c '.own.json' <<<"$CLASS") || bind_finish 11 unreadable "could not read the epic binding"
+    new_json=$(bind_cleared_json "$old_json" "$(bind_now)") || bind_finish 11 unreadable "could not build the epic slot"
+    rc=0
+    bind_cas "$new_json" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then bind_finish 0 cleared; fi
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
+      bind_finish 1 unreadable "could not clear the epic binding (session-state exit $rc)"
+    fi
+  done
+  bind_finish 7 unreadable "epic binding changed while it was being cleared; retry"
+}
+
+cmd_complete() {
+  [[ $# -eq 1 ]] || die 2 'usage: pm-epic.sh complete <N>'
+  local n raw attempt rc own_kind own_number old_json new_json
+  raw=$(parse_arg "$1") || exit 2
+  n="$raw"
+  for attempt in 1 2 3 4 5; do
+    bind_prepare yes
+    own_kind=$(jq -r '.own.kind' <<<"$CLASS")
+    own_number=$(jq -r '.own.number // empty' <<<"$CLASS")
+    if [[ "$own_kind" == completed && "$own_number" == "$n" ]]; then
+      bind_finish 0 "already-complete $n"
+    fi
+    if [[ "$own_kind" != active || "$own_number" != "$n" ]]; then
+      bind_finish 8 "mismatch $n" "epic #$n is not this session's active binding; completion not recorded"
+    fi
+    old_json=$(jq -c '.own.json' <<<"$CLASS") || bind_finish 11 unreadable "could not read the epic binding"
+    new_json=$(bind_completed_json "$old_json" "$(bind_now)") || bind_finish 11 unreadable "could not build the epic slot"
+    local slot_path
+    slot_path=$(bind_slot_path "$SESSION_ID") || bind_finish 11 unreadable "could not read the epic binding"
+    rc=0
+    local old_slot epics_json legacy_json
+    old_slot=$(jq -c '.own.json' <<<"$CLASS")
+    epics_json=$(jq -c '.epics' <<<"$CLASS")
+    legacy_json=$(jq -c '.legacy' <<<"$CLASS")
+    "$BIND_STATE" --raw-path \
+      --cas "$slot_path=$new_json" --expect "$old_slot" \
+      --expect-at "$slot_path.number" "$n" \
+      --expect-at "$BIND_EPICS_PATH" "$epics_json" \
+      --expect-at "$BIND_LEGACY_PATH" "$legacy_json" >/dev/null || rc=$?
+    if [[ "$rc" -eq 0 ]]; then bind_finish 0 "completed $n"; fi
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
+      bind_finish 1 unreadable "could not mark the epic complete (session-state exit $rc)"
+    fi
+  done
+  bind_finish 7 unreadable "epic binding changed while it was being completed; retry"
+}
+
+cmd_bound_by() {
+  [[ $# -eq 1 ]] || die 2 'usage: pm-epic.sh bound-by <N>'
+  local n raw
+  raw=$(parse_arg "$1") || exit 2
+  n="$raw"
+  # No session id required. A conflicting id must not hide another owner.
+  command -v jq >/dev/null 2>&1 || die 1 'jq is required'
+  bind_state_sh || die 1 'session-state.sh not found — epic binding unavailable'
+  local rc=0
+  bind_repo || rc=$?
+  if [[ "$rc" -ne 0 ]]; then bind_finish 11 unreadable "repo key is _unknown or unusable; epic scope unavailable"; fi
+  SESSION_ID=""
+  SESSION_ID_RC=0
+  rc=0
+  bind_read || rc=$?
+  if [[ "$rc" -ne 0 ]]; then bind_finish 11 unreadable "could not read the epic binding"; fi
+  if ! bind_require_readable; then
+    bind_finish 11 unreadable "an epic slot or the legacy epic value is unreadable"
+  fi
+  local holders legacy_kind legacy_number count
+  holders=$(jq -r --argjson num "$n" '.slots[] | select(.kind == "active" and .number == $num) | .sid' <<<"$CLASS") ||
+    bind_finish 11 unreadable "could not read the epic binding"
+  legacy_kind=$(jq -r '.legacy_kind' <<<"$CLASS")
+  legacy_number=$(jq -r '.legacy_number // empty' <<<"$CLASS")
+  count=0
+  if [[ -n "$holders" ]]; then count=$(printf '%s\n' "$holders" | wc -l | tr -d ' '); fi
+  local legacy_holds=no
+  if [[ "$legacy_kind" == active && "$legacy_number" == "$n" ]]; then legacy_holds=yes; fi
+  if [[ "$count" -eq 0 && "$legacy_holds" == no ]]; then bind_finish 0 free; fi
+  if [[ "$count" -gt 1 || ( "$count" -ge 1 && "$legacy_holds" == yes ) ]]; then
+    bind_finish 11 unreadable "more than one owner holds epic #$n"
+  fi
+  if [[ "$legacy_holds" == yes ]]; then
+    local legacy_json
+    legacy_json=$(jq -c '.legacy' <<<"$CLASS") || bind_finish 11 unreadable "could not read the epic binding"
+    printf 'bound\tlegacy\t%s\n' "$legacy_json"
+    exit 0
+  fi
+  local sid slot_json
+  sid=${holders%%$'\n'*}
+  slot_json=$(jq -c --arg s "$sid" '.slots[] | select(.sid == $s) | .json' <<<"$CLASS") ||
+    bind_finish 11 unreadable "could not read the epic binding"
+  printf 'bound\tsession\t%s\t%s\n' "$sid" "$slot_json"
+  exit 0
+}
+
+cmd_takeover() {
+  [[ $# -eq 3 ]] || die 2 'usage: pm-epic.sh takeover <N> <session> <observed-json>'
+  local n raw foreign observed
+  raw=$(parse_arg "$1") || exit 2
+  n="$raw"
+  foreign="$2"
+  observed="$3"
+  [[ "$foreign" =~ ^[A-Za-z0-9_.:-]+$ && "$foreign" != default && "$foreign" != null ]] ||
+    die 2 "not a session id: $foreign"
+  jq -e 'type == "object"' <<<"$observed" >/dev/null 2>&1 || die 2 'takeover needs the exact observed slot JSON'
+  local attempt rc
+  for attempt in 1 2 3 4 5; do
+    bind_prepare yes
+    if [[ "$foreign" == "$SESSION_ID" ]]; then
+      die 2 'takeover needs another session, not this one'
+    fi
+    local legacy_kind legacy_number
+    legacy_kind=$(jq -r '.legacy_kind' <<<"$CLASS")
+    legacy_number=$(jq -r '.legacy_number // empty' <<<"$CLASS")
+    if [[ "$legacy_kind" == active && "$legacy_number" == "$n" ]]; then
+      bind_finish 11 unreadable "legacy epic #$n has no session owner; claim it with /pm epic #$n instead of takeover"
+    fi
+    local live_json live_kind others
+    live_json=$(jq -c --arg s "$foreign" '([.slots[] | select(.sid == $s)] | if length == 0 then null else .[0].json end)' <<<"$CLASS") ||
+      bind_finish 11 unreadable "could not read the epic binding"
+    if ! jq -ne --argjson obs "$observed" --argjson live "$live_json" '$obs == $live' >/dev/null 2>&1; then
+      bind_finish 8 "refused $n" "the session $foreign slot changed; takeover refused"
+    fi
+    live_kind=$(jq -r --arg s "$foreign" '([.slots[] | select(.sid == $s)] | if length == 0 then "absent" else .[0].kind end)' <<<"$CLASS")
+    local live_number
+    live_number=$(jq -r --arg s "$foreign" '([.slots[] | select(.sid == $s)] | if length == 0 then "" else (. [0].number // "") end)' <<<"$CLASS")
+    if [[ "$live_kind" != active || "$live_number" != "$n" ]]; then
+      bind_finish 8 "refused $n" "session $foreign does not hold active epic #$n"
+    fi
+    others=$(jq -r --argjson num "$n" --arg f "$foreign" --arg self "$SESSION_ID" '
+      .slots[] | select(.kind == "active" and .number == $num and .sid != $f and .sid != $self) | .sid
+    ' <<<"$CLASS") || bind_finish 11 unreadable "could not read the epic binding"
+    if [[ -n "$others" ]]; then
+      bind_finish 8 "refused $n" "epic #$n is also bound by session ${others%%$'\n'*}"
+    fi
+    local now released_json own_old own_new foreign_path epics_json legacy_json own_json
+    now=$(bind_now)
+    released_json=$(bind_released_json "$live_json" "$now" "$SESSION_ID") ||
+      bind_finish 11 unreadable "could not build the epic slot"
+    own_old=$(jq -c '.own.json' <<<"$CLASS") || bind_finish 11 unreadable "could not read the epic binding"
+    own_new=$(bind_active_json "$own_old" "$n" "$now" no) || bind_finish 11 unreadable "could not build the epic slot"
+    foreign_path=$(bind_slot_path "$foreign") || bind_finish 11 unreadable "could not read the epic binding"
+    local self_path
+    self_path=$(bind_slot_path "$SESSION_ID") || bind_finish 11 unreadable "could not read the epic binding"
+    epics_json=$(jq -c '.epics' <<<"$CLASS")
+    legacy_json=$(jq -c '.legacy' <<<"$CLASS")
+    own_json=$(jq -c '.own.json' <<<"$CLASS")
+    rc=0
+    "$BIND_STATE" --raw-path \
+      --cas "$foreign_path=$released_json" --expect "$observed" \
+      --set "$self_path=$own_new" \
+      --expect-at "$self_path" "$own_json" \
+      --expect-at "$BIND_EPICS_PATH" "$epics_json" \
+      --expect-at "$BIND_LEGACY_PATH" "$legacy_json" >/dev/null || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      printf 'took %s from %s\n' "$n" "$foreign"
+      exit 0
+    fi
+    if [[ "$rc" -ne 7 && "$rc" -ne 6 ]]; then
+      bind_finish 1 unreadable "could not take over the epic binding (session-state exit $rc)"
+    fi
+  done
+  bind_finish 7 unreadable "epic binding changed while it was being taken over; retry"
+}
+
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
   parse-arg)
@@ -1082,5 +1584,13 @@ case "${1:-}" in
         [[ -n "$reason" ]] || die 2 'stop needs a reason'
         stop_cmd "$2" "$n" "$reason" ;;
     esac ;;
+  binding) [[ $# -eq 1 ]] || die 2 'usage: pm-epic.sh binding'; cmd_binding ;;
+  claim) [[ $# -eq 2 ]] || die 2 'usage: pm-epic.sh claim <N>'; cmd_claim "$2" ;;
+  unbind) [[ $# -eq 1 ]] || die 2 'usage: pm-epic.sh unbind'; cmd_unbind ;;
+  complete) [[ $# -eq 2 ]] || die 2 'usage: pm-epic.sh complete <N>'; cmd_complete "$2" ;;
+  bound-by) [[ $# -eq 2 ]] || die 2 'usage: pm-epic.sh bound-by <N>'; cmd_bound_by "$2" ;;
+  takeover)
+    [[ $# -eq 4 ]] || die 2 'usage: pm-epic.sh takeover <N> <session> <observed-json>'
+    cmd_takeover "$2" "$3" "$4" ;;
   *) usage >&2; exit 2 ;;
 esac
