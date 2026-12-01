@@ -48,6 +48,7 @@ HQ_BIN_DIR="$HQ_T_DESK_DIR/bin"
 HUMAN_QUEUE_SCHEMA=public hq_db_connect
 
 S="hq_test_$$_$(printf '%05d' "$RANDOM")_tasks"
+LOCK_TOKEN="hq_lock_hold_${S}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/hq-tasks-test.XXXXXX")
 HOME_STUB="$TMP/home"
 mkdir -p "$HOME_STUB/.claude/skills-worktree/.claude/scripts"
@@ -69,7 +70,7 @@ cleanup() {
     kill "$LOCK_PID" 2>/dev/null || true
     wait "$LOCK_PID" 2>/dev/null || true
   fi
-  admin_sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%hq_lock_hold%';" >/dev/null 2>&1 || true
+  admin_sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND strpos(query, '$LOCK_TOKEN') > 0;" >/dev/null 2>&1 || true
   admin_sql "DROP SCHEMA IF EXISTS $S CASCADE;" >/dev/null 2>&1 \
     || echo "WARN: could not drop scratch schema $S — drop it by hand" >&2
   rm -rf "$TMP"
@@ -273,7 +274,7 @@ BEGIN;
 SET search_path TO $S;
 SELECT id FROM items WHERE id = 'ht-0000aaaa' FOR UPDATE;
 \\! touch '$LOCK_READY'
-SELECT pg_sleep(30) WHERE 'hq_lock_hold' <> '';
+SELECT pg_sleep(30) WHERE '$LOCK_TOKEN' <> '';
 ROLLBACK;
 SQL
 (
@@ -332,7 +333,7 @@ check "locked row: the watermark is unchanged" \
   "$(sql_in "SELECT generation FROM task_mirror_refresh WHERE id = 1")" "$WM_BEFORE"
 # Killing the client leaves pg_sleep holding the row. Terminate the backend
 # by the token in its query, and wait until that session is gone.
-admin_sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%hq_lock_hold%';" >/dev/null 2>&1 || true
+admin_sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND strpos(query, '$LOCK_TOKEN') > 0;" >/dev/null 2>&1 || true
 if [ -n "${LOCK_PID:-}" ]; then
   kill "$LOCK_PID" 2>/dev/null || true
   wait "$LOCK_PID" 2>/dev/null || true
@@ -340,7 +341,7 @@ if [ -n "${LOCK_PID:-}" ]; then
 fi
 i=0
 while [ "$i" -lt 30 ]; do
-  left=$(admin_sql "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%hq_lock_hold%';")
+  left=$(admin_sql "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND strpos(query, '$LOCK_TOKEN') > 0;")
   [ "$left" = 0 ] && break
   sleep 0.1
   i=$((i + 1))
