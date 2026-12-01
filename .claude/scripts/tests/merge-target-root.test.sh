@@ -86,6 +86,31 @@ WRAP_BIND=$(extract_skill_bash "$WRAP_DOC" wrap-merge-root-binding) || exit 1
 MERGE_BIND=$(extract_skill_bash "$MERGE_DOC" merge-merge-root-binding) || exit 1
 WRAP_SYNC=$(extract_skill_bash "$WRAP_DOC" wrap-bound-main-sync) || exit 1
 MERGE_SYNC=$(extract_skill_bash "$MERGE_DOC" merge-bound-main-sync) || exit 1
+
+# The real Step 2.5 bash, classified against a linked worktree. The physical
+# root A is outside that worktree; a symlink inside the worktree that points
+# at A must not count as inside.
+ISO_GUARD="$ROOT/.claude/scripts/worktree-isolation-guard.sh"
+ln -s "$A" "$LINKED/escape"
+classify_step() {
+  local rc=0
+  WRAP_SOURCE_PATH="$1" BOUND_MAIN_SYNC_SH="$ROOT/.claude/scripts/bound-main-sync.sh" \
+    "$ISO_GUARD" --worktree "$LINKED" --command "$WRAP_SYNC" >/dev/null 2>"$TMP/guard.err" || rc=$?
+  printf '%s' "$rc"
+}
+check 'Step 2.5 skill bash accepted for the worktree path' 0 "$(classify_step "$LINKED")"
+check 'Step 2.5 skill bash rejected for a path outside the worktree' 1 "$(classify_step "$A")"
+check 'Step 2.5 skill bash rejected for a symlink that leaves the worktree' 1 "$(classify_step "$LINKED/escape")"
+GUARD_RC=0
+"$ISO_GUARD" --worktree "$LINKED" --command "git -C \"$LINKED\" status" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
+check 'git -C the worktree stays accepted' 0 "$GUARD_RC"
+GUARD_RC=0
+"$ISO_GUARD" --worktree "$LINKED" --command "git -C \"$A\" status" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
+check 'git -C outside the worktree stays rejected' 1 "$GUARD_RC"
+GUARD_RC=0
+"$ISO_GUARD" --worktree "$LINKED" --command "git -C \"$LINKED\" status; git -C \"$A\" reset --hard" >/dev/null 2>"$TMP/guard.err" || GUARD_RC=$?
+check 'a compound git command that leaves the worktree stays rejected' 1 "$GUARD_RC"
+rm -f "$LINKED/escape"
 MERGE_CLEANUP=$(extract_skill_bash "$MERGE_DOC" merge-bound-branch-cleanup) || exit 1
 CALLS="$TMP/calls"
 export CALLS
@@ -126,6 +151,7 @@ MOCK
 chmod +x "$TMP/bin/guard" "$TMP/bin/sync" "$TMP/bin/gh" "$TMP/bin/git"
 export PATH="$TMP/bin:$PATH"
 export MERGE_TARGET_ROOT_SH="$HELPER" DIRTY_MAIN_GUARD_SH="$TMP/bin/guard" MAIN_SYNC_SH="$TMP/bin/sync"
+export BOUND_MAIN_SYNC_SH="$ROOT/.claude/scripts/bound-main-sync.sh"
 export WRAP_VERBOSE=0 WRAP_SOURCE_PATH="$A" MERGE_SOURCE_PATH="$A" WRAP_PR_URL="$URL" MERGE_PR_URL="$URL"
 # Bind before drift, carry the exact values to the later extracted fence.
 export WRAP_BOUND_ROOT="$A" MERGE_BOUND_ROOT="$A" WRAP_BOUND_PR_URL="$URL" MERGE_BOUND_PR_URL="$URL"
@@ -142,12 +168,30 @@ for SITE in wrap merge; do
     EXPECTED=$(printf 'guard|--check|--repo|%s\nsync|--reset|--repo|%s' "$A" "$A")
   else EXPECTED="sync|--repo|$A"; fi
   check "$SITE: actual late fence targets only A despite cwd B" "$EXPECTED" "$(cat "$CALLS")"
+  if [[ "$SITE" == wrap ]]; then
+    : > "$CALLS"
+    OUT=$(WRAP_SOURCE_PATH="$LINKED" bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
+    check 'wrap: worktree path syncs the physical root, not the linked checkout' \
+      "$(printf 'guard|--check|--repo|%s\nsync|--reset|--repo|%s' "$A" "$A")" "$(cat "$CALLS")"
+  fi
   for STATUS in 'skipped: fixture' 'aborted: fixture'; do
-    OUT=$(SYNC_FAKE_STATUS="$STATUS" SYNC_FAKE_RC=1 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
-    case "$OUT" in *"STATUS=$STATUS") check "$SITE: benign status is preserved" yes yes ;; *) check "$SITE: benign status is preserved" "$STATUS" "$OUT" ;; esac
+    if [[ "$SITE" == wrap ]]; then
+      OUT=$(SYNC_FAKE_STATUS="$STATUS" SYNC_FAKE_RC=1 bash -c "$SYNC" 2>&1)
+      NEEDLE="MAIN_SYNC_STATUS=$STATUS"
+    else
+      OUT=$(SYNC_FAKE_STATUS="$STATUS" SYNC_FAKE_RC=1 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
+      NEEDLE="STATUS=$STATUS"
+    fi
+    case "$OUT" in *"$NEEDLE") check "$SITE: benign status is preserved" yes yes ;; *) check "$SITE: benign status is preserved" "$STATUS" "$OUT" ;; esac
   done
-  OUT=$(SYNC_FAKE_STATUS='fixture error' SYNC_FAKE_RC=2 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
-  case "$OUT" in *'STATUS=failed(rc=2): fixture error') check "$SITE: real sync failure stays a failure" yes yes ;; *) check "$SITE: real sync failure stays a failure" 'failed(rc=2)' "$OUT" ;; esac
+  if [[ "$SITE" == wrap ]]; then
+    OUT=$(SYNC_FAKE_STATUS='fixture error' SYNC_FAKE_RC=2 bash -c "$SYNC" 2>&1)
+    NEEDLE='MAIN_SYNC_STATUS=failed(rc=2): fixture error'
+  else
+    OUT=$(SYNC_FAKE_STATUS='fixture error' SYNC_FAKE_RC=2 bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
+    NEEDLE='STATUS=failed(rc=2): fixture error'
+  fi
+  case "$OUT" in *"$NEEDLE") check "$SITE: real sync failure stays a failure" yes yes ;; *) check "$SITE: real sync failure stays a failure" 'failed(rc=2)' "$OUT" ;; esac
   for BAD in empty missing wrong-repo missing-helper; do
     : > "$CALLS"
     case "$BAD" in
@@ -158,7 +202,7 @@ for SITE in wrap merge; do
       missing-helper) BAD_PATH="$A" ;;
     esac
     if [[ "$BAD" == missing-helper ]]; then BAD_HELPER="$TMP/unavailable-helper"; else BAD_HELPER="$HELPER"; fi
-    OUT=$(WRAP_BOUND_ROOT="$BAD_PATH" MERGE_BOUND_ROOT="$BAD_PATH" MERGE_TARGET_ROOT_SH="$BAD_HELPER" bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
+    OUT=$(WRAP_SOURCE_PATH="$BAD_PATH" WRAP_BOUND_ROOT="$BAD_PATH" MERGE_SOURCE_PATH="$BAD_PATH" MERGE_BOUND_ROOT="$BAD_PATH" MERGE_TARGET_ROOT_SH="$BAD_HELPER" bash -c "$SYNC"$'\n''echo "STATUS=$MAIN_SYNC_STATUS"' 2>&1)
     check "$SITE $BAD: neither guard nor sync can mutate B" '' "$(cat "$CALLS")"
     case "$OUT" in *'failed: bound clone unavailable'*) check "$SITE $BAD: failure reported" yes yes ;; *) check "$SITE $BAD: failure reported" yes "$OUT" ;; esac
     "$REAL_GIT" -C "$A" remote set-url origin "$REMOTE"

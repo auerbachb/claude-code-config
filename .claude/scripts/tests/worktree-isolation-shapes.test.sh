@@ -7,10 +7,12 @@
 # WHY THIS SUITE EXISTS
 #
 # The refusing classifier is the HARNESS's worktree-isolation guard, external to
-# this repository — the only in-repo worktree guard, .claude/hooks/worktree-guard.sh,
-# inspects Write/Edit/NotebookEdit file targets and never reads a Bash command
-# string. So the guard itself cannot be tested here. What CAN be pinned is the
-# other half of the fix: that each refused shape has a working single-call
+# this repository. .claude/hooks/worktree-guard.sh inspects Write/Edit/NotebookEdit
+# file targets and never reads a Bash command string, so the harness itself
+# cannot be tested here. .claude/scripts/worktree-isolation-guard.sh is the
+# in-repo path check for the plain script call (issue #2496); merge-target-root.test.sh
+# runs the real /wrap Step 2.5 bash through it. What this suite pins is the
+# other half of the #1470 fix: that each refused shape has a working single-call
 # equivalent, and that the equivalent answers the question the refused form was
 # asking — not a plausible-looking substitute for it.
 #
