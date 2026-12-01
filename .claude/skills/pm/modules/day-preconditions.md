@@ -332,10 +332,17 @@ pm_day_claim_start() {
     if [ -n "$_c" ] && [ -x "$_c" ]; then lane_sh="$_c"; break; fi
   done
   [ -n "$lane_sh" ] || return 4
+  # An exact resume proof of this shared park lets an expired weekly deadline
+  # through. Any other weekly park still stands.
+  weekly_resumed=false
+  if [ -n "${PM_DAY_WEEKLY_RESUMED_SNAPSHOT:-}" ] && [ "$PM_DAY_WEEKLY_RESUMED_SNAPSHOT" = "$repo_day_json" ]; then
+    weekly_resumed=true
+  fi
   conflict_json=$(jq -cn --argjson now "$now_epoch" --arg self "$self_lane" \
     --argjson paths "$paths_json" --argjson labels "$labels_json" \
     --argjson day "$repo_day_json" --argjson lanes "$lanes_json" \
-    '{now:$now, self:$self, paths:$paths, labels:$labels, day:$day, lanes:$lanes}') || return 4
+    --argjson weekly "$weekly_resumed" \
+    '{now:$now, self:$self, paths:$paths, labels:$labels, day:$day, lanes:$lanes, weekly_resumed:$weekly}') || return 4
   conflict_rc=0
   conflict_out=$(printf '%s\n' "$conflict_json" | "$lane_sh" conflict) || conflict_rc=$?
   case "$conflict_rc" in
@@ -397,7 +404,7 @@ both arm only when `pm-day-lane.sh conflict` prints `ok`: both path-only and
 disjoint, or both label-only and disjoint. A path-only lane and a label-only
 lane are not provably disjoint, so the second start is exit 8. A live or
 unpublished unscoped day owns every PR, and a lane refuses while the shared
-`.day` park still stands (`conflict parked repo`). The usage-limit park stays
+`.day` park still stands (`conflict parked repo`), except an expired weekly park whose exact resume snapshot is that live record. The usage-limit park stays
 on that shared object; lane records do not grow a second park.
 
 **One owner per PR.** Before a launch or a `/fixpr` / `/wrap` dispatch, run
