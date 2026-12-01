@@ -85,6 +85,18 @@ expired="$(jq -c --arg until "2020-01-01T00:00:00Z" \
   '.day={active:false, parked_until:$until, limit_cause:"reactive"}' <<<"$base")"
 check_eq "an expired reactive park is clear" "0 ok" "$(run_json conflict "$expired")"
 
+weekly_expired="$(jq -c --arg until "2020-01-01T00:00:00Z" \
+  '.day={active:false, parked_until:$until, limit_kind:"weekly", limit_cause:"reactive"}' <<<"$base")"
+check_eq "an expired weekly park still stands without a resume proof" "8 conflict parked repo" \
+  "$(run_json conflict "$weekly_expired")"
+weekly_proved="$(jq -c '.weekly_resumed=true' <<<"$weekly_expired")"
+check_eq "an exact resume proof clears an expired weekly park" "0 ok" \
+  "$(run_json conflict "$weekly_proved")"
+weekly_future="$(jq -c --arg until "$(date -u -d @$((NOW_EPOCH + 3600)) +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r $((NOW_EPOCH + 3600)) +%Y-%m-%dT%H:%M:%SZ)" \
+  '.day.parked_until=$until | .weekly_resumed=true' <<<"$weekly_expired")"
+check_eq "a future weekly park stands even with a resume proof" "8 conflict parked repo" \
+  "$(run_json conflict "$weekly_future")"
+
 mixed="$(jq -c '.labels=["hold"]' <<<"$base")"
 mixed="$(jq -c --argjson lanes "$(jq -cn --argjson live "$live" '{ "PM-B": $live }')" '.lanes=$lanes' <<<"$mixed")"
 check_eq "labels against paths are unprovable" "8 conflict unprovable PM-B" "$(run_json conflict "$mixed")"
@@ -157,6 +169,7 @@ run_claim() {
   local -a env_lane=()
   if [[ -n "$lane" ]]; then env_lane=(PM_DAY_LANE="$lane"); fi
   env ${env_lane[@]+"${env_lane[@]}"} PM_DAY_LANE_PATHS="$paths" PM_DAY_LANE_LABELS="$labels" \
+    ${PM_DAY_WEEKLY_RESUMED_SNAPSHOT+PM_DAY_WEEKLY_RESUMED_SNAPSHOT="$PM_DAY_WEEKLY_RESUMED_SNAPSHOT"} \
     DAY_SNAPSHOT="$snap" DAY_SNAPSHOT_RC=0 PMM_EXPECTED=false DAY_CADENCE_MIN=5 \
     SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
     bash -u -c "$BLOCK_OWNER"$'\n''pm_day_claim_start'
@@ -215,6 +228,17 @@ park_rc=0
 CLAIM_OUT="$(run_claim PM-C integrations "" 2>&1)" || park_rc=$?
 check_eq "a lane does not arm over the shared park" 8 "$park_rc"
 check_eq "the park conflict is named" "conflict parked repo" "$CLAIM_OUT"
+
+reset_state
+"$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].day={\"active\":false,\"parked_until\":\"2020-01-01T00:00:00Z\",\"limit_kind\":\"weekly\",\"limit_cause\":\"reactive\"}" >/dev/null
+weekly_day="$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day")"
+weekly_block_rc=0
+CLAIM_OUT="$(run_claim PM-C integrations "" 2>&1)" || weekly_block_rc=$?
+check_eq "an expired weekly park blocks a lane without the resume proof" 8 "$weekly_block_rc"
+check_eq "the weekly park conflict is named" "conflict parked repo" "$CLAIM_OUT"
+weekly_ok_rc=0
+CLAIM_OUT="$(PM_DAY_WEEKLY_RESUMED_SNAPSHOT="$weekly_day" run_claim PM-C integrations "" 2>&1)" || weekly_ok_rc=$?
+check_eq "the exact weekly resume proof lets the lane claim" 0 "$weekly_ok_rc"
 
 # Claim and init in one shell so the lane fields the claim published are the
 # ones init has to copy back onto the replacement object.

@@ -166,14 +166,17 @@ def scope_relation($a; $b):
   end;
 def record_scope:
   {paths: (.scope_paths // []), labels: (.scope_labels // [])};
-def park_state($now):
+def park_state($now; $resumed):
   if . == null then "clear"
   elif type != "object" then "unreadable"
   elif ((.park_claim_token | type) == "string" and .park_claim_token != "" and .park_claim_token != "null")
     then "stands"
   elif .limit_cause == "preemptive" and .limit_kind == "rolling_window" then "stands"
-  elif .limit_kind == "weekly" then "stands"
   elif (.limit_probe_fires_remaining | type) == "number" then "stands"
+  elif .limit_kind == "weekly" and $resumed != true then "stands"
+  elif .limit_kind == "weekly" then
+    (try (.parked_until | fromdateiso8601) catch null) as $until
+    | if $until == null or $until > $now then "stands" else "clear" end
   elif .park_claim_token != null and (.park_claim_token | type) != "string" then "unreadable"
   elif .limit_cause != null and .limit_cause != "reactive" and .limit_cause != "preemptive" then "unreadable"
   elif .limit_kind != null and .limit_kind != "rolling_window" and .limit_kind != "weekly" then "unreadable"
@@ -238,7 +241,7 @@ case "$CMD" in
     take_jq '
       one_object
       | if (.now | type) != "number" then error("now") else . end
-      | (.day | park_state(.now))'
+      | (.day | park_state(.now; false))'
     case "$JQ_OUT" in
       stands|clear) printf '%s\n' "$JQ_OUT"; exit 0 ;;
       *) printf 'unreadable day\n'; exit 4 ;;
@@ -313,7 +316,7 @@ case "$CMD" in
       | (if $in.self == "" then {paths: [], labels: []}
          else {paths: ($in.paths // []), labels: ($in.labels // [])} end) as $self_scope
       | if ($self_scope | scope_ok | not) then error("scope") else . end
-      | (if $in.self == "" then "clear" else ($in.day | park_state($in.now)) end) as $park
+      | (if $in.self == "" then "clear" else ($in.day | park_state($in.now; $in.weekly_resumed == true)) end) as $park
       | (if $in.self == "" or $in.day == null then "clear" else ($in.day | classify($in.now)) end) as $day_state
       | (if $in.lanes == null then {}
          elif ($in.lanes | type) != "object" then error("lanes")

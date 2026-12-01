@@ -1,8 +1,8 @@
 # Recover the captured wake
 
 Both 2D.1(b+) and 2D.5 use this path after
-selecting an active rolling-window park. Reuse the original `DAY_SNAPSHOT`
-and its exit code. A completed park with an empty wake slot may re-arm.
+selecting an active rolling-window park. Reuse the original `PARK_SNAPSHOT`
+and `PARK_SNAPSHOT_RC`. A completed park with an empty wake slot may re-arm.
 A preemptive park with a positive saved probe count stays active past its nominal
 deadline. Only a one-shot reset needs a future timestamp.
 An occupied slot requires a confirmed stop of its exact task in its owning
@@ -45,10 +45,10 @@ pm_wake_project() {
 
 pm_wake_prepare() {
   local binding route shape rows registry candidate live live_binding sid now
-  [ "${DAY_SNAPSHOT_RC:-4}" -eq 0 ] || return 1
+  [ "${PARK_SNAPSHOT_RC:-4}" -eq 0 ] || return 1
   [[ "$REPO_KEY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
   now=$(date -u +%s) || return 1
-  binding=$(printf '%s\n' "$DAY_SNAPSHOT" | pm_wake_project "$now") || return 1
+  binding=$(printf '%s\n' "$PARK_SNAPSHOT" | pm_wake_project "$now") || return 1
   shape=$(printf '%s\n' "$binding" | jq -er '
     if .limit_probe_fires_remaining == null then "one-shot" else "probe" end') || return 1
   sid=""
@@ -71,8 +71,8 @@ pm_wake_prepare() {
        length == 1 and (.[0] | .repo_key == $b.repo_key and .session_id == $sid
          and .type == "monitor" and .status == "running" and .stale == false))' >/dev/null || return 1
   fi
-  # Recheck immediately before a stop. The new read can only disqualify the
-  # original binding; it never supplies a replacement identity.
+  # Recheck .day immediately before a stop. This read can only disqualify the
+  # original PARK_SNAPSHOT binding; it never supplies a replacement identity.
   live=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day") || return 1
   live_binding=$(printf '%s\n' "$live" | pm_wake_project "$now") || return 1
   [ "$live_binding" = "$binding" ] || return 1
