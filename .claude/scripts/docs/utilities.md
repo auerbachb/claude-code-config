@@ -16,7 +16,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [desk-cli.sh](../../../desk/bin/desk-cli.sh) | Human-queue CLI for the desk (`desk/bin/desk-cli.sh`): runs human-queue.sh with the store URL found the way the capture hook finds it |
 | [desk-policy.sh](../../../desk/bin/desk-policy.sh) | Human-queue desk policy (`desk/bin/desk-policy.sh`): prints desk/policy.json's effective values (tick cadence, interrupt rule, end of day, set size, live-desk bound) as JSON; an invalid file is the defaults with one warning |
 | [desk-tick.sh](../../../desk/bin/desk-tick.sh) | Human-queue desk tick loop (`desk/bin/desk-tick.sh`): the /desk Monitor command; ticks the store and prints a line only when the desk has something to do |
-| [dev-server-sweep.sh](../dev-server-sweep.sh) | Stop a stray throwaway Postgres only when its data directory is a Claude test database, it has no clients, and its owning session is gone |
+| [dev-server-sweep.sh](../dev-server-sweep.sh) | Stop a stray throwaway Postgres only when its data directory is a Claude test database, it has no clients, and its owner is gone. --session stops only that session, and still only when that owner is gone |
 | [exit-report-extract.sh](../exit-report-extract.sh) | Extract the compact field set from the last EXIT_REPORT block in a worker's output; fails closed on a missing or malformed report |
 | [hhg-state.sh](../hhg-state.sh) | Extract a 2-letter USPS state code from HHG-formatted text |
 | [human-queue.sh](../../../desk/bin/human-queue.sh) | Human-queue store CLI (`desk/bin/human-queue.sh`): auto-discovers subcommands in `desk/bin/cmd/`, applies `desk/schema/` migrations, and exits 7 within two seconds when the database is unset or unreachable so callers can fail open |

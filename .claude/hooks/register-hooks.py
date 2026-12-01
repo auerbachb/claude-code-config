@@ -73,14 +73,23 @@ def command_argv0(cmd):
     return parts[0] if parts else ""
 
 
+def installed_command(path, args):
+    """Quote the executable, then append the already-serialized argument tail."""
+    command = shlex.quote(path)
+    if args:
+        command = command + " " + args
+    return command
+
+
 def find_existing(entries, basename, matcher, target_cmd=None, managed_roots=None):
     """Return True for an exact or unmanaged match, or the hook dict to repair.
 
     Three outcomes:
-      True  — already correct (exact path match) or user-owned hook (unmanaged
-              path sharing our script basename) — caller skips this entry.
-      dict  — placeholder or managed-legacy path that needs path repair/migration
-              to the canonical skills-worktree location — caller updates in-place.
+      True  — user-owned hook (unmanaged path sharing our script basename).
+              The caller skips this entry.
+      dict  — exact canonical match, or a placeholder or managed-legacy path.
+              The caller adds a missing argument tail, and otherwise repairs
+              the path in place. An existing argument tail is kept.
       None  — not found; caller adds a new entry.
 
     ``target_cmd``    canonical command path from the manifest (e.g.
@@ -103,9 +112,10 @@ def find_existing(entries, basename, matcher, target_cmd=None, managed_roots=Non
             existing_argv0 = command_argv0(h.get("command", ""))
             if os.path.basename(existing_argv0) != basename:
                 continue
-            # Exact match — already correctly registered.
+            # Exact path match. The caller checks whether the argument tail is
+            # missing; an operator-supplied tail is left unchanged.
             if target_cmd and existing_argv0 == target_cmd:
-                return True
+                return h
             # Placeholder path — repair to canonical.
             if is_placeholder(existing_argv0):
                 return h
@@ -348,20 +358,28 @@ def main(argv):
             # Repair placeholder path or migrate managed-legacy path in-place.
             # Preserve any args the existing registration carried (e.g.
             # "foo.sh --check") so migration never silently drops them.
+            # A canonical entry with an empty tail receives the manifest args.
+            # An existing tail, including one the operator wrote, stays.
             existing_cmd = match.get("command", "")
             try:
                 existing_parts = shlex.split(existing_cmd)
             except ValueError:
                 existing_parts = existing_cmd.split() if existing_cmd else []
             args_tail = shlex.join(existing_parts[1:]) if len(existing_parts) > 1 else ""
+            exact = bool(existing_parts) and existing_parts[0] == item["command"]
+            if exact and args_tail:
+                continue
             if not args_tail:
                 args_tail = item.get("args") or ""
-            match["command"] = f"{item['command']} {args_tail}".strip()
+            new_command = installed_command(item["command"], args_tail)
+            if exact and new_command == existing_cmd:
+                continue
+            match["command"] = new_command
             added += 1
             continue
         hook_obj = {
             "type": "command",
-            "command": f"{item['command']} {item.get('args') or ''}".strip(),
+            "command": installed_command(item["command"], item.get("args") or ""),
             "timeout": item["timeout"],
         }
         group = {"hooks": [hook_obj]}

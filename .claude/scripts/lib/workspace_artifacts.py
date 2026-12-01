@@ -407,7 +407,8 @@ class Artifacts:
         else:
             raise finished.Skip("live_owner_process")
         self.terminal(number)
-        self.ensure_test_servers_stopped()
+        if self.apply:
+            self.ensure_test_servers_stopped()
         self.sweep.census()
         pins = self.sweep.cwd_pids
         if pins is None:
@@ -448,7 +449,9 @@ class Artifacts:
         if cached is None:
             cached = ownerless_server_pids(str(self.root))
             self._ownerless_test_pids = cached
-        return cached
+        # A pid confirmed gone can be reused before a later directory is
+        # considered. Recheck before treating it as an exemption.
+        return {pid for pid in cached if _process_gone(pid)}
 
     def scratch_locations(self):
         roots = [(self.home / ".claude/scratch", "*"), (Path("/tmp").resolve(), "claude-*")]

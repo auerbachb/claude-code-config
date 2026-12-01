@@ -276,9 +276,14 @@ def sweep(base, path, args, now):
             # artifact pass still runs; this must not block a merge.
             if os.path.isfile(sweep_helper):
                 try:
-                    sweep_rc, _sweep_raw = command(["/bin/bash", sweep_helper, "--stop", "--json"],
+                    sweep_rc, sweep_raw = command(["/bin/bash", sweep_helper, "--stop", "--json"],
                                                    cwd=root, timeout=20, evidence=base)
-                    if sweep_rc == 0:
+                    sweep_report = json.loads(sweep_raw)
+                    servers = sweep_report.get("servers") if isinstance(sweep_report, dict) else None
+                    if (sweep_rc == 0 and isinstance(sweep_report, dict) and sweep_report.get("ok") is True
+                            and isinstance(servers, list)
+                            and not any(isinstance(item, dict) and item.get("reason") == "stop_failed"
+                                        for item in servers)):
                         row["dev_server_sweep"] = "ok"
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     row["dev_server_sweep"] = "failed"

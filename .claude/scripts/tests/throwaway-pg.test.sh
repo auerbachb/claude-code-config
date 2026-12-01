@@ -204,7 +204,7 @@ rc=$?
 [[ $rc -eq 0 ]] || fail "success run exited $rc ($(cat "$TMP/ok.err"))"
 [[ $(cat "$TMP/server-ppid") == $(cat "$TMP/self-ppid") ]] || fail "postgres parent is $(cat "$TMP/server-ppid"), command parent is $(cat "$TMP/self-ppid")"
 [[ $(cat "$TMP/server-ppid") != 1 ]] || fail "postgres was reparented to pid 1"
-grep -q '^postgresql://test@127.0.0.1:[0-9][0-9]*/postgres$' "$TMP/url" || fail "DATABASE_URL was $(cat "$TMP/url")"
+grep -q '^postgresql://test:[^@][^@]*@127.0.0.1:[0-9][0-9]*/postgres$' "$TMP/url" || fail "DATABASE_URL was $(cat "$TMP/url")"
 [[ $(cat "$TMP/reg-lines") == 1 ]] || fail "registry did not record the running server"
 [[ -z $(find "$SCRATCH" -mindepth 1 -maxdepth 1 -type d -name 'pgdata-*' 2>/dev/null) ]] || fail "data directory survived a successful command"
 [[ ! -s $THROWAWAY_PG_REGISTRY ]] || fail "registry line survived a successful command"
@@ -414,6 +414,7 @@ rows = [
     {"pid": 4113, "ppid": 1, "args": f"postgres -D {slug} -p 55013", "clients": 0, "age_s": 20000},
     {"pid": 4114, "ppid": 1, "args": f"postgres -D {livewrap} -p 55014", "clients": 0, "owner": "alive"},
     {"pid": 4115, "ppid": 1, "args": f"postgres -D {unknown} -p 55015", "clients": 0, "owner": "unknown"},
+    {"pid": 4116, "ppid": 1, "args": f"postgres -D {scratch} -p 55016", "clients": 0, "age_s": 30.5},
 ]
 print(json.dumps(rows))
 PY
@@ -468,14 +469,36 @@ ok "session-end stop is limited to that session's idle test databases"
 : >"$THROWAWAY_PG_CTL_LOG"
 young=$(bash "$SWEEP" --report --json --older-than 10800)
 [[ $(cat "$THROWAWAY_PG_CTL_LOG") == "" ]] || fail "report mode stopped a server"
-python3 -c 'import json,sys; doc=json.load(sys.stdin); pids={r["pid"] for r in doc["servers"]}; assert 4101 in pids and 4102 not in pids, pids' <<<"$young" \
-  || fail "report mode did not hide the server younger than three hours"
+python3 -c 'import json,sys; doc=json.load(sys.stdin); pids={r["pid"] for r in doc["servers"]}; assert 4101 in pids and 4102 not in pids and 4116 not in pids, pids' <<<"$young" \
+  || fail "report mode did not hide the young idle server"
 ok "report mode stops nothing"
 
+python3 - "$ROOT/.claude/scripts/lib/dev_server_sweep.py" <<'PY' || fail "client and path classification"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("dev_server_sweep", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+assert mod.data_dir_from_args("postgres -D /tmp/pgdata-abc -p 1") == "/tmp/pgdata-abc"
+assert mod.data_dir_from_args("postgres -D /home/me/Project A/pgdata -p 1") is None
+postmaster = {"pid": 7}
+workers = [
+    {"pid": 8, "ppid": 7, "args": "postgres: checkpointer"},
+    {"pid": 9, "ppid": 7, "args": "postgres: background writer"},
+]
+assert mod.client_count(postmaster, workers, False) == 0
+clients = workers + [{"pid": 10, "ppid": 7, "args": "postgres: test postgres 127.0.0.1(1) idle"}]
+assert mod.client_count(postmaster, clients, False) == 1
+uncertain = workers + [{"pid": 11, "ppid": 7, "args": "postgres: mystery"}]
+assert mod.client_count(postmaster, uncertain, False) is None
+PY
+ok "infrastructure workers are not clients and a split data path is not a stop target"
+
 # --- hook: failure never blocks, and SessionEnd stops that session ----------
+: >"$THROWAWAY_PG_CTL_LOG"
 hook_out=$(printf '%s' 'not-json' | bash "$HOOK" --stop)
 hook_rc=$?
 [[ $hook_rc -eq 0 && $hook_out == "{}" ]] || fail "malformed hook payload exited $hook_rc output=$hook_out"
+[[ $(cat "$THROWAWAY_PG_CTL_LOG") == "" ]] || fail "a stop hook without a session id ran the host-wide sweep"
 hook_out=$(printf '%s' '{}' | DEV_SERVER_SWEEP_SH=/bin/false bash "$HOOK" --stop)
 hook_rc=$?
 [[ $hook_rc -eq 0 && $hook_out == "{}" ]] || fail "failing sweep blocked the hook ($hook_rc $hook_out)"
@@ -484,8 +507,12 @@ printf '%s' "{\"session_id\":\"$SID\"}" | bash "$HOOK" --stop >/dev/null
 printf '%s\n' "$(cat "$THROWAWAY_PG_CTL_LOG")" | grep -F -- "-D $SCRATCH_DB" >/dev/null || fail "SubagentStop/SessionEnd hook did not stop the session server"
 printf '%s\n' "$(cat "$THROWAWAY_PG_CTL_LOG")" | grep -F -- "-D $OTHER_DB" >/dev/null && fail "hook stopped another session"
 : >"$THROWAWAY_PG_CTL_LOG"
-printf '%s' "{\"session_id\":\"$SID\"}" | bash "$HOOK" --report >/dev/null
+hook_out=$(printf '%s' "{\"session_id\":\"$SID\"}" | bash "$HOOK" --report)
 [[ $(cat "$THROWAWAY_PG_CTL_LOG") == "" ]] || fail "SessionStart report hook stopped a server"
+python3 -c 'import json,sys; doc=json.loads(sys.argv[1]); text=doc["hookSpecificOutput"]["additionalContext"]; assert "4101" in text, text' "$hook_out" \
+  || fail "SessionStart report did not name the old stray: $hook_out"
+hook_out=$(printf '%s' '{}' | DEV_SERVER_SWEEP_SH=/bin/false bash "$HOOK" --report)
+[[ $hook_out == '{}' ]] || fail "a failed SessionStart report was not empty: $hook_out"
 ok "hooks stop only that session's servers and a sweep failure still exits 0"
 
 python3 - "$ROOT/global-settings.json" <<'PY' || fail "dev-server sweep hook is not registered"
@@ -616,6 +643,24 @@ rc=$?
 [[ $(cat "$TMP/order") == "artifact" ]] || fail "a missing helper skipped artifact cleanup: $(cat "$TMP/order" | tr '\n' ' ')"
 HOME="$TMP/home" python3 -c 'import json,os,pathlib; home=pathlib.Path(os.environ["HOME"]); text=(home/".claude/workspace-sweep/runs.jsonl").read_text().strip().splitlines()[-1]; row=json.loads(text); assert row.get("dev_server_sweep")=="failed", row; assert row.get("dev_server_sweep")!="ok"; assert not row.get("action"), row' \
   || fail "a missing dev-server helper was reported as a successful stop"
+cat >"$TMP/partial-sweep.sh" <<'EOF'
+#!/bin/bash
+printf '%s\n' '{"ok":true,"servers":[{"reason":"stop_failed"}]}'
+exit 0
+EOF
+chmod 700 "$TMP/partial-sweep.sh"
+: >"$TMP/order"
+HOME="$TMP/home" \
+  WORKSPACE_SWEEP_CLEANUP_SH="$TMP/cleanup.sh" \
+  WORKSPACE_SWEEP_ARTIFACTS_PY="$TMP/artifacts.py" \
+  DEV_SERVER_SWEEP_SH="$TMP/partial-sweep.sh" \
+  SWEEP_ORDER="$TMP/order" \
+  bash "$ROOT/.claude/scripts/workspace-sweep.sh" --trigger post-merge --repo-dir "$REPO" >"$TMP/sweep.out" 2>"$TMP/sweep.err"
+rc=$?
+[[ $rc -eq 0 ]] || fail "workspace sweep exited $rc after a partial dev-server stop ($(cat "$TMP/sweep.err"))"
+[[ $(cat "$TMP/order") == "artifact" ]] || fail "a partial stop skipped artifact cleanup: $(cat "$TMP/order" | tr '\n' ' ')"
+HOME="$TMP/home" python3 -c 'import json,os,pathlib; home=pathlib.Path(os.environ["HOME"]); text=(home/".claude/workspace-sweep/runs.jsonl").read_text().strip().splitlines()[-1]; row=json.loads(text); assert row.get("dev_server_sweep")=="failed", row' \
+  || fail "a stop_failed row was recorded as a successful stop"
 ok "a dev-server sweep failure does not block the workspace sweep"
 
 if [[ $FAIL -ne 0 ]]; then

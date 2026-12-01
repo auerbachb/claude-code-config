@@ -35,6 +35,7 @@ CMD_PID=""
 WATCH_PID=""
 WATCH_SCRIPT=""
 PIDFILE=""
+PWFILE=""
 PORT=""
 CLEANED=0
 
@@ -141,8 +142,8 @@ cleanup() {
   if [[ -n $CMD_PID ]]; then
     kill -TERM "$CMD_PID" 2>/dev/null
   fi
-  if [[ -n $PG_PID ]]; then
-    kill -TERM "$PG_PID" 2>/dev/null
+  if [[ -n $PG_PID ]] && server_is_ours; then
+    kill -INT "$PG_PID" 2>/dev/null
     local _try
     for _try in 1 2 3 4 5 6 7 8 9 10; do
       kill -0 "$PG_PID" 2>/dev/null || break
@@ -163,6 +164,30 @@ cleanup() {
   if [[ -n $PIDFILE ]]; then
     rm -f -- "$PIDFILE"
   fi
+  if [[ -n $PWFILE ]]; then
+    rm -f -- "$PWFILE"
+  fi
+}
+
+# Skip the signal when this pid no longer has our -D argument. /proc is
+# absent on macOS, and then the saved pid is the only handle we have.
+server_is_ours() {
+  [[ -n $PG_PID && -n $PGDATA ]] || return 1
+  python3 - "$PG_PID" "$PGDATA" <<'PY'
+import sys
+pid, data = sys.argv[1], sys.argv[2]
+try:
+    raw = open("/proc/%s/cmdline" % pid, "rb").read()
+except OSError:
+    sys.exit(0)
+argv = [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+for index, token in enumerate(argv):
+    if token == "-D" and index + 1 < len(argv) and argv[index + 1] == data:
+        sys.exit(0)
+    if token == "-D" + data:
+        sys.exit(0)
+sys.exit(1)
+PY
 }
 
 trap cleanup EXIT
@@ -179,7 +204,7 @@ start_data_watchdog() {
   PIDFILE=$(mktemp "$SCRATCH/pgwatch-XXXXXXXX.pid") || exit 1
   printf '0\n' >"$PIDFILE"
   cat >"$WATCH_SCRIPT" <<'PY'
-import json, os, signal, sys, time
+import fcntl, json, os, signal, sys, time
 launcher, wrapper, server, datadir, registry, scratch, interval, pidfile = sys.argv[1:]
 launcher, wrapper, server = int(launcher), int(wrapper), int(server)
 interval = float(interval)
@@ -205,12 +230,25 @@ def alive(pid):
         return False
     return True
 
+def same_server(target):
+    try:
+        raw = open("/proc/%d/cmdline" % target, "rb").read()
+    except OSError:
+        return True
+    argv = [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+    for index, token in enumerate(argv):
+        if token == "-D" and index + 1 < len(argv) and argv[index + 1] == datadir:
+            return True
+        if token == "-D" + datadir:
+            return True
+    return False
+
 def stop_server():
     target = current_server()
-    if target <= 1:
+    if target <= 1 or not same_server(target):
         return
     try:
-        os.kill(target, signal.SIGTERM)
+        os.kill(target, signal.SIGINT)
     except OSError:
         return
     for _ in range(25):
@@ -241,21 +279,26 @@ def drop_registry():
     if not registry or not os.path.isfile(registry):
         return
     try:
-        lines = open(registry, encoding="utf-8").read().splitlines()
+        lock = os.open(registry + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         return
-    kept = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            kept.append(line)
-            continue
-        if isinstance(row, dict) and row.get("data_dir") == datadir:
-            continue
-        kept.append(line)
-    tmp = registry + ".tmp"
     try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            lines = open(registry, encoding="utf-8").read().splitlines()
+        except OSError:
+            return
+        kept = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                kept.append(line)
+                continue
+            if isinstance(row, dict) and row.get("data_dir") == datadir:
+                continue
+            kept.append(line)
+        tmp = registry + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
             for line in kept:
                 handle.write(line + "\n")
@@ -264,6 +307,8 @@ def drop_registry():
         os.replace(tmp, registry)
     except OSError:
         pass
+    finally:
+        os.close(lock)
 
 while alive(wrapper):
     if launcher > 1 and not alive(launcher):
@@ -344,8 +389,15 @@ case "$real_data" in
   *) die "data directory escaped the scratchpad" ;;
 esac
 
+PWFILE=$(mktemp "$SCRATCH/pgwatch-XXXXXXXX.pw") || exit 1
+chmod 600 "$PWFILE" || exit 1
+python3 -c 'import secrets; print(secrets.token_urlsafe(18))' >"$PWFILE" || exit 1
+[[ -s $PWFILE ]] || exit 1
 start_data_watchdog
-"$INITDB" -D "$PGDATA" --username=test --auth=trust --no-sync --encoding=UTF8 >/dev/null &
+# TCP on loopback cannot rely on directory mode. A per-run password is the
+# credential, and trust authentication is not used for host connections.
+"$INITDB" -D "$PGDATA" --username=test --pwfile="$PWFILE" \
+  --auth-host=scram-sha-256 --auth-local=reject --no-sync --encoding=UTF8 >/dev/null &
 INIT_PID=$!
 printf '%s\n' "$INIT_PID" >"$PIDFILE"
 wait "$INIT_PID" || {
@@ -495,7 +547,9 @@ PY
 [[ -n $LINE ]] || exit 1
 registry_add "$LINE"
 
-export DATABASE_URL="postgresql://test@127.0.0.1:${PORT}/postgres"
+PW_ENC=$(python3 -c 'import pathlib,sys,urllib.parse; print(urllib.parse.quote(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip(), safe=""))' "$PWFILE") || exit 1
+[[ -n $PW_ENC ]] || exit 1
+export DATABASE_URL="postgresql://test:${PW_ENC}@127.0.0.1:${PORT}/postgres"
 export THROWAWAY_PG_DATA="$PGDATA"
 export THROWAWAY_PG_PID="$PG_PID"
 export THROWAWAY_PG_PORT="$PORT"

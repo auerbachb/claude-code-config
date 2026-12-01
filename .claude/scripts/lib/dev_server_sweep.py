@@ -113,7 +113,8 @@ def is_allowed(path):
             scratch = True
         if part == ".claude" and index + 1 < len(parts) and parts[index + 1] == "scratch":
             scratch = True
-        if part == ".claude" and index + 1 < len(parts) and parts[index + 1] == "worktrees":
+        if (part == ".claude" and index + 2 < len(parts) and parts[index + 1] == "worktrees"
+                and AGENT_RE.fullmatch(parts[index + 2])):
             worktree = True
     return scratch or worktree
 
@@ -168,28 +169,56 @@ def worktree_agent(path):
     return ""
 
 
-def list_processes():
-    raw = os.environ.get("DEV_SERVER_SWEEP_PROCESSES_JSON")
-    if raw is not None:
-        if len(raw) > 1024 * 1024:
-            raise ValueError("process_list_truncated")
-        data = json.loads(raw)
-        if not isinstance(data, list) or len(data) > MAX_PROCESSES:
+def _processes_from_fixture(raw):
+    if len(raw) > 1024 * 1024:
+        raise ValueError("process_list_truncated")
+    data = json.loads(raw)
+    if not isinstance(data, list) or len(data) > MAX_PROCESSES:
+        raise ValueError("process_list_unavailable")
+    rows = []
+    for item in data:
+        if not isinstance(item, dict):
             raise ValueError("process_list_unavailable")
-        rows = []
-        for item in data:
-            if not isinstance(item, dict):
-                raise ValueError("process_list_unavailable")
-            pid, ppid = item.get("pid"), item.get("ppid", 1)
-            args = item.get("args", "")
-            if type(pid) is not int or type(ppid) is not int or not isinstance(args, str):
-                raise ValueError("process_list_unavailable")
-            row = {"pid": pid, "ppid": ppid, "args": args}
-            for key in ("clients", "owner", "age_s", "session_id", "started_at"):
-                if key in item:
-                    row[key] = item[key]
-            rows.append(row)
-        return rows, True
+        pid, ppid = item.get("pid"), item.get("ppid", 1)
+        args = item.get("args", "")
+        if type(pid) is not int or type(ppid) is not int or not isinstance(args, str):
+            raise ValueError("process_list_unavailable")
+        row = {"pid": pid, "ppid": ppid, "args": args}
+        for key in ("clients", "owner", "age_s", "session_id", "started_at"):
+            if key in item:
+                row[key] = item[key]
+        rows.append(row)
+    return rows, True
+
+
+def _processes_from_proc():
+    """NUL-delimited /proc argv, so a data directory with spaces stays one argument."""
+    rows = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            raw = Path("/proc", entry, "cmdline").read_bytes()
+            stat = Path("/proc", entry, "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not raw:
+            continue
+        end = stat.rfind(")")
+        fields = stat[end + 2:].split() if end >= 0 else []
+        if len(fields) < 2 or not fields[1].isdigit():
+            continue
+        argv = [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+        if not argv:
+            continue
+        rows.append({"pid": pid, "ppid": int(fields[1]), "args": shlex.join(argv)})
+        if len(rows) > MAX_PROCESSES:
+            raise ValueError("process_list_truncated")
+    return rows
+
+
+def _processes_from_ps():
     proc = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="],
                           capture_output=True, text=True, timeout=10, check=False)
     if proc.returncode != 0:
@@ -205,7 +234,16 @@ def list_processes():
         rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "args": parts[2]})
         if len(rows) > MAX_PROCESSES:
             raise ValueError("process_list_truncated")
-    return rows, False
+    return rows
+
+
+def list_processes():
+    raw = os.environ.get("DEV_SERVER_SWEEP_PROCESSES_JSON")
+    if raw is not None:
+        return _processes_from_fixture(raw)
+    if Path("/proc").is_dir():
+        return _processes_from_proc(), False
+    return _processes_from_ps(), False
 
 
 def data_dir_from_args(args):
@@ -222,6 +260,10 @@ def data_dir_from_args(args):
         return None
     for index, token in enumerate(tokens):
         if token == "-D" and index + 1 < len(tokens):
+            # A space-joined ps line splits an unquoted path. The following
+            # token is then not a flag, and that path must not authorize a stop.
+            if index + 2 < len(tokens) and not tokens[index + 2].startswith("-"):
+                return None
             return tokens[index + 1]
         if token.startswith("-D") and len(token) > 2:
             return token[2:]
@@ -289,6 +331,41 @@ def owner_status(session_id, wrapper_pid, launcher_pid, agent_name, processes, f
     return "gone"
 
 
+_INFRA_PREFIXES = (
+    "checkpointer",
+    "background writer",
+    "walwriter",
+    "wal writer",
+    "wal receiver",
+    "walsender",
+    "autovacuum launcher",
+    "autovacuum worker",
+    "logical replication launcher",
+    "logical replication worker",
+    "archiver",
+    "stats collector",
+    "logger",
+    "startup",
+    "io worker",
+    "slotsync worker",
+)
+
+
+def client_backend(args):
+    """True for a client backend, False for a server worker, None if uncertain."""
+    if not isinstance(args, str) or not args.startswith("postgres:"):
+        return None
+    rest = args[len("postgres:"):].strip()
+    if not rest:
+        return None
+    for name in _INFRA_PREFIXES:
+        if rest == name or rest.startswith(name + " "):
+            return False
+    if len(rest.split()) >= 3:
+        return True
+    return None
+
+
 def client_count(postmaster, processes, fixture):
     if fixture and "clients" in postmaster:
         clients = postmaster.get("clients")
@@ -296,9 +373,20 @@ def client_count(postmaster, processes, fixture):
             return clients
         return None
     count = 0
+    uncertain = False
     for item in processes:
-        if item.get("ppid") == postmaster["pid"] and str(item.get("args", "")).startswith("postgres:"):
+        if item.get("ppid") != postmaster["pid"]:
+            continue
+        args = str(item.get("args", ""))
+        if not args.startswith("postgres:"):
+            continue
+        kind = client_backend(args)
+        if kind is None:
+            uncertain = True
+        elif kind:
             count += 1
+    if uncertain:
+        return None
     return count
 
 
@@ -423,8 +511,13 @@ def still_this_server(pid, data_dir):
         raw = cmdline.read_bytes()
     except OSError:
         return False
-    text = raw.replace(b"\x00", b" ").decode("utf-8", "replace")
-    return ("-D " + data_dir) in text or ("-D" + data_dir) in text
+    argv = [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+    for index, token in enumerate(argv):
+        if token == "-D" and index + 1 < len(argv) and argv[index + 1] == data_dir:
+            return True
+        if token == "-D" + data_dir:
+            return True
+    return False
 
 
 def stop_server(server):
@@ -437,8 +530,8 @@ def stop_server(server):
         return False
     pg_ctl = os.environ.get("THROWAWAY_PG_CTL", "pg_ctl")
     try:
-        proc = subprocess.run([pg_ctl, "stop", "-m", "fast", "-D", data_dir, "-w", "-t", "5"],
-                              capture_output=True, text=True, timeout=15, check=False)
+        proc = subprocess.run([pg_ctl, "stop", "-m", "fast", "-D", data_dir, "-w", "-t", "3"],
+                              capture_output=True, text=True, timeout=4, check=False)
         if proc.returncode == 0:
             return True
     except (OSError, subprocess.TimeoutExpired):
@@ -517,6 +610,9 @@ def main():
         return 0
 
     session_filter = args.session if stopping and not classify_only else ""
+    # Stay inside the 10s hook budget. A server not attempted this pass stays
+    # up; the next session end or workspace sweep retries it.
+    deadline = time.time() + 8 if stopping and not classify_only else None
     output = []
     for server in servers:
         action, reason = decide(server, session_filter)
@@ -524,12 +620,16 @@ def main():
         # ownerless stray sweep would stop, and they never signal a process.
         performed = False
         if stopping and not classify_only and action == "stop":
-            performed = stop_server(server)
-            if not performed:
-                action, reason = "report", "stop_failed"
+            if deadline is not None and time.time() >= deadline:
+                action, reason = "report", "deferred"
+            else:
+                performed = stop_server(server)
+                if not performed:
+                    action, reason = "report", "stop_failed"
         if args.report and args.older_than is not None:
             age = server.get("age_s")
-            if real_number(age) and age < args.older_than:
+            stray = action == "stop" and real_number(age) and age > args.older_than
+            if not stray:
                 continue
         output.append(public_row(server, action, reason, stopped=performed))
 

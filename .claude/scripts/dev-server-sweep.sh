@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dev-server-sweep.sh — stop a stray throwaway test database whose owner is gone (issue #2278).
-# catalog: utilities — Stop a stray throwaway Postgres only when its data directory is a Claude test database, it has no clients, and its owning session is gone
+# catalog: utilities — Stop a stray throwaway Postgres only when its data directory is a Claude test database, it has no clients, and its owner is gone. --session stops only that session, and still only when that owner is gone
 #
 # Never stops a Homebrew, system, or any other server outside a Claude
 # scratchpad (/tmp/claude-<uid>/.../scratchpad or ~/.claude/scratch) or an
@@ -13,8 +13,9 @@
 #   dev-server-sweep.sh --classify
 #
 # --stop without --session stops only ownerless test databases with no
-# clients. --stop --session ID is the session-end case: it stops that
-# session's own test databases and does not touch any other session.
+# clients. --stop --session ID stops that session's own idle test databases
+# only when their owner is already gone. A live wrapper or an unknown owner
+# stays up. It does not touch any other session.
 # --report and --classify never stop anything. Process-list failure stops
 # nothing and exits 0. Exit 2 is a usage error.
 #
