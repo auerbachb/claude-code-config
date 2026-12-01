@@ -28,7 +28,7 @@
 #   ai-quotas-setup.sh [list] [--json]
 #   ai-quotas-setup.sh doctor [--json]
 #   ai-quotas-setup.sh repair-layout <claude|codex>
-#   ai-quotas-setup.sh add <provider> <label> [--nick <name>] [--no-login]
+#   ai-quotas-setup.sh add <provider> <label> [--nick <name>] [--no-login] [--adopt <folder>]
 #   ai-quotas-setup.sh nick <label> <name> [<provider>]
 #   ai-quotas-setup.sh plan <label> <tier> [<usd_per_month>] [<provider>]
 #   ai-quotas-setup.sh report <label> <window> <used_pct> [<reset>] [<provider>]
@@ -57,6 +57,19 @@
 #             launches it and waits — it never types or reads credentials.
 #             Refuses a (provider, label) pair that is already registered.
 #             `--nick <name>` records a short display name in the same step.
+#             `--adopt <folder>` (claude and codex) records a folder that is
+#             already signed in as this account's profile and does not open a
+#             sign-in. The folder is checked for a credential by presence only
+#             (a non-empty credential file, Codex `login status`, or on macOS
+#             the Keychain item bound to that Claude folder). No credential
+#             value is read, printed, or stored, and the folder is never
+#             created, moved, or deleted. A folder with none is refused and
+#             nothing is recorded. An account already registered with an empty
+#             placeholder (`--no-login`) can be pointed at a folder the same
+#             way, without `remove` and `add`. When stdin and stdout are both
+#             terminals and neither `--adopt` nor `--no-login` is given, `add`
+#             asks for such a folder and opens a sign-in only if the answer is
+#             empty (`AI_QUOTAS_ADOPT_INTERACTIVE=0` skips the question).
 #   sources   Configure <label> <comma-separated order|default>, or threshold <N>.
 #   nick      Set (or clear, with an empty name) an already-registered
 #             account's short display name. `/quotas` shows it in place of
@@ -123,7 +136,8 @@
 #             wanted state is left alone, so a re-run is a no-op; anything in
 #             the way is moved aside as <name>.pre-share, never deleted. A
 #             profile_dir that resolves to the primary install itself, or
-#             sits outside the profile root, is refused (exit 3), as is a
+#             sits outside the profile root (including a folder adopted with
+#             --adopt, which is left untouched), is refused (exit 3), as is a
 #             cursor account. Neither action opens a login credential
 #             (.credentials.json, auth.json, the Keychain); the mcpServers
 #             block share-config copies can carry an API key in an env
@@ -135,7 +149,9 @@
 #             to terminal, a cloud session) can recreate it. Per account: provider,
 #             label, nickname, provider account/org/user IDs where the registry
 #             holds them, plan override (tier, monthly price), source order, and
-#             the login method. Mode 600. NO credential of any kind, no keychain
+#             the login method, and `login.adopted: true` when the account
+#             points at a folder that was adopted (the path itself stays out).
+#             Mode 600. NO credential of any kind, no keychain
 #             item name, and no profile path: import recomputes those for the new
 #             environment. The file holds emails and IDs — keep it private.
 #   import    Recreate every account from an export, idempotently: entries already
@@ -378,6 +394,8 @@ fi
 ACTION=""
 JSON=0
 NO_LOGIN=0
+ADOPT_GIVEN=0
+ARG_ADOPT=""
 ARG_PROVIDER=""
 ARG_LABEL=""
 ARG_NICK=""
@@ -398,6 +416,13 @@ while [[ $# -gt 0 ]]; do
     -h|--help) print_help; exit 0 ;;
     --json)    JSON=1; shift ;;
     --no-login) NO_LOGIN=1; shift ;;
+    --adopt)
+      [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--adopt requires the path of a folder that is already signed in"
+      ARG_ADOPT="$2"; ADOPT_GIVEN=1; shift 2 ;;
+    --adopt=*)
+      ARG_ADOPT="${1#--adopt=}"
+      [[ -n "$ARG_ADOPT" ]] || die_usage "--adopt requires the path of a folder that is already signed in"
+      ADOPT_GIVEN=1; shift ;;
     # NICK_GIVEN, not `-n "$ARG_NICK"`: `--nick ""` is the documented way to
     # clear a nickname, and a flag whose "was it passed" test is the emptiness
     # of its value cannot tell clearing apart from not asking.
@@ -547,6 +572,12 @@ if [[ $JSON -eq 1 && "$ACTION" != "list" && "$ACTION" != "doctor" && "$ACTION" !
 fi
 if [[ $NO_LOGIN -eq 1 && "$ACTION" != "add" && "$ACTION" != "import" ]]; then
   die_usage "--no-login applies to add and import only"
+fi
+if [[ $ADOPT_GIVEN -eq 1 && "$ACTION" != "add" ]]; then
+  die_usage "--adopt applies to add only"
+fi
+if [[ $ADOPT_GIVEN -eq 1 && $NO_LOGIN -eq 1 ]]; then
+  die_usage "--adopt and --no-login cannot be combined"
 fi
 if [[ -n "$ARG_OUT" && "$ACTION" != "export" ]]; then
   die_usage "--out applies to export only"
@@ -1361,9 +1392,127 @@ resolve_keychain_service() { # <profile_dir> <recorded-service|""> <appeared-ser
   printf '%s' "$known"
 }
 
+# --- adopt an existing signed-in folder (#2630) ------------------------------
+# `--adopt` points the registry at a folder that is already signed in instead
+# of opening a second sign-in. Presence only: a non-empty credential file,
+# Codex `login status` (exit code; its output is discarded), or the macOS
+# Keychain item whose name is derived from the Claude folder. No credential
+# value is read, printed, or stored. The folder is never created, moved,
+# chmodded, or deleted.
+
+ADOPT_DIR=""
+ADOPT_SERVICE=""
+
+adopt_prompt_allowed() {
+  case "${AI_QUOTAS_ADOPT_INTERACTIVE:-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  [[ -t 0 && -t 1 ]]
+}
+
+# <mode> is "new" (Enter opens a sign-in) or "switch" (Enter leaves the slot).
+# A non-empty answer sets ARG_ADOPT. Nothing is checked here.
+maybe_prompt_adopt() {
+  local mode="$1" ans=""
+  adopt_prompt_allowed || return 0
+  [[ $ADOPT_GIVEN -eq 0 && $NO_LOGIN -eq 0 ]] || return 0
+  case "$mode" in
+    switch)
+      echo "${SELF_NAME}: this slot has no credential. Paste the path of a folder that is already signed in for this account, or press Enter to leave the slot as it is."
+      ;;
+    *)
+      echo "${SELF_NAME}: a folder that is already signed in can be this account. Paste its path, or press Enter to open a new sign-in."
+      ;;
+  esac
+  printf 'Signed-in folder: '
+  IFS= read -r ans || ans=""
+  ans="${ans%$'\r'}"
+  [[ -n "$ans" ]] || return 0
+  ARG_ADOPT="$ans"
+  ADOPT_GIVEN=1
+}
+
+# Sets ADOPT_DIR. Called bare: a failure inside $(...) would not stop the caller.
+resolve_adopt_dir() {
+  local path="$1" abs
+  ADOPT_DIR=""
+  [[ -n "$path" ]] || die 3 "--adopt needs the path of a folder that is already signed in"
+  [[ "$path" != *$'\n'* && "$path" != *$'\t'* ]] || die 3 "adopt path cannot contain a newline or a tab"
+  [[ -d "$path" ]] || die 1 "no such folder: ${path} — nothing was registered."
+  [[ ! -L "$path" ]] || die 1 "adopt path is a symlink: ${path} — pass the real folder. Nothing was registered."
+  abs="$(cd "$path" && pwd)" || die 1 "could not resolve ${path} — nothing was registered."
+  [[ "$abs" == /* ]] || die 1 "could not resolve ${path} to an absolute path — nothing was registered."
+  ADOPT_DIR="$abs"
+}
+
+# Same derivation as lib/ai-quotas-keychain-plan.py. A service name, never a value.
+claude_path_keychain_service() {
+  local path="$1" svc=""
+  command -v python3 >/dev/null 2>&1 || return 0
+  svc="$(python3 -c 'import hashlib,sys,unicodedata
+raw=unicodedata.normalize("NFC", sys.argv[1]).encode()
+sys.stdout.write("Claude Code-credentials-"+hashlib.sha256(raw).hexdigest()[:8])' "$path" 2>/dev/null || true)"
+  case "$svc" in
+    "Claude Code-credentials-"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) printf '%s' "$svc" ;;
+  esac
+}
+
+# Sets ADOPT_SERVICE. Refuses a folder with no visible credential.
+verify_adopt_credential() { # <provider> <dir>
+  local provider="$1" dir="$2" marker=""
+  ADOPT_SERVICE=""
+  case "$provider" in
+    claude|codex) ;;
+    *) die_usage "--adopt applies to claude and codex — ${provider} has no config folder to adopt" ;;
+  esac
+  case "$provider" in
+    claude) marker="$dir/.credentials.json" ;;
+    codex) marker="$dir/auth.json" ;;
+  esac
+  if [[ -L "$marker" ]]; then
+    die 1 "the credential file in ${dir} is a symlink — refusing to adopt it. Nothing was registered."
+  fi
+  # A secure-storage override rebinds the item away from the path hash. Do not
+  # guess a service name in that case; a file marker is still accepted.
+  if [[ "$provider" == claude && "$PLATFORM" == Darwin && ! -s "$marker" && -z "${CLAUDE_SECURESTORAGE_CONFIG_DIR:-}" ]]; then
+    ADOPT_SERVICE="$(claude_path_keychain_service "$dir")"
+  fi
+  if ! credential_present "$provider" "$dir" "$ADOPT_SERVICE"; then
+    die 1 "no credential in ${dir} (${CRED_DETAIL:-none visible}) — nothing was registered. The folder was not changed."
+  fi
+  # A file marker is the store the reader opens first. Do not also record a
+  # guessed Keychain name that the file does not need.
+  if [[ "$provider" == claude && -s "$marker" ]]; then
+    ADOPT_SERVICE=""
+  fi
+}
+
+# "provider label" of a different account that already records this directory, or empty.
+adopt_dir_holder() { # <config-json> <dir> <label> <provider>
+  local config="$1" dir="$2" label="$3" provider="$4" row other olabel oprovider
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    other="$(printf '%s' "$row" | jq -r '.profile_dir // empty')"
+    olabel="$(printf '%s' "$row" | jq -r '.label // empty')"
+    oprovider="$(printf '%s' "$row" | jq -r '.provider // empty')"
+    [[ -n "$other" ]] || continue
+    [[ "$olabel" == "$label" && "$oprovider" == "$provider" ]] && continue
+    if [[ "$other" == "$dir" ]] || { [[ -d "$other" && -d "$dir" ]] && [[ "$other" -ef "$dir" ]]; }; then
+      printf '%s %s' "$oprovider" "$olabel"
+      return 0
+    fi
+  done < <(printf '%s' "$config" | jq -c '.accounts[]?')
+}
+
 action_add() {
   local provider="$ARG_PROVIDER" label="$ARG_LABEL"
   local config dir service="" before="" after=""
+  local switching=0 old_dir="" old_service="" origin="" holder=""
+
+  if [[ $ADOPT_GIVEN -eq 1 && "$provider" != claude && "$provider" != codex ]]; then
+    die_usage "--adopt applies to claude and codex — ${provider} has no config folder to adopt"
+  fi
 
   config="$(read_config)"
   local existing
@@ -1372,7 +1521,22 @@ action_add() {
     die 3 "'$label' is already registered for antigravity — save a new /usage panel with quotas-antigravity-capture.sh, or 'remove $label antigravity' first"
   fi
   if [[ -n "$existing" ]]; then
-    die 3 "'$label' is already registered for $provider — use 'relogin $label $provider' instead"
+    old_dir="$(printf '%s' "$config" | jq -r --arg l "$label" --arg p "$provider" \
+      'first(.accounts[] | select(.label == $l and .provider == $p) | .profile_dir) // ""')"
+    old_service="$(printf '%s' "$config" | jq -r --arg l "$label" --arg p "$provider" \
+      'first(.accounts[] | select(.label == $l and .provider == $p) | .credential_ref.service // "") // ""')"
+    if [[ $ADOPT_GIVEN -eq 0 && ( "$provider" == claude || "$provider" == codex ) ]]; then
+      account_status "$provider" "$old_dir" "$old_service"
+      if [[ "$ACCOUNT_STATUS" != ok ]]; then
+        maybe_prompt_adopt switch
+      fi
+    fi
+    if [[ $ADOPT_GIVEN -eq 0 ]]; then
+      die 3 "'$label' is already registered for $provider — use 'relogin $label $provider', or 'add $provider $label --adopt <folder>' when this slot has no credential and a folder is already signed in."
+    fi
+    switching=1
+  elif [[ $ADOPT_GIVEN -eq 0 && $NO_LOGIN -eq 0 && ( "$provider" == claude || "$provider" == codex ) ]]; then
+    maybe_prompt_adopt new
   fi
 
   # cursor is a SINGLETON provider (#1703, CodeAnt). Every other provider gets
@@ -1399,6 +1563,28 @@ action_add() {
     die 3 "antigravity is already registered as '$agy_held' — agy holds one account, so a second label would report the same usage twice. Use 'remove $agy_held antigravity' first."
   fi
 
+  if [[ $ADOPT_GIVEN -eq 1 ]]; then
+    # Checked before any directory is created and before the registry is
+    # touched. A refusal leaves both exactly as they were.
+    resolve_adopt_dir "$ARG_ADOPT"
+    dir="$ADOPT_DIR"
+    verify_adopt_credential "$provider" "$dir"
+    service="$ADOPT_SERVICE"
+    origin="adopted"
+    holder="$(adopt_dir_holder "$config" "$dir" "$label" "$provider")"
+    [[ -z "$holder" ]] || die 3 "that folder is already registered for ${holder} — nothing was changed."
+    if [[ $switching -eq 1 ]]; then
+      account_status "$provider" "$old_dir" "$old_service"
+      if [[ "$old_dir" == "$dir" ]]; then
+        echo "${SELF_NAME}: ${provider} account '${label}' already uses ${dir}."
+        return 0
+      fi
+      if [[ "$ACCOUNT_STATUS" == ok ]]; then
+        die 3 "'${label}' is already signed in at ${old_dir} — remove it first to point this label at a different folder. Nothing was changed."
+      fi
+    fi
+    echo "${SELF_NAME}: adopting ${dir} for ${provider} '${label}' — no sign-in was opened."
+  else
   dir="$(profile_dir_for "$label" "$provider")"
   # Not for cursor (#1703): its credential lives in the Cursor IDE, so this
   # tool creates no directory for it. The registry still carries the field —
@@ -1446,6 +1632,40 @@ action_add() {
       remember_keychain_service "$dir" "$service"
     fi
   fi
+  fi
+
+  # An empty placeholder (or a lapsed adopted folder) is retargeted in place.
+  # The previous directory is left on disk; this action never deletes one.
+  if [[ $switching -eq 1 ]]; then
+    local index current
+    state_lock_acquire "$CONFIG_FILE" || die 7 "timed out waiting for the config write lock"
+    config="$(read_config)"
+    index="$(match_indices "$config" "$label" "$provider" | head -n 1)"
+    if [[ -z "$index" ]]; then
+      state_lock_release || true
+      die 4 "account '$label' disappeared from the registry while this adopt ran"
+    fi
+    current="$(printf '%s' "$config" | jq -r --argjson i "$index" '.accounts[$i].profile_dir')"
+    if [[ "$current" != "$old_dir" ]]; then
+      state_lock_release || true
+      die 7 "profile_dir changed while this adopt ran; nothing was changed."
+    fi
+    holder="$(adopt_dir_holder "$config" "$dir" "$label" "$provider")"
+    if [[ -n "$holder" ]]; then
+      state_lock_release || true
+      die 3 "that folder is already registered for ${holder} — nothing was changed."
+    fi
+    config="$(printf '%s' "$config" | jq --argjson i "$index" --arg dir "$dir" --arg service "$service" '
+      .accounts[$i].profile_dir = $dir
+      | .accounts[$i].profile_origin = "adopted"
+      | if $service == "" then del(.accounts[$i].credential_ref)
+        else .accounts[$i].credential_ref = {kind: "macos-keychain", service: $service} end')" \
+      || { state_lock_release || true; die 5 "could not update the account entry"; }
+    write_config "$config"
+    state_lock_release || true
+    echo "${SELF_NAME}: pointed ${provider} account '${label}' at ${dir} (adopted). The previous profile at ${old_dir} was left in place. No sign-in was opened."
+    return 0
+  fi
 
   local entry now
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -1456,8 +1676,10 @@ action_add() {
     --arg added_at "$now" \
     --arg service "$service" \
     --arg nickname "$ARG_NICK" \
+    --arg origin "$origin" \
     '{provider: $provider, label: $label, profile_dir: $profile_dir, added_at: $added_at}
      + (if $nickname == "" then {} else {nickname: $nickname} end)
+     + (if $origin == "" then {} else {profile_origin: $origin} end)
      + (if $service == "" then {} else {credential_ref: {kind: "macos-keychain", service: $service}} end)')"
 
   state_lock_acquire "$CONFIG_FILE" || die 7 "timed out waiting for the config write lock"
@@ -1482,6 +1704,13 @@ action_add() {
     state_lock_release || true
     die 3 "cursor was registered as '$cursor_held' by another process while this add ran — one Cursor IDE holds one account, so nothing was added."
   fi
+  if [[ "$origin" == adopted ]]; then
+    holder="$(adopt_dir_holder "$config" "$dir" "$label" "$provider")"
+    if [[ -n "$holder" ]]; then
+      state_lock_release || true
+      die 3 "that folder is already registered for ${holder} — nothing was changed."
+    fi
+  fi
   # Seed the version only when absent: a `1.x` config written by a newer tool
   # keeps its own minor, since read_config already accepted it as compatible.
   config="$(printf '%s' "$config" | jq --argjson entry "$entry" \
@@ -1494,6 +1723,7 @@ action_add() {
   # such directory is created, so printing one would name a path the user
   # could go looking for and never find (CodeAnt).
   local where="profile: ${dir}"
+  [[ "$origin" != adopted ]] || where="adopted folder: ${dir}; no sign-in was opened"
   if [[ "$provider" == "cursor" ]]; then
     if [[ "$CURSOR_LOGIN_KIND" == "cli" ]]; then
       where="reads the Cursor CLI login"
@@ -1957,7 +2187,17 @@ action_relogin() {
 
   # Not for cursor: nothing here writes to <profile_dir> any more, so creating
   # one would leave an empty directory the tool never reads again.
-  [[ "$provider" == "cursor" || "$provider" == "antigravity" ]] || ensure_profile_dir "$dir"
+  # An adopted folder lives outside the profile root. Recreating it here would
+  # chmod a directory this tool did not create — possibly a home directory —
+  # and a missing one must not be mkdir'd on the way to a login.
+  if [[ "$provider" != "cursor" && "$provider" != "antigravity" ]]; then
+    case "$dir" in
+      "$PROFILE_ROOT"/*) ensure_profile_dir "$dir" ;;
+      *)
+        [[ -d "$dir" ]] || die 1 "adopted folder is missing: ${dir} — '${ARG_LABEL}' was not changed."
+        ;;
+    esac
+  fi
   if [[ "$provider" == "claude" ]]; then
     before="$(keychain_claude_services)"
   fi
@@ -2386,6 +2626,10 @@ action_list() {
     account_status "$provider" "$dir" "$service"
     status="$ACCOUNT_STATUS"
     detail="$CRED_DETAIL"
+    if [[ "$status" == needs-login && ( "$provider" == claude || "$provider" == codex ) ]] \
+       && [[ "$(printf '%s' "$config" | jq -r --argjson i "$i" '.accounts[$i].profile_origin // ""')" == adopted ]]; then
+      detail="${detail:+$detail. }Sign in again with: ${SELF_NAME} relogin ${label} ${provider}"
+    fi
     local source_order
     source_order="$(printf '%s' "$config" | jq -r --argjson i "$i" '.accounts[$i] | .sources // (if .provider=="claude" then ["oauth-usage","browser"] elif .provider=="codex" then ["app-server","http"] elif .provider=="antigravity" then ["backend","terminal","observation"] elif .provider=="cursor" then ["cli","ide-token","browser"] else [] end) | join(",")')"
     [[ "$JSON" -eq 1 ]] || [[ -z "$source_order" ]] || detail="${detail:+$detail; }sources: ${source_order}"
@@ -3003,10 +3247,12 @@ action_share_config() {
   # paths again, so a symlinked row cannot slip past.
   local root_phys
   root_phys="$( (cd -P "$PROFILE_ROOT" 2>/dev/null && pwd -P) || true )"
-  [[ -n "$root_phys" ]] || die 5 "could not resolve the profile root: $PROFILE_ROOT"
+  if [[ -z "$root_phys" ]]; then
+    die 3 "refusing: $provider '$label' profile_dir ($dir) is outside the profile root ${PROFILE_ROOT} — the folder was left untouched. share-config only changes a profile this tool created under the profile root."
+  fi
   case "$phys_dir" in
     "$root_phys"/*) : ;;
-    *) die 3 "refusing: $provider '$label' profile_dir ($dir) resolves to $phys_dir, outside the profile root $root_phys — fix the registry row before sharing into it" ;;
+    *) die 3 "refusing: $provider '$label' profile_dir ($dir) resolves to $phys_dir, outside the profile root $root_phys — the folder was left untouched. share-config only changes a profile this tool created under the profile root." ;;
   esac
 
   echo "${SELF_NAME}: share-config $provider '$label' ($dir) from $primary_dir"
@@ -3077,7 +3323,10 @@ export_json() { # <config-json> <now-iso> -> the export document on stdout
                     + (if ((.plan_override.usd_per_month | type) == "number") then {usd_per_month: .plan_override.usd_per_month} else {} end))}
              else {} end)
           + (if ((.sources | type) == "array") then {sources: .sources} else {} end)
-          + {login: {method: ({claude: "claude-cli", codex: "codex-cli", cursor: "cursor-ide", antigravity: "agy-cli"}[.provider] // "unknown")}}
+          + {login: (
+              {method: ({claude: "claude-cli", codex: "codex-cli", cursor: "cursor-ide", antigravity: "agy-cli"}[.provider] // "unknown")}
+              + (if .profile_origin == "adopted" then {adopted: true} else {} end)
+            )}
       ]}'
 }
 
@@ -3147,7 +3396,12 @@ IMPORT_VALIDATE_JQ="$IDS_JQ_DEFS"'
          (if ($a | has("ids")) and (($a.ids | type) != "object"
               or (($a.ids | to_entries | all(.key | id_key_ok)) | not)
               or (($a.ids | to_entries | all(.value | id_value_ok)) | not))
-            then "\($w): invalid ids (allowed keys: account_id, org_id, organization_id, user_id; values must be a UUID, digits, or a user-/org-/acct- prefixed ID, never a credential)" else empty end)
+            then "\($w): invalid ids (allowed keys: account_id, org_id, organization_id, user_id; values must be a UUID, digits, or a user-/org-/acct- prefixed ID, never a credential)" else empty end),
+         (if ($a | has("login")) and (($a.login | type) != "object"
+              or (($a.login | keys - ["method", "adopted"] | length) > 0)
+              or (($a.login | has("adopted")) and ($a.login.adopted | type) != "boolean")
+              or (($a.login | has("method")) and (($a.login.method | type) != "string" or ($a.login.method | test("^[a-z][a-z-]{0,31}$") | not))))
+            then "\($w): invalid login" else empty end)
        end)
   end'
 
@@ -3219,6 +3473,12 @@ import_login_pass() {
     dir="$(printf '%s' "$config" | jq -r --argjson i "$idx" '.accounts[$i].profile_dir')"
     service="$(printf '%s' "$config" | jq -r --argjson i "$idx" '.accounts[$i].credential_ref.service // ""')"
     account_status "$provider" "$dir" "$service"
+    if [[ "${IMPORT_PASS_ADOPTED[$i]:-no}" == yes && "$ACCOUNT_STATUS" != ok ]]; then
+      step="this account uses a folder that is already signed in. The export carries no path. Point it at that folder: ${SELF_NAME} add ${provider} ${label} --adopt <folder>"
+      echo "  needs you    ${provider} '${label}' - ${step}"
+      needs=$((needs + 1)); needs_lines+=("${provider} '${label}': ${step}")
+      continue
+    fi
     if [[ "$ACCOUNT_STATUS" == ok ]]; then
       if import_identity_check "$provider" "$label"; then
         echo "  ready        ${provider} '${label}' - already signed in, skipped${IMPORT_IDENTITY_NOTE}"
@@ -3297,7 +3557,7 @@ action_import() {
   local file="$ARG_FILE" doc errs n i config entry provider label idx existing diffs now dir newentry
   local added=0 kept=0 conflicts=0 refused=0 changed=0 held threshold fixhint
   local -a lines=()
-  IMPORT_PASS_PROVIDERS=(); IMPORT_PASS_LABELS=()
+  IMPORT_PASS_PROVIDERS=(); IMPORT_PASS_LABELS=(); IMPORT_PASS_ADOPTED=()
   [[ -f "$file" && -r "$file" ]] || die 3 "import file not readable: $file"
   doc="$(cat "$file")" || die 3 "could not read: $file"
   printf '%s' "$doc" | jq -e . >/dev/null 2>&1 || die 3 "not valid JSON: $file"
@@ -3351,6 +3611,7 @@ action_import() {
         lines+=("  kept         ${provider} '${label}' - already registered")
       fi
       IMPORT_PASS_PROVIDERS+=("$provider"); IMPORT_PASS_LABELS+=("$label")
+      IMPORT_PASS_ADOPTED+=("$(printf '%s' "$entry" | jq -r 'if .login.adopted == true then "yes" else "no" end')")
       continue
     fi
     # One login per machine: add's refusal, naming the label that holds the slot.
@@ -3381,6 +3642,7 @@ action_import() {
     added=$((added + 1)); changed=1
     lines+=("  added        ${provider} '${label}'")
     IMPORT_PASS_PROVIDERS+=("$provider"); IMPORT_PASS_LABELS+=("$label")
+    IMPORT_PASS_ADOPTED+=("$(printf '%s' "$entry" | jq -r 'if .login.adopted == true then "yes" else "no" end')")
   done
   threshold="$(printf '%s' "$doc" | jq -r '.source_failure_threshold // empty | select(type == "number" and . >= 1 and . == floor)')"
   if [[ -n "$threshold" && "$(printf '%s' "$config" | jq 'has("source_failure_threshold")')" == false ]]; then

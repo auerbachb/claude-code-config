@@ -31,6 +31,41 @@ token value) and otherwise the IDE token, printing `agent login` and then `open 
 Cursor IDE and sign in` when neither is present. cursor.com still refuses automation
 browsers (#1703).
 
+## Adopting a folder that is already signed in
+
+`add <claude|codex> <label> --adopt <folder>` records an existing config folder as that
+account's profile and does not open a sign-in. The folder must already hold a credential.
+The check is presence only: a non-empty `.credentials.json` (claude) or `auth.json`
+(codex), Codex `login status` when `auth.json` is absent (the output is discarded), or
+on macOS the Keychain item bound to that Claude folder. The service name is derived from
+the folder path the same way layout repair derives it (`Claude Code-credentials-` plus
+the first 8 hex characters of the SHA-256 of the NFC path). No credential value is read,
+printed, or stored. A folder with none is refused (exit 1) and the registry is unchanged.
+The folder is never created, moved, chmodded, or deleted.
+
+A missing folder, a symlink path, or a symlinked credential file is refused. A folder
+already registered for another account is refused. Cursor and Antigravity have no config
+folder, so `--adopt` does not apply to them. `--adopt` and `--no-login` cannot be combined.
+
+When stdin and stdout are both terminals and neither flag is given, `add` asks for a
+folder and opens a sign-in only if the answer is empty. `AI_QUOTAS_ADOPT_INTERACTIVE=0`
+skips the question; `=1` asks even when the session is not a terminal.
+
+An account registered with `--no-login` (an empty placeholder) can be pointed at a folder
+with the same `add … --adopt` command. The placeholder directory is left on disk. An
+account that is already signed in is not retargeted; remove it first.
+
+`list` shows `ok` and the adopted path while the credential is present. When it lapses,
+`list` and `/quotas` name the account and give one command — `ai-quotas-setup.sh relogin
+<label> <provider>` from `list`, `/quotas-setup relogin <label> <provider>` from `/quotas`.
+Neither types a credential. `relogin` runs against the adopted folder and does not create
+a new one. `remove` drops the registry row and leaves the folder on disk. `doctor` reports
+the path as `custom` (outside the label/provider layout) and does not repair it.
+`launchers` resolves the adopted path by label. `share-config` refuses a folder outside
+the profile root and leaves it untouched. `export` records `login.adopted: true` and still
+carries no path and no credential; `import` does not open a sign-in for that account and
+tells you to point it at the folder with `--adopt`.
+
 The `claude` and `codex` logins are interactive: they open the provider's normal
 magic-link or SSO flow. The tool launches the command and waits; it never types or reads
 credentials. If the CLI is not installed, `ai-quotas-setup.sh` exits `6` and prints
@@ -342,7 +377,7 @@ procedure never rewrites the original store.
 
 ## Export and import of the account list (#2468)
 
-`ai-quotas-setup.sh export [--out FILE]` writes `schema: "ai-quotas-accounts/1"` (default `./ai-quotas-accounts.json`, mode 600, `--out -` for stdout). Per account it copies, by name, only: `provider`, `label`, `nickname`, `ids`, `plan_override` (`tier`, `usd_per_month`), `sources`, and `login.method` (`claude-cli`, `codex-cli`, `cursor-ide`, `agy-cli`); the top level adds `exported_at` and `source_failure_threshold` when set. Each `ids` value must be a UUID, digits, or a `user-`/`org-`/`acct-` prefixed token and must not look like a credential (`sk-`, `ghp_`, JWT `eyJ`, `token`/`secret`/`key` segments, …); anything else is left out of the export with a stderr count, and refused on import. `--out` refuses the live registry (same path, symlink, or hard link). It never carries a credential, a `credential_ref` (a keychain item name is per-machine), `added_at`, or a `profile_dir` — **no path of any kind**, so nothing about the source's directory layout leaks and import has nothing stale to follow. A field added to the registry later is not exported until `export_json` is changed on purpose. The file holds emails (labels) and account IDs, so it should be kept private.
+`ai-quotas-setup.sh export [--out FILE]` writes `schema: "ai-quotas-accounts/1"` (default `./ai-quotas-accounts.json`, mode 600, `--out -` for stdout). Per account it copies, by name, only: `provider`, `label`, `nickname`, `ids`, `plan_override` (`tier`, `usd_per_month`), `sources`, and `login.method` (`claude-cli`, `codex-cli`, `cursor-ide`, `agy-cli`); an adopted account also sets `login.adopted` to `true` (still no path). The top level adds `exported_at` and `source_failure_threshold` when set. Each `ids` value must be a UUID, digits, or a `user-`/`org-`/`acct-` prefixed token and must not look like a credential (`sk-`, `ghp_`, JWT `eyJ`, `token`/`secret`/`key` segments, …); anything else is left out of the export with a stderr count, and refused on import. `--out` refuses the live registry (same path, symlink, or hard link). It never carries a credential, a `credential_ref` (a keychain item name is per-machine), `added_at`, or a `profile_dir` — **no path of any kind**, so nothing about the source's directory layout leaks and import has nothing stale to follow. A field added to the registry later is not exported until `export_json` is changed on purpose. The file holds emails (labels) and account IDs, so it should be kept private.
 
 `import FILE` validates every field with the rule the matching action enforces (nicknames in bytes like `nick`, prices to two decimals like `plan`) and refuses the whole file (exit 3, nothing written) on any invalid entry or a `schema` that is not exactly `ai-quotas-accounts/1`. Then, under the registry write lock: an entry already registered for `(provider, label)` is kept, and a field the file states that differs (nickname, plan override, source order, IDs) is a reported **conflict** — the entry is never overwritten; a second Cursor or Antigravity account is **refused** with `add`'s one-per-machine message; anything else is added with `profile_dir` recomputed under this environment's profile root and no `credential_ref` (the login records it). Conflicts and refusals exit 3 *after* the rest of the file is imported. Re-importing an unchanged file writes nothing.
 

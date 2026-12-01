@@ -28,6 +28,7 @@
 # blocks from modules/batch.md, modules/update.md, modules/create/coherence.md
 # and modules/create/doc-gate.md — named here so CI selects this suite when
 # any of them changes.
+# CI selection: epic-offer.md handoff.md
 #
 # Offline: no gh, no network, no git. Temp HOME throughout, so the real
 # ~/.claude/handoffs is never touched.
