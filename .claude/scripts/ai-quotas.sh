@@ -1695,7 +1695,7 @@ jq --arg cli_login "$CLI_LOGIN_STEP" --slurpfile attempts "$ATTEMPTS_JSON" '
           login_hint: (
             if .provider != "cursor" then null
             else
-              ([$led[] | select(.provider == "cursor" and .label == $row.label and .status == "logged_out" and .terminal == false and .source != $row.source)] | first) as $earlier
+              ([$led[] | select(.provider == "cursor" and .label == $row.label and .status == "logged_out" and .terminal == false and .error_class != "cli_not_installed" and .source != $row.source)] | first) as $earlier
               | if $earlier == null then null
                 elif $earlier.source == "cli" then $cli_login
                 elif $earlier.source == "ide-token" then "open the Cursor IDE and sign in"

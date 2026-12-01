@@ -678,6 +678,16 @@ unset AI_QUOTAS_CURSOR_CLI_AUTH_FILE
 check_eq "$RC" "0" "an auth.json file registers Cursor without an IDE token"
 check_contains "$OUT" "Cursor CLI" "add names the file login"
 
+# A loose auth file is what the reader calls unreadable, so setup must not call it signed in.
+new_case "cursor-cli-auth-file-loose"
+CURSOR_DB_UNDER_TEST="$CURSOR_DB_SIGNED_OUT"
+printf '{}\n' > "$CASE_DIR/auth.json"
+chmod 644 "$CASE_DIR/auth.json"
+export AI_QUOTAS_CURSOR_CLI_AUTH_FILE="$CASE_DIR/auth.json"
+run add cursor loose-file@example.com
+unset AI_QUOTAS_CURSOR_CLI_AUTH_FILE
+check_eq "$RC" "1" "a group-readable auth.json does not register Cursor as signed in"
+
 # Nothing about the IDE store may reach the tool's output or the config. The
 # fixture token is token-shaped, so this is a real detector rather than a
 # fixture that could not have failed.

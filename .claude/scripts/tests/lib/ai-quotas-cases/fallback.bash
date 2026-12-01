@@ -4,6 +4,9 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/ai-quotas-fixtures.bash"
 
 # --- ordered source fallback (#1884) ------------------------------------------
+# The cli failures counted below are a signed-out CLI on a machine that has the Agent CLI.
+printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
+chmod +x "$BIN/agent"
 reset_state
 mkdir -p "$TMP/browser-account"
 write_config "$(account_json cursor cursor-browser "$TMP/browser-account")"
@@ -61,6 +64,9 @@ check_eq "$(printf '%s' "$DOC" | jq -r '.account_reliability[0].attempts_7d')" "
 run --json --browser
 run --json --browser
 check_eq "$(printf '%s' "$DOC" | jq -r '.recommendations[0].source')" "cli" "three primary failures recommend source change despite successful fallback"
+check_eq "$(printf '%s' "$DOC" | jq -r '.recommendations[0].message')" \
+  "SOURCE $(printf '%s' "$DOC" | jq -r '.recommendations[0].label'): cli failed 3 consecutive reads; try ide-token with /quotas-setup sources $(printf '%s' "$DOC" | jq -r '.recommendations[0].label') ide-token,browser,cli cursor" \
+  "the recommended order puts the suggested source first and rotates the failed one last"
 check_eq "$(printf '%s' "$DOC" | jq -r '.account_reliability[0].streak_count')" "0" "successful fallback leaves account failure streak clear"
 check_eq "$(wc -l < "$BROWSER_STUB_LOG" | tr -d ' ')" "3" "three interactive runs invoke actual bridge adapter"
 run --json --quiet --browser

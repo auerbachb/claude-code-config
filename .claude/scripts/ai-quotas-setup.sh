@@ -898,6 +898,18 @@ cursor_token_present() { # <sqlite3-bin>
 # and never the contents of auth.json. An explicit auth-file override is the
 # only file candidate when it is set.
 CURSOR_LOGIN_KIND=""
+# Same bar the reader applies (ai-quotas-cursor.sh): a regular, non-symlink file with
+# no group or other permission bits. Mode and existence only, never the contents.
+cursor_cli_auth_file_usable() { # <path>
+  local mode
+  [[ -f "$1" && ! -L "$1" ]] || return 1
+  if ! mode="$(stat -c '%a' "$1" 2>/dev/null)" || [[ ! "$mode" =~ ^[0-7]{1,4}$ ]]; then
+    mode="$(stat -f '%Lp' "$1" 2>/dev/null)" || return 1
+  fi
+  [[ "$mode" =~ ^[0-7]{1,4}$ ]] || return 1
+  mode="$(printf '%03o' "$((8#$mode))")"
+  [[ "${mode: -2}" == "00" ]]
+}
 cursor_cli_store_present() {
   local candidate
   CURSOR_LOGIN_KIND=""
@@ -909,14 +921,14 @@ cursor_cli_store_present() {
   fi
   if [[ -n "${AI_QUOTAS_CURSOR_CLI_AUTH_FILE:-}" ]]; then
     candidate="$AI_QUOTAS_CURSOR_CLI_AUTH_FILE"
-    if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+    if cursor_cli_auth_file_usable "$candidate"; then
       CURSOR_LOGIN_KIND="cli"
       return 0
     fi
     return 1
   fi
   for candidate in "${_HOME}/.cursor/auth.json" "${_HOME}/.config/cursor/auth.json"; do
-    if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+    if cursor_cli_auth_file_usable "$candidate"; then
       CURSOR_LOGIN_KIND="cli"
       return 0
     fi

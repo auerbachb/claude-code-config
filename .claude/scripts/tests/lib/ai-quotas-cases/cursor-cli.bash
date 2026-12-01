@@ -10,6 +10,11 @@ CLI_TOKEN="$(b64url '{"alg":"none","typ":"JWT"}').$(b64url '{"sub":"cli-fixture"
 CLI_REFRESH="REFRESH-SENTINEL-NOT-A-TOKEN"
 CLI_LABEL="cursor-cli@example.com"
 
+# The signed-out cases below are about a machine that HAS the Agent CLI. A stub keeps
+# them independent of whether the host does.
+printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
+chmod +x "$BIN/agent"
+
 seed_cli_only() { # sources restricted to cli, so a failure is the final row
   reset_state
   write_config "$(account_json cursor "$CLI_LABEL" "$CUR" | jq '.sources=["cli"]')"
@@ -84,6 +89,22 @@ check_eq "$(jq -r 'select(.source == "cli") | .error_class' "$CASE_HOME/.claude/
   "the signed-out class is fixed"
 check_eq "$(wc -c < "$STUB_CURL_LOG" | tr -d ' ')" "0" "a missing login makes no curl call"
 assert_no_cli_leak "a signed-out cli read leaks nothing"
+
+# --- no Agent CLI installed, no Keychain item, no file: a standing condition --
+
+rm -f "$BIN/agent"
+if command -v agent >/dev/null 2>&1 || command -v cursor-agent >/dev/null 2>&1; then
+  echo "SKIP: a real agent is on PATH; the not-installed case needs a host without one"
+else
+  seed_cli_only
+  run --json
+  check_eq "$(rows_for "$CLI_LABEL")" "needs-login" "no Agent CLI and no login is still needs-login"
+  check_eq "$(jq -r 'select(.source == "cli") | .error_class' "$CASE_HOME/.claude/ai-quotas-history.outcomes.jsonl")" "cli_not_installed"     "a machine without the Agent CLI records the standing class"
+  for _ in 1 2 3; do run --json; done
+  check_eq "$(printf '%s' "$DOC" | jq -r '[.recommendations[]? | select(.source == "cli")] | length')" "0"     "a standing not-installed condition never becomes a source-failed recommendation"
+fi
+printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
+chmod +x "$BIN/agent"
 
 # --- 401 skips enrichment ----------------------------------------------------
 
@@ -214,10 +235,13 @@ assert_no_cli_leak "a scheduled cli read leaks nothing"
 # --- alias, and an explicit source list that omits cli -----------------------
 
 seed_cli_only
+rm -f "$BIN/agent"
 printf '#!/bin/sh\nexit 0\n' > "$BIN/cursor-agent"
 chmod +x "$BIN/cursor-agent"
 run --json
 rm -f "$BIN/cursor-agent"
+printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
+chmod +x "$BIN/agent"
 check_eq "$(field_of "$CLI_LABEL" billing-cycle action)" "Run \`cursor-agent login\` in a terminal, then rerun /quotas" \
   "only the alias on PATH changes the sign-in step"
 

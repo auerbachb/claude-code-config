@@ -613,13 +613,15 @@ cursor_cli_load_token() {
   if [[ "$file_rc" -eq 2 ]]; then
     return 1
   fi
-  if ! command -v "$SECURITY_BIN" >/dev/null 2>&1; then
-    CURSOR_CLI_STATUS="unreachable"
-    CURSOR_CLI_CLASS="cli_store_unavailable"
-    CURSOR_CLI_DETAIL="the Cursor CLI credential store is not available on this machine"
+  CURSOR_CLI_STATUS="needs-login"
+  # No Keychain item and no auth file, and no Agent CLI to sign in with: a standing
+  # condition of this machine (IDE-only), not a failing read. It is recorded under its
+  # own class so it never climbs into a "source failed N reads" recommendation.
+  if ! command -v agent >/dev/null 2>&1 && ! command -v cursor-agent >/dev/null 2>&1; then
+    CURSOR_CLI_CLASS="cli_not_installed"
+    CURSOR_CLI_DETAIL="the Cursor Agent CLI is not installed on this machine"
     return 1
   fi
-  CURSOR_CLI_STATUS="needs-login"
   CURSOR_CLI_CLASS="cli_not_signed_in"
   CURSOR_CLI_DETAIL="the Cursor CLI is not signed in"
   return 1

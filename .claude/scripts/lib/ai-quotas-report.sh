@@ -210,7 +210,7 @@ stamp_snapshot_field() {
        select($failed != null) |
        {provider:.provider,label:.label,source:$failed.source,failures:$failed.consecutive_failures,
         next_source:($order[1] // null), message:("SOURCE " + .label + ": " + $failed.source + " failed " + ($failed.consecutive_failures | tostring) + " consecutive reads; " +
-          (if $order[1] == null then "no alternate source configured" else "try " + $order[1] + " with /quotas-setup sources " + .label + " " + ($order | reverse | join(",")) + " " + .provider end))}
+          (if $order[1] == null then "no alternate source configured" else "try " + $order[1] + " with /quotas-setup sources " + .label + " " + ($order[1:] + [$order[0]] | join(",")) + " " + .provider end))}
        | .message |= gsub("[\u0000-\u001f\u007f]"; "")]}'  \
       "$DOC" > "$stamped" 2>/dev/null && [[ -s "$stamped" ]]; then
     mv "$stamped" "$DOC" 2>/dev/null || warn "could not stamp last_scheduled_snapshot_at onto the report"

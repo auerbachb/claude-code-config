@@ -273,8 +273,9 @@ Spending-page parity on the owner's account, and whether `/usr/bin/security` pro
 | Row status | Class | When |
 |------------|-------|------|
 | `ok` | | HTTP 200 with at least one pool percentage. |
-| `needs-login` | `cli_not_signed_in` | No Keychain item and no usable auth file, or HTTP 401/403. The action is `Run \`agent login\` in a terminal, then rerun /quotas`, or `cursor-agent login` when only that alias is on `PATH`. |
-| `unreachable` | `cli_store_unavailable` | `security` is missing or the read failed for a reason other than "not found", or the auth file is not an owner-only regular file. |
+| `needs-login` | `cli_not_installed` | No Keychain item, no usable auth file, and neither `agent` nor `cursor-agent` on `PATH` (an IDE-only machine). A standing condition: recorded, never counted toward a source-failed recommendation, and it adds no `agent login` hint to a row another source read. |
+| `needs-login` | `cli_not_signed_in` | No Keychain item and no usable auth file (which includes Linux with no `security`), or HTTP 401/403. The action is `Run \`agent login\` in a terminal, then rerun /quotas`, or `cursor-agent login` when only that alias is on `PATH`. |
+| `unreachable` | `cli_store_unavailable` | The Keychain read failed for a reason other than "not found", or the auth file is not an owner-only regular file. |
 | `unreachable` | `cli_store_timeout` | The Keychain read did not answer before its bound (an unanswered prompt). Ledger status `timeout`. |
 | `unreadable` | `cli_token_malformed` | The value is empty or not a header-safe JWT. It is not sent. |
 | `rate-limited` | `http_429` | HTTP 429. |
