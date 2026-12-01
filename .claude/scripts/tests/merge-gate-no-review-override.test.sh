@@ -20,6 +20,8 @@
 #   reviewed neutral run and a pre-push notice still leave a verdict on HEAD.
 # Issue #2432: a met normal gate sent to the ledger's merge --gate-json exits 9
 #   with the --sha route named and nothing merged; malformed input keeps exit 4.
+# Issue #2482: a Refs body plus a Closes commit trailer exits 10 and merges nothing.
+# covers: .claude/scripts/merge-closing-refs.sh .claude/scripts/lib/merge_closing_refs.py .claude/pm-config.md
 #
 # Built on tests/lib/merge-gate-test-fixtures.sh without editing it: its fake gh
 # is kept as gh.base, and a wrapper answers the PR-metadata, timeline,
@@ -79,7 +81,13 @@ case "$ARGS" in
     exit 0 ;;
   *" pr merge 1 --repo solo/repo --squash --match-head-commit "*)
     [[ -n "${FAKE_MERGE_LOG:-}" ]] && printf '%s\n' "$*" >>"$FAKE_MERGE_LOG"
-    [[ -n "${FAKE_NRO_STATE_PATH:-}" && "${*: -1}" == "${FAKE_MERGED_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" ]] || exit 1
+    merged_head=""
+    prev=""
+    for a in "$@"; do
+      [[ "$prev" == "--match-head-commit" ]] && merged_head="$a"
+      prev="$a"
+    done
+    [[ -n "${FAKE_NRO_STATE_PATH:-}" && "$merged_head" == "${FAKE_MERGED_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" ]] || exit 1
     [[ "$(cat "$FAKE_NRO_STATE_PATH")" == OPEN && "${FAKE_NRO_REFUSE:-0}" == 0 ]] || exit 1
     snapshot="$HOME/.claude/unreviewed-merge-snapshots/solo/repo/pr-1.json"
     if [[ "${FAKE_NRO_EXPECT_REVIEWED:-0}" == 1 ]]; then
@@ -109,11 +117,37 @@ case "$ARGS" in
       '{state:$s, headRefOid:$h, mergeCommit:{oid:"feedface00000000000000000000000000000001"},
         mergedAt:"2026-11-06T06:00:00Z", title:"Fixture PR", url:"https://github.com/solo/repo/pull/1"}'
     exit 0 ;;
+  *" pr view 1 --repo solo/repo --json title,body,headRefOid "*)
+    jq -cn --arg head "${FAKE_MERGED_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" \
+      --arg title "${FAKE_LIVE_TITLE:-Fixture PR}" \
+      --arg body "${FAKE_LIVE_BODY:-No closing keyword here.}" \
+      '{title:$title, body:$body, headRefOid:$head}'
+    exit 0 ;;
   *" label create "*) exit 0 ;;
   *" pr edit 1 --repo solo/repo --add-label merged-unreviewed "*)
     [[ "${FAKE_LABEL_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
   *" pr view "*headRefOid*)
     if [[ -n "${FAKE_PR_OVERRIDE:-}" ]]; then printf '%s' "$FAKE_PR_OVERRIDE"; exit 0; fi ;;
+  *closingIssuesReferences*)
+    if [[ "${FAKE_CLOSING_QUERY_FAIL:-0}" == 1 ]]; then
+      echo "gh: Server Error (HTTP 500)" >&2
+      exit 1
+    fi
+    if [[ -n "${FAKE_CLOSING_RAW:-}" ]]; then
+      printf '%s' "$FAKE_CLOSING_RAW"
+      exit 0
+    fi
+    head="${FAKE_MERGED_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}"
+    jq -cn --arg head "$head" \
+      --arg title "${FAKE_CLOSING_TITLE:-Fixture PR}" \
+      --arg body "${FAKE_CLOSING_BODY:-No closing keyword here.}" \
+      --arg message "${FAKE_CLOSING_MESSAGE:-implement the change}" \
+      --argjson links "${FAKE_CLOSING_LINKS:-[]}" \
+      '{data:{repository:{nameWithOwner:"solo/repo",pullRequest:{number:1,headRefOid:$head,title:$title,body:$body,
+         closingIssuesReferences:{pageInfo:{hasNextPage:false},nodes:$links},
+         commits:{totalCount:1,pageInfo:{hasNextPage:false,endCursor:null},
+           nodes:[{commit:{oid:$head,message:$message}}]}}}}}'
+    exit 0 ;;
   *graphql*)
     if [[ -n "${FAKE_THREADS:-}" ]]; then
       jq -cn --argjson nodes "$FAKE_THREADS" \
@@ -706,6 +740,86 @@ check_eq "false" "$(j .met)" "failing CI with the same skip on HEAD: not met"
 check_eq "yes" "$(has_missing "failing check-run")" "failing CI reason still blocks the gate"
 check_eq "false" "$(j '(.path == "no-review-override")')" "a failing HEAD is not met through the override path"
 rm -f "$HOME/.claude/session-state.json"
+
+echo "=== Issue #2482: a Closes commit trailer blocks the merge when the body is Refs ==="
+reset
+unset FAKE_CLOSING_QUERY_FAIL FAKE_CLOSING_RAW FAKE_CLOSING_TITLE FAKE_CLOSING_LINKS
+export FAKE_NRO_STATE_PATH="$TMP/pr-state-2482"
+printf '%s\n' OPEN >"$FAKE_NRO_STATE_PATH"
+export FAKE_MERGED_HEAD="$HEAD_SHA"
+export FAKE_CLOSING_BODY='Refs #2363'
+export FAKE_CLOSING_MESSAGE=$'slice\n\nCloses #2363\n'
+mkdir -p "$(dirname "$SNAPSHOT_PATH")"
+printf '%s\n' 'sentinel-2482' >"$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "10" "$?" "#2482 reviewed: Refs body plus Closes commit exits 10"
+check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 reviewed: PR stays open"
+check_eq "0" "$(merge_calls)" "#2482 reviewed: no gh pr merge call"
+check_eq "sentinel-2482" "$(cat "$SNAPSHOT_PATH")" "#2482 reviewed: the snapshot is left untouched"
+check_eq "yes" "$(grep -q 'unverified-closing-reference' "$TMP/ledger.err" && grep -q 'solo/repo#2363' "$TMP/ledger.err" && echo yes || echo no)" "#2482 reviewed: stderr names the retained issue"
+
+OVERRIDE_GATE="$TMP/override-2482.json"
+jq -n --arg head "$HEAD_SHA" '{met:true, pr_number:1, owner_repo:"solo/repo", head_sha:$head, missing:[],
+  required_contexts:[], merge_state:"CLEAN", path:"no-review-override", no_review_override:{applied:true}}' >"$OVERRIDE_GATE"
+printf '%s\n' 'sentinel-override' >"$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --gate-json "$OVERRIDE_GATE" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "10" "$?" "#2482 override: Refs body plus Closes commit exits 10"
+check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 override: PR stays open"
+check_eq "0" "$(merge_calls)" "#2482 override: no gh pr merge call"
+check_eq "sentinel-override" "$(cat "$SNAPSHOT_PATH")" "#2482 override: the snapshot is left untouched"
+
+export FAKE_CLOSING_MESSAGE='implement the change'
+export FAKE_CLOSING_BODY='No closing keyword here.'
+export FAKE_NRO_EXPECT_REVIEWED=1
+rm -f "$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "0" "$?" "#2482 safe commit set merges"
+check_eq "1" "$(merge_calls)" "#2482 safe commit set: one merge call"
+check_eq "yes" "$(grep -q -- "--match-head-commit $HEAD_SHA" "$FAKE_MERGE_LOG" && echo yes || echo no)" "#2482 safe commit set stays pinned to the inspected HEAD"
+check_eq "yes" "$(grep -q -- "--subject Fixture PR" "$FAKE_MERGE_LOG" && grep -q -- "--body No closing keyword here." "$FAKE_MERGE_LOG" && echo yes || echo no)" "#2482 squash message is the checked title and body"
+check_eq "MERGED" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 safe commit set: PR merged"
+unset FAKE_NRO_EXPECT_REVIEWED
+
+printf '%s\n' OPEN >"$FAKE_NRO_STATE_PATH"
+export FAKE_CLOSING_QUERY_FAIL=1
+printf '%s\n' 'sentinel-fail' >"$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "10" "$?" "#2482 an unreadable guard query blocks the merge"
+check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 query failure leaves the PR open"
+check_eq "0" "$(merge_calls)" "#2482 query failure: no gh pr merge call"
+check_eq "sentinel-fail" "$(cat "$SNAPSHOT_PATH")" "#2482 query failure leaves the snapshot untouched"
+unset FAKE_CLOSING_QUERY_FAIL
+
+printf '%s\n' OPEN >"$FAKE_NRO_STATE_PATH"
+export FAKE_CLOSING_BODY='No closing keyword here.'
+export FAKE_CLOSING_MESSAGE='implement the change'
+export FAKE_LIVE_BODY='Closes #2363'
+printf '%s\n' 'sentinel-race' >"$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "10" "$?" "#2482 a title or body edit after the check blocks the merge"
+check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 body edit leaves the PR open"
+check_eq "0" "$(merge_calls)" "#2482 body edit: no gh pr merge call"
+check_eq "sentinel-race" "$(cat "$SNAPSHOT_PATH")" "#2482 body edit leaves the snapshot untouched"
+check_eq "yes" "$(grep -q 'title or body changed' "$TMP/ledger.err" && echo yes || echo no)" "#2482 body edit names the changed text"
+unset FAKE_LIVE_BODY FAKE_CLOSING_BODY FAKE_CLOSING_MESSAGE
+
+printf '%s\n' OPEN >"$FAKE_NRO_STATE_PATH"
+export FAKE_CLOSING_BODY='No closing keyword here.'
+export FAKE_CLOSING_MESSAGE='implement the change'
+export FAKE_LIVE_BODY=$'No closing keyword here.\n'
+export FAKE_NRO_EXPECT_REVIEWED=1
+rm -f "$SNAPSHOT_PATH"
+: >"$FAKE_MERGE_LOG"
+PATH="$BIN:$PATH" "$LEDGER_SUT" merge --pr 1 --repo solo/repo --sha "$HEAD_SHA" >"$TMP/ledger-2482.out" 2>"$TMP/ledger.err"
+check_eq "0" "$?" "#2482 a trailing newline on the live body still merges"
+check_eq "MERGED" "$(cat "$FAKE_NRO_STATE_PATH")" "#2482 trailing newline: PR merged"
+check_eq "1" "$(merge_calls)" "#2482 trailing newline: one merge call"
+unset FAKE_LIVE_BODY FAKE_CLOSING_BODY FAKE_CLOSING_MESSAGE FAKE_NRO_EXPECT_REVIEWED FAKE_NRO_STATE_PATH FAKE_MERGED_HEAD
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

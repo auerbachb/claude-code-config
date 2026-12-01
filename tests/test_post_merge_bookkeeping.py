@@ -344,6 +344,15 @@ class Bookkeeping(unittest.TestCase):
             path = self.scripts / name
             path.write_text("#!/bin/sh\nprintf '%s\\n' '" + text + "'\nexit " + str(exit_code) + "\n")
             path.chmod(0o755)
+        # The copied admin-merge.sh resolves merge-closing-refs.sh beside itself.
+        # This suite's fake gh has no closing-reference query; the guard is covered
+        # by tests/test_merge_closing_refs.py and the admin-merge shell suite.
+        guard = self.scripts / "merge-closing-refs.sh"
+        # The re-read compares this report with the fake pr view. That view has
+        # no title and body "Closes #7", which jq treats as an empty title.
+        guard.write_text("#!/bin/sh\nprintf '%s\\n' '{\"title\":\"\",\"body\":\"Closes #7\"}'\nexit 0\n")
+        guard.chmod(0o755)
+
     def test_actual_auto_plain_merge_boundary(self):
         self.configure_auto_plain_merge()
         r = self.run_script("admin-merge.sh", "--auto-plain", "--ac-verified", "--force-solo", "--repo-path", str(self.base))

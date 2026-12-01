@@ -133,6 +133,12 @@
 #        modification is prohibited for Claude), --ac-verified was not passed, an
 #        auto attempt already ran for this PR, or the repeat-guard marker could not
 #        be written. The bypass command is printed; nothing was executed.
+#   9 — refused by --auto-plain or --execute before any merge or protection
+#        change: a commit message, the PR title, or the PR body closes an issue
+#        that is not a native closing link, or that evidence could not be read
+#        (unverified-closing-reference). The repeat-guard marker is not written
+#        and no bypass command is printed. Rewrite the keyword to Refs and push.
+#        A revalidated head_sha that is missing or not 40 hex is exit 4, not 9.
 
 set -uo pipefail
 printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(basename "$0")" "${*//$'\n'/ }" 2>/dev/null >> "$HOME/.claude/script-usage.log" || true
@@ -792,6 +798,92 @@ print_warning_block() {
   echo "# ───────────────────────────────────────────────────────────────────"
 }
 
+# Issue #2482. Executed merges (--auto-plain and --execute) are pinned to the
+# HEAD this guard just read. The printed BYPASS_CMD stays the unpinned command
+# the user pastes; this function never prints it. A refusal exits 9 before the
+# attempt marker and before any protection change.
+guard_merge_closing_refs() {
+  local head="$1" guard="" candidate rc=0 errfile outfile title body live
+  if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "ERROR: revalidated head_sha is not a full 40-hex SHA (${head:-empty}) — refusing to merge." >&2
+    exit 4
+  fi
+  for candidate in \
+    "$SCRIPT_DIR/merge-closing-refs.sh" \
+    "$HOME/.claude/skills-worktree/.claude/scripts/merge-closing-refs.sh" \
+    "$HOME/.claude/scripts/merge-closing-refs.sh"; do
+    if [[ -x "$candidate" ]]; then guard="$candidate"; break; fi
+  done
+  if [[ -z "$guard" ]]; then
+    echo "REFUSED: unverified-closing-reference — merge-closing-refs.sh not found, so commit-message closing keywords are unverified. Nothing was merged." >&2
+    exit 9
+  fi
+  errfile="$(mktemp 2>/dev/null)" || errfile="${TMPDIR:-/tmp}/merge-closing-refs.$$"
+  outfile="$(mktemp 2>/dev/null)" || outfile="${TMPDIR:-/tmp}/merge-closing-refs-out.$$"
+  "$guard" --repo "$OWNER_REPO" --pr "$PR_NUMBER" --head "$head" >"$outfile" 2>"$errfile" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "REFUSED: unverified-closing-reference — a commit message, PR title, or PR body closes an issue that is not a native closing link (merge-closing-refs.sh exit $rc). Rewrite the keyword to Refs, push the new HEAD, and rerun the gate. Nothing was merged." >&2
+    cat "$errfile" >&2
+    rm -f "$errfile" "$outfile"
+    exit 9
+  fi
+  rm -f "$errfile"
+  # --match-head-commit pins the commits, not the title or body. Re-read the
+  # text the guard accepted and refuse if either one changed before merge.
+  title="$(jq -er 'if (.title | type) == "string" then .title else empty end' "$outfile" 2>/dev/null)" || true
+  body="$(jq -er 'if (.body | type) == "string" then .body else empty end' "$outfile" 2>/dev/null)" || true
+  if ! jq -e '(.title | type) == "string" and (.body | type) == "string"' "$outfile" >/dev/null 2>&1; then
+    rm -f "$outfile"
+    echo "REFUSED: unverified-closing-reference — the closing-reference guard did not report the title and body it checked. Nothing was merged." >&2
+    exit 9
+  fi
+  rm -f "$outfile"
+  # The executed squash passes these two strings as the commit message.
+  # --match-head-commit pins the commits, not this text.
+  CLOSING_TITLE="$title"
+  CLOSING_BODY="$body"
+  live="$(gh pr view "$PR_NUMBER" --json title,body,headRefOid 2>/dev/null)" || live=""
+  # Command substitution already dropped trailing newlines from the accepted
+  # text. Strip the same newlines from the live text, or a body that merely
+  # ends in a newline looks like an edit.
+  if ! jq -e --arg head "$head" --arg title "$title" --arg body "$body" \
+      'def _nl: if type == "string" then sub("\\n+\\z"; "") else "" end;
+       (.headRefOid == $head)
+       and (((.title // "") | _nl) == $title)
+       and (((.body // "") | _nl) == $body)' \
+      <<<"$live" >/dev/null 2>&1; then
+    echo "REFUSED: unverified-closing-reference — the PR title or body changed after the closing-reference check. Nothing was merged." >&2
+    exit 9
+  fi
+}
+
+# The squash commit message is the title and body the guard accepted. Passing
+# them as --subject and --body means a later edit cannot enter that commit.
+# The printed BYPASS_CMD stays the unpinned command; only an executed merge
+# passes the checked text.
+merge_pinned() {
+  local head="$1"
+  $MERGE_CALL --match-head-commit "$head" --subject "$CLOSING_TITLE" --body "$CLOSING_BODY"
+}
+
+# The toggle path disables branch protection between the guard and the squash.
+# Read the accepted text again immediately before that merge. The message is
+# still the checked text: this read refuses a change we can already see, and
+# the pinned message covers a change that lands during the merge call.
+confirm_closing_texts() {
+  local head="$1" live
+  live="$(gh pr view "$PR_NUMBER" --json title,body,headRefOid 2>/dev/null)" || live=""
+  if ! jq -e --arg head "$head" --arg title "$CLOSING_TITLE" --arg body "$CLOSING_BODY" \
+      'def _nl: if type == "string" then sub("\\n+\\z"; "") else "" end;
+       (.headRefOid == $head)
+       and (((.title // "") | _nl) == $title)
+       and (((.body // "") | _nl) == $body)' \
+      <<<"$live" >/dev/null 2>&1; then
+    echo "REFUSED: unverified-closing-reference — the PR title or body changed after the closing-reference check. Nothing was merged." >&2
+    exit 9
+  fi
+}
+
 # --------------------------------------------------------------------------
 # Mode: print
 # --------------------------------------------------------------------------
@@ -937,6 +1029,7 @@ if [[ "$MODE" == "auto-plain" ]]; then
     printf '%s' "$v"
   }
   AUTO_HEAD_SHA="$(ev '.head_sha')"
+  guard_merge_closing_refs "$AUTO_HEAD_SHA"
 
   # Arm the repeat guard BEFORE merging, and fail closed if it cannot be armed —
   # merging with a silently-disarmed guard is exactly the unbounded-retry scenario
@@ -952,7 +1045,7 @@ if [[ "$MODE" == "auto-plain" ]]; then
 
   print_warning_block
   echo "[admin-merge] auto-plain: squash-merging PR #$PR_NUMBER with --admin (strict up-to-date + re-validated clean-BEHIND) ..."
-  if ! $MERGE_CALL; then
+  if ! merge_pinned "$AUTO_HEAD_SHA"; then
     echo "ERROR: 'gh pr merge --admin' failed." >&2
     exit 7
   fi
@@ -1013,11 +1106,20 @@ if [[ "$MODE" == "execute" ]]; then
     fi
   fi
 
+  EXEC_HEAD=""
+  if [[ "$CLEAN_BEHIND_OK" == true && -n "$CBC_JSON" ]]; then
+    EXEC_HEAD="$(printf '%s' "$CBC_JSON" | jq -r '.head_sha // empty' 2>/dev/null || true)"
+  fi
+  if [[ -z "$EXEC_HEAD" ]]; then
+    EXEC_HEAD="$(gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
+  fi
+  guard_merge_closing_refs "$EXEC_HEAD"
+
   # Plain shape (no protection toggles): just run the admin merge directly.
   if [[ "$BYPASS_MODE" == "plain" ]]; then
     print_warning_block
     echo "[admin-merge] squash-merging PR #$PR_NUMBER with --admin (strict up-to-date + clean-BEHIND) ..."
-    if ! $MERGE_CALL; then
+    if ! merge_pinned "$EXEC_HEAD"; then
       echo "ERROR: 'gh pr merge --admin' failed." >&2
       exit 7
     fi
@@ -1063,7 +1165,8 @@ if [[ "$MODE" == "execute" ]]; then
   ENFORCE_DISABLED=1
 
   echo "[admin-merge] squash-merging PR #$PR_NUMBER with --admin ..."
-  if ! $MERGE_CALL; then
+  confirm_closing_texts "$EXEC_HEAD"
+  if ! merge_pinned "$EXEC_HEAD"; then
     echo "ERROR: 'gh pr merge --admin' failed — trap will re-enable enforce_admins." >&2
     exit 7
   fi

@@ -128,11 +128,12 @@ jq -cn \
   --argjson rc "$RC" \
   --arg merge_state "${FAKE_CBC_MERGE_STATE:-BEHIND}" \
   --arg mergeable "${FAKE_CBC_MERGEABLE:-MERGEABLE}" \
+  --arg head "${FAKE_CBC_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" \
   --argjson overlap "$OVERLAP" \
   --argjson ac_all_checked "${FAKE_CBC_AC_ALL_CHECKED:-true}" \
   --argjson residual "$RESIDUAL" \
   --argjson reasons "$REASONS" '{
-  safe_to_offer: ($rc == 0), head_sha: "abc1234def",
+  safe_to_offer: ($rc == 0), head_sha: $head,
   reasons_not_safe: $reasons,
   merge_state: $merge_state,
   mergeable: $mergeable,
@@ -155,6 +156,34 @@ echo "${FAKE_AUTHORSHIP_MSG:-mine}"
 exit "${FAKE_AUTHORSHIP_EXIT:-0}"
 EOF
 chmod +x "$SCRIPTS/pr-authorship.sh"
+
+# --- Fake merge-closing-refs.sh (issue #2482) --------------------------------
+# Default exit 0 so an ordinary auto-plain/execute merge still proceeds. A
+# non-zero FAKE_CLOSING_GUARD_EXIT is the unverified-closing-reference refusal
+# (or an indeterminate read). The real helper is covered by its own suite and
+# by merge-gate-no-review-override.test.sh.
+cat > "$SCRIPTS/merge-closing-refs.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${FAKE_CLOSING_GUARD_LOG:-}" ]; then printf '%s\n' "$*" >> "$FAKE_CLOSING_GUARD_LOG"; fi
+rc="${FAKE_CLOSING_GUARD_EXIT:-0}"
+if [ "$rc" -ne 0 ]; then
+  echo "${FAKE_CLOSING_GUARD_REASON:-unverified-closing-reference}" >&2
+  echo "owner/repo#2363 commit deadbeefcafedeadbeefcafedeadbeefcafedead" >&2
+  exit "$rc"
+fi
+head=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--head" ]; then head="$a"; fi
+  prev="$a"
+done
+jq -cn --arg head "$head" \
+  --arg title "${FAKE_CLOSING_TITLE:-Fixture PR}" \
+  --arg body "${FAKE_CLOSING_BODY:-No closing keyword here.}" \
+  '{repo:"solo/repo", pr:1, head:$head, commit_count:1, native_links:[], title:$title, body:$body}'
+exit 0
+EOF
+chmod +x "$SCRIPTS/merge-closing-refs.sh"
 
 # --- Fake gh (safe defaults: no brace-heavy ${VAR:-...} expansions) ----------
 # Every invocation is appended to $FAKE_GH_LOG when set, so tests can assert on
@@ -200,6 +229,12 @@ case "$ARGS" in
     exit 0 ;;
   "pr view "*"--json state"*)
     echo "${FAKE_MERGED_STATE:-true}"; exit 0 ;;
+  "pr view "*"--json title,body,headRefOid"*)
+    jq -cn --arg head "${FAKE_LIVE_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" \
+      --arg title "${FAKE_LIVE_TITLE:-Fixture PR}" \
+      --arg body "${FAKE_LIVE_BODY:-No closing keyword here.}" \
+      '{title:$title, body:$body, headRefOid:$head}'
+    exit 0 ;;
   "api user --jq .login")
     echo "${FAKE_USER:-solouser}"; exit 0 ;;
   api*collaborators*)
@@ -428,11 +463,11 @@ new_log
 FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
   run 1 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
 expect_rc 0 "--auto-plain merges the plain shape (exit 0)"
-log_present "^pr merge 1 --squash --admin" "auto-plain issued the admin squash-merge"
+log_present "^pr merge 1 --squash --admin --match-head-commit deadbeefcafedeadbeefcafedeadbeefcafedead" "auto-plain issued the pinned admin squash-merge"
 log_absent "protection/enforce_admins" "auto-plain issued NO protection API call"
 grep_ok "AUTO_PLAIN_MERGED: PR #1" "auto-plain reports the merged PR after the fact"
 grep_ok "shape:      plain" "evidence report names the shape"
-grep_ok "head SHA:   abc1234def" "evidence report carries the head SHA"
+grep_ok "head SHA:   deadbeefcafedeadbeefcafedeadbeefcafedead" "evidence report carries the head SHA"
 grep_ok "base ahead by:  2 commit" "evidence report carries base_ahead_by from the re-validation"
 grep_ok "file overlap:   0 (hunk granularity)" "evidence report carries the hunk-level overlap count"
 grep_ok "AC checkboxes:  6/6" "evidence report carries the AC counts"
@@ -477,7 +512,7 @@ FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=1 FAKE_CBC_OVERLAP_COUNT=0 \
   FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
   run 9 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
 expect_rc 0 "--auto-plain accepts safe mechanics when CBC only retains reviewDecision (exit 0)"
-log_present "^pr merge 9 --squash --admin" "reviewDecision-only CBC asymmetry reaches the merge call"
+log_present "^pr merge 9 --squash --admin --match-head-commit deadbeefcafedeadbeefcafedeadbeefcafedead" "reviewDecision-only CBC asymmetry reaches the pinned merge call"
 log_absent "protection/enforce_admins" "reviewDecision-only CBC asymmetry issues no protection call"
 
 # 21c. A real non-BEHIND blocker wins over the special dirty-BEHIND refusal.
@@ -570,7 +605,10 @@ else
 fi
 
 # 26. Static: the shape gate precedes the merge call inside the auto-plain branch.
-if awk '/MODE" == "auto-plain"/{f=1} f && /BYPASS_MODE" != "plain"/{seen=1} f && seen && /MERGE_CALL/{good=1; exit} END{exit !good}' "$SRC"; then
+#     The executed call is merge_pinned, which is the only place that expands
+#     MERGE_CALL with the checked title and body.
+if awk '/MODE" == "auto-plain"/{f=1} f && /BYPASS_MODE" != "plain"/{seen=1} f && seen && /merge_pinned/{good=1; exit} END{exit !good}' "$SRC" \
+  && awk '/^merge_pinned\(\)/{f=1} f && /\$MERGE_CALL/{good=1; exit} END{exit !good}' "$SRC"; then
   ok "auto-plain: the hard shape gate precedes the merge call"
 else
   bad "auto-plain: shape gate does not precede the merge call"
@@ -773,7 +811,7 @@ FAKE_GATE_EXIT=1 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_GATE_AUTHORSHIP_BLOCK=1 \
   FAKE_CBC_AUTHORSHIP_BLOCK=1 FAKE_CBC_LOG="$CBC_LOG4" FAKE_PROTECTION="$PLAIN_PROT" \
   run 21 --execute --allow-nonauthor --repo-path "$CLONE" --branch main
 expect_rc 0 "--execute + --allow-nonauthor merges a clean-BEHIND non-author PR (exit 0)"
-log_present "^pr merge 21 --squash --admin" "the plain-shape admin merge actually ran"
+log_present "^pr merge 21 --squash --admin --match-head-commit deadbeefcafedeadbeefcafedeadbeefcafedead" "the plain-shape admin merge ran pinned to the revalidated HEAD"
 cbc_argv_all "$CBC_LOG4" 2 "--allow-nonauthor" \
   "--allow-nonauthor reaches EVERY clean-behind-check.sh call, re-validation included"
 
@@ -993,6 +1031,78 @@ expect_rc 1 "no-review override: --auto-plain refuses (exit 1, not 8)"
 grep_ok "AUTO_PLAIN_REFUSED: reason=no-review-override" "no-review override refusal is named"
 log_absent "^pr merge" "no-review override: no merge call"
 log_absent "protection/enforce_admins" "no-review override: no protection API call"
+
+# 41. Issue #2482: a commit trailer that still closes a retained issue stops
+#     the auto-plain merge. No merge, no marker, no protection call, no printed
+#     bypass. covers: .claude/scripts/merge-closing-refs.sh
+HEAD40=deadbeefcafedeadbeefcafedeadbeefcafedead
+new_log
+GUARD_LOG="$TMP/guard-calls.log"; : > "$GUARD_LOG"
+FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
+  FAKE_CLOSING_GUARD_EXIT=1 FAKE_CLOSING_GUARD_LOG="$GUARD_LOG" \
+  run 41 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
+expect_rc 9 "closing-reference refusal stops --auto-plain (exit 9)"
+grep_ok "unverified-closing-reference" "closing-reference refusal is named"
+log_absent "^pr merge" "closing-reference refusal issues no merge call"
+log_absent "protection/enforce_admins" "closing-reference refusal issues no protection call"
+grep_absent "gh pr merge" "closing-reference refusal prints no bypass command"
+if [[ -e "$HOME/.claude/admin-merge-auto/solo__repo__41" ]]; then
+  bad "closing-reference refusal wrote the repeat-guard marker"
+else
+  ok "closing-reference refusal leaves the repeat-guard marker unwritten"
+fi
+if grep -q -- "--head $HEAD40" "$GUARD_LOG"; then
+  ok "closing-reference guard was asked for the revalidated HEAD"
+else
+  bad "closing-reference guard was not called with the revalidated HEAD (logged: $(cat "$GUARD_LOG"))"
+fi
+
+# 42. A short or missing revalidated HEAD is indeterminate (exit 4), before the
+#     guard and before the marker.
+new_log
+GUARD_LOG2="$TMP/guard-calls-2.log"; : > "$GUARD_LOG2"
+FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_CBC_HEAD='abc1234def' FAKE_GATE_MISSING="$BEHIND_ONLY" \
+  FAKE_PROTECTION="$PLAIN_PROT" FAKE_CLOSING_GUARD_LOG="$GUARD_LOG2" \
+  run 42 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
+expect_rc 4 "a short revalidated HEAD refuses before merge (exit 4)"
+log_absent "^pr merge" "a short HEAD issues no merge call"
+if [[ -s "$GUARD_LOG2" ]]; then
+  bad "a short HEAD still called the closing-reference guard (logged: $(cat "$GUARD_LOG2"))"
+else
+  ok "a short HEAD does not call the closing-reference guard"
+fi
+if [[ -e "$HOME/.claude/admin-merge-auto/solo__repo__42" ]]; then
+  bad "a short HEAD wrote the repeat-guard marker"
+else
+  ok "a short HEAD leaves the repeat-guard marker unwritten"
+fi
+
+# 43. Issue #2482: a title or body edit after the guard, on the same HEAD, is
+#     still a closing-reference refusal. The SHA pin does not cover that text.
+new_log
+FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
+  FAKE_LIVE_BODY='Closes #2363' \
+  run 43 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
+expect_rc 9 "a title or body edit after the check stops --auto-plain (exit 9)"
+grep_ok "title or body changed" "the refusal names the changed title or body"
+log_absent "^pr merge" "a changed title or body issues no merge call"
+if [[ -e "$HOME/.claude/admin-merge-auto/solo__repo__43" ]]; then
+  bad "a changed title or body wrote the repeat-guard marker"
+else
+  ok "a changed title or body leaves the repeat-guard marker unwritten"
+fi
+
+# 44. A trailing newline is how `gh pr view` returns a body. Command
+#     substitution already stripped it from the accepted text, so that alone
+#     is not an edit.
+new_log
+FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
+  FAKE_LIVE_BODY=$'No closing keyword here.\n' \
+  run 44 --auto-plain --ac-verified --repo-path "$CLONE" --branch main
+expect_rc 0 "a trailing newline on the live body still merges (exit 0)"
+log_present "^pr merge 44 --squash --admin --match-head-commit deadbeefcafedeadbeefcafedeadbeefcafedead" "a trailing newline still issues the pinned merge"
+log_present "--subject Fixture PR --body No closing keyword here." "the squash message is the checked title and body, not the live trailing newline"
+grep_absent "title or body changed" "a trailing newline is not reported as a changed body"
 
 echo "----------------------------------------"
 echo "admin-merge.test.sh: $PASS passed, $FAIL failed"

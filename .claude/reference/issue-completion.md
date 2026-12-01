@@ -48,6 +48,47 @@ Before a managed merge, [/wrap Step 2.2](../skills/wrap/SKILL.md#step-22-verify-
 verifies scope for native closing links. Remove or replace closing links for
 partial or ambiguous work before merge because GitHub can close them itself.
 
+Changing the PR body is not enough. Closing keywords in commit messages and in
+the PR title close an issue at merge even when `closingIssuesReferences` is
+empty. The squash commit reuses those commit messages when the repository's
+squash message is `COMMIT_MESSAGES`, and it can reuse the title. PR #2477
+changed `Closes #2363` to `Refs #2363` and still closed Issue #2363 because the
+branch commit's `Closes #2363` trailer survived into the squash commit. PR #2536
+did the same for Issue #2402.
+
+The recognized forms are the nine keywords `close`, `closes`, `closed`, `fix`,
+`fixes`, `fixed`, `resolve`, `resolves`, and `resolved`, in any case, with an
+optional colon, followed by `#N`, `OWNER/REPO#N`, or a `github.com/.../issues/N`
+URL. URLs are treated as closing. A bare `#N` means the PR's repository.
+
+For partial, ambiguous, or foreign scope, rewrite every one of those references
+to `Refs` in the field that carries it: the commit message, the PR title, or
+the PR body. A keyword that appears only in the title is still there after a
+commit edit. Push that HEAD and rerun the gate. Partial work uses `Refs #N` in
+the body, the commits, and the title. The general `Closes #N` guidance is for a
+delivery that closes the issue's full scope.
+
+`unreviewed-merge-ledger.sh merge` and the executing modes of `admin-merge.sh`
+(`--auto-plain` and `--execute`) enforce one invariant: every closing reference
+in the commit messages, the title, and the body is a native
+`closingIssuesReferences` link. Anything else, or evidence that cannot be read,
+stops the merge. The refusal is named `unverified-closing-reference`. The ledger
+exits 10 and leaves its snapshot untouched. `admin-merge.sh` exits 9, writes no
+attempt marker, and prints no bypass command. Neither helper rewrites a closing
+keyword. An executed merge passes the title and body the guard accepted as the
+squash commit's subject and body, so a later edit of either one cannot enter
+that commit, and the repository's `COMMIT_MESSAGES` template is not used.
+Stderr that names a reference is a keyword in that field. For partial,
+ambiguous, or foreign scope, rewrite it to `Refs` there, including a keyword
+that appears only in the title. For verified full scope, keep the closing
+keyword and make it a native link: when the body only says `Refs #N`, put the
+same `Closes #N` in the body and rerun after `closingIssuesReferences` lists
+that issue. Rewriting the commit to `Refs` in that case drops the close
+without a native link. Stderr that says the guard is missing, a query failed,
+or the title or body changed after the check is not: surface it, restore the
+guard or revalidate the current text, and rerun. A revalidated head that is not a full 40-hex SHA is
+`admin-merge.sh` exit 4.
+
 For each OPEN same-repo candidate, independently read the issue's current body,
 acceptance criteria and comments, the associated PRs and final merged code.
 Capture the issue’s GitHub `updatedAt` when you start verifying scope, then
