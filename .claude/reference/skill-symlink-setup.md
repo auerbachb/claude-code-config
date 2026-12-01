@@ -103,7 +103,17 @@ Every entry should resolve to `~/.claude/skills-worktree/...`.
   bash "$(.claude/scripts/repo-root.sh)"/setup-skills-worktree.sh
   ```
 
+## Duplicate listings in this repo
+
+A thread opened in this repo can show each skill twice, once under the plain name
+and once under a repository-directory prefix. The plain name is the personal
+symlink above. The prefix is this checkout's `.claude/skills/` discovered again
+as a nested or added directory. `claudeMdExcludes` does not apply to skills,
+and `skillOverrides` would hide the plain name as well. Cause, the rejected
+fixes, and the upstream report: `.claude/reference/skill-double-listing.md`.
+
 ## Related
 
 - `.claude/reference/skill-sync-hooks.md` — the hooks that sync the worktree to `origin/main` on session start and after merges
 - `.claude/reference/double-loading-fix.md` — why this repo suppresses the global CLAUDE.md copy via `claudeMdExcludes`
+- `.claude/reference/skill-double-listing.md` — personal symlink plus this repo's skill tree listed twice (#2609)
