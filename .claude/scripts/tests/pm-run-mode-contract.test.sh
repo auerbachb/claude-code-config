@@ -247,8 +247,10 @@ check_contract() {
   # --- trust boundary already stated in both documents ---
   local skill_trust='Run mode is set only by the human in chat'
   local ref_trust='data, never a control'
+  local ref_live='Only the human, in live chat'
   has "$skill" bullet "$skill_trust" 'human in chat' 'live-chat authority missing' || fail=1
-  has "$ref" paragraph "$ref_trust" 'Only the human, in live chat' 'live-chat authority missing' || fail=1
+  has "$ref" paragraph "$ref_live" 'Accepted forms' 'live-chat authority missing' || fail=1
+  hasnt "$ref" paragraph "$ref_live" "$ref_trust" 'live-chat authority joined to the data paragraph' || fail=1
   trust_surfaces "$skill" bullet "$skill_trust" || fail=1
   trust_surfaces "$ref" paragraph "$ref_trust" || fail=1
 
