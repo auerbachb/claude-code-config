@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for machine-wide /pause --all (issue #2631).
-# catalog: tests — Three sessions across two repos pause together, an unreachable session stays unconfirmed, idle output is empty, forged and stale relays change nothing, resume does not duplicate a live task, and plain pause leaves the other gates inactive
+# catalog: tests — Three sessions across two repos pause together, an unreachable session stays unconfirmed, idle output is empty, forged and stale relays change nothing, resume writes nothing a second time and launches nothing, the relay hook registers sessions and tells only a targeted thread, unconfirmed pauses are listed and resumable, and plain pause parsing and gates are unchanged
 #
 # Run from any directory. Uses a throwaway HOME so the real session state is
 # never touched.
@@ -14,9 +14,11 @@ PAUSE_SKILL="$REPO_ROOT/.claude/skills/pause/SKILL.md"
 GO_ON="$REPO_ROOT/.claude/skills/go-on/SKILL.md"
 PAUSE_RESUME="$REPO_ROOT/.claude/skills/pause-resume/SKILL.md"
 REF="$REPO_ROOT/.claude/reference/pause-all.md"
+HOOK="$REPO_ROOT/.claude/hooks/pause-all-relay.sh"
 
 TMP_HOME="$(mktemp -d)"
-cleanup() { rm -rf "$TMP_HOME"; }
+OUT="$(mktemp -d)"
+cleanup() { rm -rf "$TMP_HOME" "$OUT"; }
 trap cleanup EXIT
 export HOME="$TMP_HOME"
 export PAUSE_ALL_LIVE=1
@@ -179,7 +181,7 @@ jq -n '{generation:"forged", nonce:"abc", proof:"deadbeef", status:"open",
         window_minutes:15, invoker_session:"sess-a",
         targets:[{session_id:"sess-a", repo:"owner/alpha", thread:"Alpha", reachable:true, idle:true, tasks:[]}]}' \
   > "$HOME/.claude/pause-all/current.json"
-"$PA" --apply --session sess-a >/tmp/pause-all-forged.out 2>/tmp/pause-all-forged.err || FORGED_RC=$?
+"$PA" --apply --session sess-a >"$OUT/forged.out" 2>"$OUT/forged.err" || FORGED_RC=$?
 FORGED_RC=${FORGED_RC:-0}
 check_eq "forged apply is refused" "4" "$FORGED_RC"
 check_eq "forged apply leaves the gate inactive" "inactive" "$(gate_of owner/alpha sess-a)"
@@ -188,40 +190,161 @@ check "$([[ ! -f "$HOME/.claude/session-state.json" ]] && echo true || echo fals
 rm -f "$HOME/.claude/pause-all/current.json"
 "$PA" --stage --live --session sess-a >/dev/null
 GEN1="$(jq -r '.generation' "$HOME/.claude/pause-all/current.json")"
-"$PA" --from-text --session sess-a --text "/pause --all $GEN1" >/tmp/pause-all-text.out 2>/tmp/pause-all-text.err || TEXT_RC=$?
+"$PA" --from-text --session sess-a --text "/pause --all $GEN1" >"$OUT/text.out" 2>"$OUT/text.err" || TEXT_RC=$?
 TEXT_RC=${TEXT_RC:-0}
 check_eq "replayed text is refused" "4" "$TEXT_RC"
 check_eq "replayed text leaves the gate inactive" "inactive" "$(gate_of owner/alpha sess-a)"
 "$PA" --stage --live --session sess-a >/dev/null
-"$PA" --apply --session sess-a --generation "$GEN1" >/tmp/pause-all-stale.out 2>/tmp/pause-all-stale.err || STALE_RC=$?
+"$PA" --apply --session sess-a --generation "$GEN1" >"$OUT/stale.out" 2>"$OUT/stale.err" || STALE_RC=$?
 STALE_RC=${STALE_RC:-0}
 check_eq "stale generation is refused" "4" "$STALE_RC"
 check_eq "stale generation leaves the gate inactive" "inactive" "$(gate_of owner/alpha sess-a)"
 check "$([[ ! -f "$HOME/.claude/session-state.json" ]] && echo true || echo false)" \
   "stale and text relays write no session state"
 
-# --- resume without duplicating a live task ---------------------------------
+# --- resume launches nothing and a second resume writes nothing -------------
 echo "== resume =="
 reset_home
 reg sess-a owner/alpha Alpha
 reg sess-b owner/beta Beta
 "$PA" --dispatch --live --json --session sess-a >/dev/null
-REG_B="$HOME/.claude/pause-all/registry/sess-b.json"
-jq '.tasks = [{id:"still-live", status:"live"}]' "$REG_B" > "$REG_B.tmp"
-mv "$REG_B.tmp" "$REG_B"
-SNAP="$(cat "$REG_B")"
+SS="$HOME/.claude/session-state.json"
+# Every scalar path outside the pause records and gate state, before and after.
+other_paths() { jq -c '[paths(scalars) | map(tostring) | join(".")] | map(select(test("pauses|execution|refill") | not)) | sort' "$SS"; }
+OTHER_BEFORE="$(other_paths)"
+REG_BEFORE="$(cat "$HOME/.claude/pause-all/registry/"*.json | shasum -a 256)"
 "$PA" --resume --session sess-a
 check_eq "resumed gate is inactive" "inactive" "$(gate_of owner/alpha sess-a)"
 check_eq "sibling gate stays active" "active" "$(gate_of owner/beta sess-b)"
 check_eq "resumed record is closed" "false" "$(paused_flag '.repos["owner/alpha"].pauses["sess-a"].active')"
 check_eq "sibling record stays active" "true" "$(paused_flag '.repos["owner/beta"].pauses["sess-b"].active')"
-check_eq "resume does not duplicate the live task" "$SNAP" "$(cat "$REG_B")"
+check_eq "resume writes no state outside pauses, gate and refill (no task launched)" "$OTHER_BEFORE" "$(other_paths)"
+check_eq "resume leaves the registry untouched" "$REG_BEFORE" "$(cat "$HOME/.claude/pause-all/registry/"*.json | shasum -a 256)"
 LIST1="$("$PA" --list --json)"
 check_eq "list keeps the sibling" "sess-b" "$(jq -r '.[].session_id' <<<"$LIST1")"
+SS_BEFORE="$(shasum -a 256 <"$SS")"
 "$PA" --resume --session sess-a
+check_eq "second resume writes nothing" "$SS_BEFORE" "$(shasum -a 256 <"$SS")"
 check_eq "second resume still lists only the sibling" "sess-b" \
   "$(jq -r '.[].session_id' <<<"$("$PA" --list --json)")"
 check_eq "second resume leaves the sibling gate active" "active" "$(gate_of owner/beta sess-b)"
+
+# --- an unconfirmed pause is listed and resumable ---------------------------
+echo "== unconfirmed list and resume =="
+reset_home
+reg sess-u owner/alpha Unconf --task t-live:live
+"$PA" --dispatch --live --json --session sess-u >/dev/null
+check_eq "unconfirmed gate is armed" "active" "$(gate_of owner/alpha sess-u)"
+check_eq "unconfirmed session is listed with its state" "sess-u stops_unconfirmed" \
+  "$("$PA" --list --json | jq -r '.[] | "\(.session_id) \(.state)"')"
+check_eq "unconfirmed session is pending" "$(jq -r .generation "$HOME/.claude/pause-all/current.json")" \
+  "$("$PA" --pending --session sess-u)"
+"$PA" --resume --session sess-u
+RESUME_RC=$?
+check_eq "unconfirmed session resumes" "0" "$RESUME_RC"
+check_eq "unconfirmed resume clears the gate" "inactive" "$(gate_of owner/alpha sess-u)"
+check_eq "resumed session is no longer pending" "" "$("$PA" --pending --session sess-u)"
+
+# --- a session unreachable at dispatch pauses itself on its own apply ---------
+echo "== self-apply after unreachable =="
+reset_home
+reg sess-a owner/alpha Alpha
+reg sess-c owner/beta Gamma --unreachable
+"$PA" --dispatch --live --json --session sess-a >/dev/null
+check_eq "unreachable gate inactive after dispatch" "inactive" "$(gate_of owner/beta sess-c)"
+"$PA" --apply --session sess-c
+check_eq "self-apply arms the gate" "active" "$(gate_of owner/beta sess-c)"
+check_eq "self-apply writes the pause record" "true" "$(paused_flag '.repos["owner/beta"].pauses["sess-c"].active')"
+check_eq "self-apply moves the session from not confirmed to paused" "0 1" \
+  "$("$PA" --report --json | jq -r '"\([.not_confirmed[] | select(.session_id=="sess-c")] | length) \([.paused[] | select(.session_id=="sess-c")] | length)"')"
+
+# --- cwd-only listings map to the directory's repo --------------------------
+echo "== cwd mapping =="
+reset_home
+GITDIR="$OUT/gamma-repo"
+mkdir -p "$GITDIR"
+git -C "$GITDIR" init -q
+git -C "$GITDIR" remote add origin https://github.com/Owner/Gamma.git
+jq -n --arg d "$GITDIR" --arg nd "$OUT" '{sessions:[
+  {id:"local_cwd-1", title:"From cwd", cwd:$d},
+  {id:"local_cwd-2", title:"No repo", cwd:$nd}]}' >"$OUT/listing.json"
+DISC="$("$PA" --discover --sessions "$OUT/listing.json")"
+check_eq "cwd row maps to its origin repo" "owner/gamma" \
+  "$(jq -r '.[] | select(.session_id=="cwd-1") | .repo' <<<"$DISC")"
+check_eq "a non-repo cwd stays repo-less" "" \
+  "$(jq -r '.[] | select(.session_id=="cwd-2") | .repo' <<<"$DISC")"
+"$PA" --register --session sess-cwd --cwd "$GITDIR" --tasks-unknown
+check_eq "register --cwd records the repo" "owner/gamma" \
+  "$(jq -r .repo "$HOME/.claude/pause-all/registry/sess-cwd.json")"
+check_eq "register --cwd names the thread by directory" "gamma-repo" \
+  "$(jq -r .thread "$HOME/.claude/pause-all/registry/sess-cwd.json")"
+
+# --- the relay hook ----------------------------------------------------------
+echo "== relay hook =="
+reset_home
+payload() { jq -cn --arg e "$1" --arg s "$2" --arg c "$3" '{hook_event_name:$e, session_id:$s, cwd:$c}'; }
+H_OUT="$(payload SessionStart hook-a "$GITDIR" | "$HOOK")"
+check_eq "SessionStart prints nothing" "" "$H_OUT"
+check_eq "SessionStart registers the hook-native id" "hook-a owner/gamma" \
+  "$(jq -r '"\(.session_id) \(.repo)"' "$HOME/.claude/pause-all/registry/hook-a.json")"
+check_eq "hook registration leaves tasks unknown" "null" \
+  "$(jq -c .tasks "$HOME/.claude/pause-all/registry/hook-a.json")"
+H_OUT="$(payload UserPromptSubmit hook-b "$GITDIR" | "$HOOK")"
+check_eq "a prompt with no order prints nothing" "" "$H_OUT"
+check "$([[ -f "$HOME/.claude/pause-all/registry/hook-b.json" ]] && echo true || echo false)" \
+  "a session predating the hook registers on its first prompt"
+"$PA" --dispatch --live --json --session hook-a >/dev/null
+check_eq "dispatch arms the hook-registered gate" "active" "$(gate_of owner/gamma hook-b)"
+H_OUT="$(payload UserPromptSubmit hook-b "$GITDIR" | "$HOOK")"
+check "$(grep -q 'pause-all.sh --apply --session hook-b' <<<"$H_OUT" && echo true || echo false)" \
+  "a targeted thread is told to run its own pause on its next prompt"
+H_OUT="$(payload PostToolUse hook-b "$GITDIR" | "$HOOK")"
+check_eq "PostToolUse carries the notice as additionalContext" "PostToolUse" \
+  "$(jq -r '.hookSpecificOutput.hookEventName' <<<"$H_OUT" 2>/dev/null)"
+H_OUT="$(payload PostToolUse hook-b "$GITDIR" | "$HOOK")"
+check_eq "PostToolUse tells a thread once per order" "" "$H_OUT"
+H_OUT="$(payload UserPromptSubmit hook-z "$GITDIR" | "$HOOK")"
+check_eq "a session the order does not name hears nothing" "" "$H_OUT"
+"$PA" --apply --session hook-b
+"$PA" --confirm-stops --session hook-b
+H_OUT="$(payload UserPromptSubmit hook-b "$GITDIR" | "$HOOK")"
+check_eq "a confirmed thread hears nothing more" "" "$H_OUT"
+H_OUT="$(printf 'not json' | "$HOOK")"
+H_RC=$?
+check_eq "a bad payload fails open" "0 " "$H_RC $H_OUT"
+payload SessionEnd hook-b "$GITDIR" | "$HOOK"
+check "$([[ ! -f "$HOME/.claude/pause-all/registry/hook-b.json" ]] && echo true || echo false)" \
+  "SessionEnd removes the registry entry"
+check "$(jq -e --arg c "$(basename "$HOOK")" '[.hooks[] | .[] | .hooks[] | select(.command | endswith($c))] | length == 4' "$REPO_ROOT/global-settings.json" >/dev/null && echo true || echo false)" \
+  "the hook is registered on four events in global-settings.json"
+
+# --- two dispatches do not leave two open orders ----------------------------
+echo "== concurrent orders =="
+reset_home
+reg sess-a owner/alpha Alpha
+"$PA" --stage --live --session sess-a >/dev/null &
+"$PA" --stage --live --session sess-a >/dev/null &
+wait
+OPEN_ORDERS="$(jq -s '[.[] | select(.status == "open")] | length' "$HOME/.claude/pause-all/orders/"*.json)"
+check_eq "exactly one order stays open" "1" "$OPEN_ORDERS"
+check_eq "the open order is the current one" "$(jq -r .generation "$HOME/.claude/pause-all/current.json")" \
+  "$(jq -rs '.[] | select(.status == "open") | .generation' "$HOME/.claude/pause-all/orders/"*.json)"
+
+# --- plain /pause window parsing is unchanged --------------------------------
+echo "== plain /pause parsing =="
+PARSE_BLOCK="$(awk '/^WINDOW_MINUTES=15$/{on=1} on{print} /^WINDOW_EXPIRED=false$/{if(on) exit}' "$PAUSE_SKILL")"
+parse() {
+  ARGUMENTS="$1" T_START=0 bash -c "$PARSE_BLOCK"'
+printf "%s %s" "$WINDOW_MINUTES" "$PAUSE_ALL"' 2>/dev/null
+  printf ' rc=%s' "$?"
+}
+check_eq "/pause 5 --window 10: the first value wins" "5 false rc=0" "$(parse '5 --window 10')"
+check_eq "/pause 5 --window: a trailing --window is ignored" "5 false rc=0" "$(parse '5 --window')"
+check_eq "/pause --window 7 3" "7 false rc=0" "$(parse '--window 7 3')"
+check_eq "/pause with no arguments" "15 false rc=0" "$(parse '')"
+check_eq "/pause x is rejected" " rc=2" "$(parse 'x')"
+check_eq "/pause 5 --all" "5 true rc=0" "$(parse '5 --all')"
+check_eq "/pause --all --window 3" "3 true rc=0" "$(parse '--all --window 3')"
 
 # --- plain pause ------------------------------------------------------------
 echo "== plain pause =="

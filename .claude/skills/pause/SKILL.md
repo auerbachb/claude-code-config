@@ -128,18 +128,19 @@ set_window() {
 # reads past newlines (status 1 at EOF is expected), so `--window\n5` still parses.
 read -r -d '' -a _PAUSE_ARGS <<< "$ARGUMENTS" || true
 for arg in "${_PAUSE_ARGS[@]}"; do
+  # --all is the only token read after the window is set; without it the loop
+  # below is the plain /pause parser unchanged.
+  if [[ "$arg" == --all && "$_NEXT_IS_WINDOW" != true ]]; then PAUSE_ALL=true; continue; fi
+  [[ "$_WINDOW_SET" == true ]] && continue
   if [[ "$_NEXT_IS_WINDOW" == true ]]; then
     _NEXT_IS_WINDOW=false
     set_window "$arg" "--window"
     continue
   fi
   case "$arg" in
-    --all) PAUSE_ALL=true ;;
     --window) _NEXT_IS_WINDOW=true ;;
     --*) ;;                                  # other flags: ignored, as before
-    *)
-      [[ "$_WINDOW_SET" == true ]] && continue
-      set_window "$arg" "/pause N" ;;        # bare minutes: /pause 5, /pause 5m
+    *) set_window "$arg" "/pause N" ;;       # bare minutes: /pause 5, /pause 5m
   esac
 done
 if [[ "$_NEXT_IS_WINDOW" == true ]]; then
@@ -163,10 +164,10 @@ Plain `/pause` does not invoke `pause-all.sh`. With `PAUSE_ALL` left `false`, th
 
 When `PAUSE_ALL` is true:
 
-1. Discover sessions. Load `mcp__ccd_session_mgmt__list_sessions` when that tool is available, write its JSON to a temp file, and export `PAUSE_ALL_SESSIONS` to that path. When the tool cannot be loaded, leave `PAUSE_ALL_SESSIONS` unset so the script reads its on-disk registry. Do not invent a session that neither source names.
+1. Discover sessions from the on-disk registry: leave `PAUSE_ALL_SESSIONS` unset. The `pause-all-relay.sh` hook registers every session under the hook-native id the launch gate matches on. Do not invent a session the registry does not name.
 2. Run the dispatch below. Its report is the acknowledgement: each line names a repo and a thread. A session that could not be reached, or whose stop could not be confirmed, is listed under `not confirmed` and is never listed as paused. The verdict is `incomplete` when any such session exists.
 3. Run Steps 1–8 for this session only. When this session's board is empty, skip Step 8 — the dispatch report already acknowledged the pause.
-4. Each other targeted session, on its next turn, runs `pause-all.sh --pending --session "$SESSION_ID"`. No output means there is nothing to do, and the turn prints nothing. A generation means this session was targeted: run `pause-all.sh --apply --session "$SESSION_ID"` with no `--live` and no `--from-text`. Exit 4 prints nothing and changes nothing. Exit 0 runs Steps 2–8 for this session's own Monitors and tasks, and an empty board prints nothing. Run `pause-all.sh --confirm-stops --session "$SESSION_ID"` only after every owned stop succeeded.
+4. Every other targeted session is told by the `pause-all-relay.sh` hook on its next prompt or tool call, with no typing in that thread. When that notice names this session: run `pause-all.sh --apply --session "$SESSION_ID"` with no `--live` and no `--from-text`. Exit 4 prints nothing and changes nothing. Exit 0 runs Steps 2–8 for this session's own Monitors and tasks, and an empty board prints nothing. Run `pause-all.sh --confirm-stops --session "$SESSION_ID"` only after every owned stop succeeded. A thread that takes no turn and makes no tool call is not reached; it stays under `not confirmed`, and its launch gate, already armed, still blocks its launches.
 
 `cr-merge-gate.md` and the hard stops in `CLAUDE.md` bind in every paused thread exactly as in a plain `/pause`. Each thread lands or parks only PRs authored by `@me` in its own repo. `/go-on` or `/pause-resume` in a parked thread resumes that thread. `pause-all.sh --list` lists every thread this pause parked. Mechanism: `.claude/reference/pause-all.md`.
 

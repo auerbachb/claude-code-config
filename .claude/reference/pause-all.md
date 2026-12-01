@@ -18,17 +18,25 @@ The premise holds. `--all` widens delivery. It does not change what one session'
 
 `pause-all.sh --discover` lists active sessions. With `--sessions PATH` the file is the only source, so a test stays hermetic. The file may be a bare array or an object with `sessions`, `data`, or `results`. Each entry may name its id as `id`, `session_id`, `sessionId`, or `uuid` (a `local_` / `remote_` / `cloud_` / `session_` prefix is stripped), its repo as `repo`, `repository`, or `repo_key`, and its thread as `thread`, `title`, `name`, or `summary`.
 
-With no `--sessions`, the source is the registry `~/.claude/pause-all/registry/<session>.json`, one file per session, written by `pause-all.sh --register`. The skill's live path prefers `mcp__ccd_session_mgmt__list_sessions` when that tool loads, and falls back to the registry. A session neither source names is not invented. Archived, ended, and closed entries are not active.
+With no `--sessions`, the source is the registry `~/.claude/pause-all/registry/<session>.json`, one file per session. The `pause-all-relay.sh` hook writes it (`--register --cwd <dir> --tasks-unknown`) at SessionStart, and on the first prompt or tool call of a session that started before the hook was installed; SessionEnd removes it. The id is the hook payload's `session_id`, the same id `pause-launch-gate.sh` matches on, and the repo is the working directory's origin (`session-state.sh --repo-key`). The skill uses the registry. It does not use `list_sessions`, whose ids are not shown to be that hook-native id. A session the registry does not name is not invented. Archived, ended, and closed entries are not active.
 
-The invoking session is added when discovery missed it and its repo is known. A missing repo makes that session not confirmed (`repo_unknown`), not paused.
+A `--sessions` row with no repo but a working directory (`cwd`, `workingDirectory`, `working_directory`, `worktree_path`, or `project_path`) is mapped to that directory's origin repo, the same way. The invoking session is added when discovery missed it and its repo is known. A missing repo makes that session not confirmed (`repo_unknown`), not paused.
 
 ## The order and the proof
 
 `--dispatch` and `--stage` write one order, `~/.claude/pause-all/current.json`, and a copy under `orders/<generation>.json`. Both modes require `--live` and `PAUSE_ALL_LIVE=1` together. The skill exports that variable only inside the `PAUSE_ALL=true` branch, and only when the user typed `/pause --all` in that turn.
 
-The order carries a nonce that is never copied into a relay sentence. The proof is the SHA-256 of the canonical JSON `{generation, nonce, window_minutes, targets}` where each target contributes only `session_id`, `repo`, and `thread`. `--apply` recomputes that digest from the file and refuses the order when the stored proof differs, the status is not `open`, or `--generation` names anything other than the current order. A new order marks the previous one `superseded`.
+What keeps relayed text out is that no text path writes an order. Only `--stage` and `--dispatch` write one, and both need `--live` with `PAUSE_ALL_LIVE=1`. `--from-text` exits 4 before it reads anything. Text in an issue, a PR, a chip, or a comment is not a delivery path, even when it quotes a live generation.
 
-`--from-text` exits 4 before it reads an order. Text in an issue, a PR, a chip, or a comment is not a delivery path, even when it quotes a live generation. A second `--apply` for a session that already has a receipt exits 0 and writes nothing.
+The proof is narrower than that. It is the SHA-256 of the canonical JSON `{generation, nonce, window_minutes, targets}`, each target contributing only `session_id`, `repo`, and `thread`, stored in the same file as the nonce. `--apply` recomputes it and refuses the order when the stored proof differs, the status is not `open`, or `--generation` names anything other than the current order. That catches a hand-edited, truncated, or half-written order and a stale generation. It does not stop a local process that can write `current.json` and recompute the digest; such a process could equally run `execution-pause.sh` itself. A new order marks the previous one `superseded`, under the state-lock on `current.json`, so two dispatches cannot interleave.
+
+A second `--apply` for a session whose receipt is applied exits 0 and writes nothing. A receipt that was never applied (unreachable, repo unknown, a failed write) is retried when that session runs `--apply` itself, because running it shows the session is reachable; a missing repo falls back to `--repo` or the session's working directory.
+
+## Delivery to the other threads
+
+`pause-all-relay.sh` also runs on UserPromptSubmit and PostToolUse. With no `current.json`, or one that does not name this session, it exits at once and prints nothing. When `--pending` returns a generation (this session is a target, its pause is not confirmed, and it has not resumed), it tells the thread to run `--apply`, its own Steps 2–8, and `--confirm-stops`: on every prompt while pending, and once per order on PostToolUse. It fails open.
+
+A hook cannot reach a thread that takes no further turn and makes no tool call. That thread stays under not confirmed, and the launch gate `--dispatch` already armed for its session id still blocks its Agent, Workflow, Monitor, and background Bash launches. The invoking thread's own id comes from `CLAUDE_SESSION_ID`, as in plain `/pause`; if that differs from its registered hook id, it is listed twice and the hook asks it to confirm the second row too.
 
 ## What each session's pause writes
 
@@ -50,7 +58,7 @@ An idle session (nothing running, or `idle: true`) still receives the pause. `--
 
 ## Resume, and the one list
 
-`pause-all.sh --list` is the single list of every thread the machine-wide pause parked that is still active. `/go-on` and `/pause-resume` resume one thread from its own `.pauses[<session>]` record, the same way they resume a plain `/pause`. `--resume` clears that session's launch gate and marks the record resumed. It does not launch a task, and a second resume writes nothing. Refill stays paused unless `--resume-refill` is passed.
+`pause-all.sh --list` is the single list of every thread the machine-wide pause parked that is still active, each shown `paused` or `stops_unconfirmed`. A session whose gate was armed but whose stops are unconfirmed is listed and can be resumed. `/go-on` and `/pause-resume` resume one thread from its own `.pauses[<session>]` record, the same way they resume a plain `/pause`. `--resume` clears that session's launch gate, marks the record resumed, and marks the receipt resumed so the hook stops asking. It does not launch a task, and a second resume writes nothing. Refill stays paused unless `--resume-refill` is passed.
 
 ## What does not change
 
