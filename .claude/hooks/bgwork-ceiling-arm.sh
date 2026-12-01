@@ -46,8 +46,9 @@ BACKGROUNDED=$(json_field '.tool_input.run_in_background')
 CWD=$(json_field '.cwd')
 PARENT_AGENT_ID=$(json_field '.agent_id')
 TASK_NAME=$(json_field '.tool_input.name // .tool_input.description')
-OUTPUT_FILE=$(json_field '.tool_response.outputFile // .tool_response.output_file')
+OUTPUT_FILE=$(json_field '.tool_response.outputFile // .tool_response.output_file // .tool_response.persistedOutputPath // .tool_response.persisted_output_path')
 RECOVERY_PATH=$(json_field '.tool_response.worktreePath // .tool_response.worktree_path')
+TASK_PID=$(json_field '.tool_response.pid // .tool_response.shellPid // .tool_response.shell_pid // .tool_response.processId // .tool_response.process_id')
 
 resolve_payload_repo() {
   local key="" payload_examined=0
@@ -106,6 +107,7 @@ register_runtime_task() {
   [[ -n "$PARENT_AGENT_ID" ]] && args+=(--parent-agent "$PARENT_AGENT_ID")
   [[ -n "$OUTPUT_FILE" ]] && args+=(--output-file "$OUTPUT_FILE")
   [[ -n "$RECOVERY_PATH" ]] && args+=(--recovery-path "$RECOVERY_PATH")
+  [[ "$TASK_PID" =~ ^[1-9][0-9]*$ ]] && (( 10#$TASK_PID > 1 )) && args+=(--task-pid "$TASK_PID")
   local rc=0
   if [[ -n "$CWD" && -d "$CWD" ]]; then
     (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \

@@ -136,6 +136,17 @@ These hooks make `/end` and `/pause` cost-quiescent (Issue #1308).
   and records successful `TaskStop` calls.
 - **`background-task-complete.sh`** (SubagentStop): marks the exact agent runtime
   ID done, failed, or stopped. Logical agent names are never used for TaskStop.
+- **`background-task-reap.sh`** (Stop, SubagentStop, UserPromptSubmit, SessionStart):
+  closes registrations the completion hook never sees — an expired Monitor, a
+  finished background Bash or Workflow, and a task whose writer died in a
+  crash, usage-limit `StopFailure`, or killed session. A Stop or SubagentStop
+  payload retires a live entry only when `background_tasks` is present as an
+  array and does not list that task id. A missing or unreadable list changes
+  nothing, including on `StopFailure`, which has no list. A task notification
+  closes only the id it names. SessionStart retires an entry only when its
+  recorded pid is confirmed gone or its output file ends in the runtime exit
+  marker. Age never retires an entry. Pre-existing entries that carry neither
+  proof stay `running` until a confirmed runtime list omits them.
 
 An active marker makes the launch gate fail closed if session state becomes
 unreadable after activation. Other hook/dependency failures stay fail-open so a

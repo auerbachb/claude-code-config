@@ -11,7 +11,7 @@
 #       --task-id ID --type agent|bash|monitor|workflow [--name NAME]
 #       [--parent-agent ID] [--output-file PATH] [--checkpoint-path PATH]
 #       [--recovery-path PATH]
-#       [--work-item TEXT]
+#       [--work-item TEXT] [--task-pid PID]
 #   background-task-registry.sh [--repo owner/name] --transition --session ID
 #       --task-id ID --status running|stopping|stopped|done|failed|stop_failed|rearming|rearmed|abandoned
 #       [--from-status STATUS]
@@ -19,6 +19,9 @@
 #       [--status STATUS] [--live]
 #   background-task-registry.sh [--repo owner/name] --count [--session ID]
 #       [--status STATUS] [--live]
+#   background-task-registry.sh [--repo owner/name] --reap --session ID
+#       --live-ids-file PATH [--all-repos]
+#   background-task-registry.sh [--repo owner/name] --reap-proven [--all-repos]
 #
 # Omit `--session` for an unfiltered inventory; an explicit empty ID is invalid.
 # `--live` includes running, stopping, and stop_failed entries. A `rearming`
@@ -26,6 +29,20 @@
 # registers its own ID before shutdown audits treat it as stoppable. Stale entries
 # remain live (fail closed) and are annotated with `stale: true`; age never
 # silently converts a possibly-billable task into a terminal one.
+#
+# `--reap` retires live entries for `--session` whose task_id is absent from
+# the JSON array in `--live-ids-file`. That file is a runtime in-flight list
+# that was successfully read (Stop/SubagentStop `background_tasks`). A missing
+# file, a non-array, or a non-empty array with no string ids is refused and
+# writes nothing. An empty array means the runtime confirmed nothing is in
+# flight. `--all-repos` applies that one session list to every repo bucket.
+#
+# `--reap-proven` retires a live entry only when its own recorded task pid is
+# confirmed gone (process absent, or the pid was reused and its start time
+# differs) or, when no pid was recorded, its output file is a regular
+# non-symlink whose last line is the runtime's `[exited with code N]` marker.
+# No pid and no marker stays running, however old the entry is. A live pid
+# whose start time still matches is never retired. Age is not an input.
 
 set -uo pipefail
 
@@ -119,15 +136,18 @@ OUTPUT_FILE=""
 CHECKPOINT_PATH=""
 RECOVERY_PATH=""
 WORK_ITEM=""
+TASK_PID=""
+LIVE_IDS_FILE=""
 LIVE_ONLY=false
+ALL_REPOS=false
 
 while (( $# > 0 )); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
-    --register|--transition|--list|--count)
+    --register|--transition|--list|--count|--reap|--reap-proven)
       [[ -z "$MODE" ]] || die_usage "only one mode may be supplied"
       MODE="${1#--}" ;;
-    --repo|--session|--task-id|--type|--name|--status|--from-status|--parent-agent|--output-file|--checkpoint-path|--recovery-path|--work-item)
+    --repo|--session|--task-id|--type|--name|--status|--from-status|--parent-agent|--output-file|--checkpoint-path|--recovery-path|--work-item|--task-pid|--live-ids-file)
       (( $# >= 2 )) || die_usage "$1 requires a value"
       key="$1"; value="$2"; shift
       case "$key" in
@@ -146,8 +166,11 @@ while (( $# > 0 )); do
         --checkpoint-path) CHECKPOINT_PATH="$value" ;;
         --recovery-path) RECOVERY_PATH="$value" ;;
         --work-item) WORK_ITEM="$value" ;;
+        --task-pid) TASK_PID="$value" ;;
+        --live-ids-file) LIVE_IDS_FILE="$value" ;;
       esac ;;
     --live) LIVE_ONLY=true ;;
+    --all-repos) ALL_REPOS=true ;;
     *) die_usage "unknown argument: $1" ;;
   esac
   shift
@@ -155,7 +178,75 @@ done
 
 [[ -n "$MODE" ]] || die_usage "no mode supplied"
 [[ -z "$EXPECTED_STATUS" || "$MODE" == transition ]] || die_usage "--from-status requires --transition"
+[[ "$ALL_REPOS" == false || "$MODE" == reap || "$MODE" == reap-proven ]] || \
+  die_usage "--all-repos requires --reap or --reap-proven"
 REPO_KEY="$(resolve_repo_key "$REPO_OPT")"
+
+# Start time of a recorded task pid, or empty when the process cannot be
+# observed. A later reap compares this exact string so a reused pid is not
+# treated as the original process, and a live match is not treated as gone.
+pid_start_token() {
+  local pid="$1" rc=0 start=""
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+  start="$(ps -o lstart= -p "$pid" 2>/dev/null)" || rc=$?
+  start="${start#"${start%%[![:space:]]*}"}"
+  start="${start%"${start##*[![:space:]]}"}"
+  if (( rc == 0 )) && [[ -n "$start" ]]; then
+    printf '%s' "$start"
+  fi
+}
+
+# Target status for a live entry the runtime no longer lists, or whose
+# recorded process is gone without an exit code. stopping -> stopped; a
+# running or stop_failed entry was not ours to stop, so it becomes abandoned.
+unlisted_status() {
+  case "$1" in
+    stopping) printf 'stopped' ;;
+    *) printf 'abandoned' ;;
+  esac
+}
+
+# 0 when the recorded pid is confirmed not to be the original process.
+# A live process whose start time still matches is not gone. A live process
+# whose start time was never recorded is not gone either: absence of a start
+# token must not turn some other process into proof. ps missing, or ps
+# returning an ambiguous result, is not proof.
+pid_confirmed_gone() {
+  local pid="$1" recorded="$2" rc=0 now_start=""
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  (( 10#$pid > 1 )) || return 1
+  command -v ps >/dev/null 2>&1 || return 1
+  now_start="$(ps -o lstart= -p "$pid" 2>/dev/null)" || rc=$?
+  now_start="${now_start#"${now_start%%[![:space:]]*}"}"
+  now_start="${now_start%"${now_start##*[![:space:]]}"}"
+  if (( rc == 0 )) && [[ -n "$now_start" ]]; then
+    [[ -n "$recorded" && "$now_start" != "$recorded" ]]
+    return
+  fi
+  if (( rc != 0 )) && [[ -z "$now_start" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# Prints the terminal status implied by a runtime exit marker, or returns 1
+# when the file does not prove the process ended. Symlinks are ignored.
+# stopping stays stopped; a zero exit is done; any other code is failed.
+output_exit_target() {
+  local path="$1" current="$2" last="" code=""
+  [[ "$current" == running || "$current" == stopping || "$current" == stop_failed ]] || return 1
+  [[ -n "$path" && -f "$path" && ! -L "$path" ]] || return 1
+  last="$(tail -n 20 -- "$path" 2>/dev/null | awk 'NF { line = $0 } END { print line }')" || return 1
+  last="${last#"${last%%[![:space:]]*}"}"
+  last="${last%"${last##*[![:space:]]}"}"
+  [[ "$last" =~ ^\[exited\ with\ code\ (-?[0-9]+)\]$ ]] || return 1
+  if [[ "$current" == stopping ]]; then
+    printf 'stopped'
+    return 0
+  fi
+  code="${BASH_REMATCH[1]}"
+  if [[ "$code" == 0 ]]; then printf 'done'; else printf 'failed'; fi
+}
 
 case "$MODE" in
   register)
@@ -163,6 +254,14 @@ case "$MODE" in
     [[ -n "$TASK_ID" ]] || die_usage "--register requires --task-id"
     case "$TASK_TYPE" in agent|bash|monitor|workflow) ;; *) die_usage "invalid --type '$TASK_TYPE'" ;; esac
     [[ -n "$TASK_NAME" ]] || TASK_NAME="$TASK_TYPE:$TASK_ID"
+    if [[ -n "$TASK_PID" ]]; then
+      [[ "$TASK_PID" =~ ^[1-9][0-9]*$ ]] || die_usage "invalid --task-pid '$TASK_PID'"
+      (( 10#$TASK_PID > 1 )) || die_usage "invalid --task-pid '$TASK_PID'"
+    fi
+    TASK_PID_START=""
+    if [[ -n "$TASK_PID" ]]; then
+      TASK_PID_START="$(pid_start_token "$TASK_PID")"
+    fi
     [[ -f "$LOCK_LIB" ]] || die_write "state-lock.sh not found at $LOCK_LIB"
     # shellcheck source=state-lock.sh
     source "$LOCK_LIB"
@@ -174,7 +273,7 @@ case "$MODE" in
       --arg repo "$REPO_KEY" --arg sid "$SESSION_ID" --arg id "$TASK_ID" \
       --arg type "$TASK_TYPE" --arg name "$TASK_NAME" --arg parent "$PARENT_AGENT" \
       --arg output "$OUTPUT_FILE" --arg checkpoint "$CHECKPOINT_PATH" --arg recovery "$RECOVERY_PATH" \
-      --arg work "$WORK_ITEM" --arg now "$NOW" '
+      --arg work "$WORK_ITEM" --arg pid "$TASK_PID" --arg pidstart "$TASK_PID_START" --arg now "$NOW" '
         .repos = (.repos // {})
         | .repos[$repo] = (.repos[$repo] // {})
         | (.repos[$repo].background_tasks // []) as $tasks
@@ -185,6 +284,8 @@ case "$MODE" in
             output_file:($output | if length > 0 then . else null end),
             checkpoint_path:($checkpoint | if length > 0 then . else null end),
             recovery_path:($recovery | if length > 0 then . else null end),
+            task_pid:(if $pid == "" then null else ($pid | tonumber) end),
+            task_pid_start:(if $pidstart == "" then null else $pidstart end),
             status:"running", started_at:$now, updated_at:$now}
            # Registration is a partial upsert: an omitted artifact argument
            # preserves previously known recovery metadata for this runtime ID.
@@ -258,6 +359,125 @@ case "$MODE" in
         | .last_updated=$now
       ' 2>/dev/null)" || die_parse "could not transition task"
     write_document "$NEW_DOC"
+    ;;
+
+  reap)
+    [[ -n "$SESSION_ID" ]] || die_usage "--reap requires --session"
+    [[ -n "$LIVE_IDS_FILE" ]] || die_usage "--reap requires --live-ids-file"
+    [[ -f "$LIVE_IDS_FILE" ]] || die_missing "live id list not found: $LIVE_IDS_FILE"
+    LIVE_IDS="$(jq -c '
+        if type != "array" then error("live id list must be a JSON array")
+        elif length > 0 and ([.[] | select(type == "string" and length > 0)] | length) == 0
+          then error("live id list has entries but no string ids")
+        else map(select(type == "string" and length > 0)) | unique
+        end
+      ' "$LIVE_IDS_FILE")" || die_parse "live id list was refused"
+    [[ -n "$LIVE_IDS" ]] || die_parse "live id list must be a JSON array"
+    [[ -f "$LOCK_LIB" ]] || die_write "state-lock.sh not found at $LOCK_LIB"
+    # shellcheck source=state-lock.sh
+    source "$LOCK_LIB"
+    state_lock_acquire "$STATE_FILE" || exit $?
+    trap 'state_lock_release' EXIT
+    DOC="$(read_document)" || exit $?
+    NOW="$(date -u +%FT%TZ)"
+    RESULT="$(printf '%s' "$DOC" | jq -c \
+      --arg repo "$REPO_KEY" --arg sid "$SESSION_ID" --arg now "$NOW" \
+      --argjson all "$([[ "$ALL_REPOS" == true ]] && printf true || printf false)" \
+      --argjson live "$LIVE_IDS" '
+        def in_scope($rk): $all or $rk == $repo;
+        def live_unlisted:
+          (.status == "running" or .status == "stopping" or .status == "stop_failed")
+          and (.task_id | type == "string" and length > 0)
+          and .session_id == $sid
+          and (.task_id as $id | $live | index($id) | not);
+        [ .repos // {} | to_entries[] | .key as $rk
+          | select(in_scope($rk))
+          | .value.background_tasks[]? | select(live_unlisted) ] as $hit
+        | if ($hit | length) == 0 then {retired:0, doc:.}
+          else
+            .repos |= with_entries(
+              if in_scope(.key) and (.value.background_tasks | type) == "array"
+              then .value.background_tasks |= map(
+                if live_unlisted
+                then .status = (if .status == "stopping" then "stopped" else "abandoned" end)
+                     | .updated_at = $now
+                else . end)
+              else . end)
+            | .last_updated = $now
+            | {retired: ($hit | length), doc:.}
+          end
+      ' 2>/dev/null)" || die_parse "could not reap unlisted tasks"
+    RETIRED="$(printf '%s' "$RESULT" | jq -r '.retired' 2>/dev/null)" || die_parse "could not read reap result"
+    [[ "$RETIRED" =~ ^[0-9]+$ ]] || die_parse "could not read reap result"
+    if (( RETIRED > 0 )); then
+      NEW_DOC="$(printf '%s' "$RESULT" | jq -c '.doc' 2>/dev/null)" || die_parse "could not read reaped document"
+      write_document "$NEW_DOC"
+    fi
+    printf '{"retired":%s}\n' "$RETIRED"
+    ;;
+
+  reap-proven)
+    [[ -f "$LOCK_LIB" ]] || die_write "state-lock.sh not found at $LOCK_LIB"
+    # shellcheck source=state-lock.sh
+    source "$LOCK_LIB"
+    state_lock_acquire "$STATE_FILE" || exit $?
+    trap 'state_lock_release' EXIT
+    DOC="$(read_document)" || exit $?
+    CANDIDATES="$(printf '%s' "$DOC" | jq -c \
+      --arg repo "$REPO_KEY" \
+      --argjson all "$([[ "$ALL_REPOS" == true ]] && printf true || printf false)" '
+        [ .repos // {} | to_entries[] | .key as $rk
+          | select($all or $rk == $repo)
+          | .value.background_tasks[]?
+          | select(.status == "running" or .status == "stopping" or .status == "stop_failed")
+          | select(.task_id | type == "string" and length > 0)
+          | select(.session_id | type == "string" and length > 0)
+          | {repo:$rk, session_id, task_id, status,
+             task_pid: (.task_pid | if type == "number" then tostring else "" end),
+             task_pid_start: (.task_pid_start // ""),
+             output_file: (.output_file // "")}
+        ]
+      ' 2>/dev/null)" || die_parse "could not inspect registry for proven reap"
+    RETIRE_LINES="$(mktemp)" || die_write "mktemp failed"
+    trap 'rm -f "$RETIRE_LINES"; state_lock_release' EXIT
+    : > "$RETIRE_LINES"
+    # One jq emits every candidate. The loop only stats processes and output
+    # files; it must not spawn a jq per row while the state lock is held.
+    while IFS=$'\x1f' read -r cur_repo cur_session cur_id cur_status cur_pid cur_start cur_output || [[ -n "${cur_repo:-}" ]]; do
+      [[ -n "$cur_repo" && -n "$cur_session" && -n "$cur_id" ]] || continue
+      target=""
+      if [[ -n "$cur_pid" ]]; then
+        if pid_confirmed_gone "$cur_pid" "$cur_start"; then
+          target="$(unlisted_status "$cur_status")"
+        fi
+      elif exit_target="$(output_exit_target "$cur_output" "$cur_status")"; then
+        target="$exit_target"
+      fi
+      [[ -n "$target" ]] || continue
+      jq -nc --arg repo "$cur_repo" --arg session "$cur_session" --arg id "$cur_id" --arg status "$target" \
+        '{repo:$repo, session_id:$session, task_id:$id, status:$status}' >> "$RETIRE_LINES"
+    done < <(printf '%s' "$CANDIDATES" | jq -r '
+        .[] | [.repo, .session_id, .task_id, .status, .task_pid, .task_pid_start, .output_file]
+        | join("\u001f")')
+    RETIRE_JSON="$(jq -s '.' "$RETIRE_LINES" 2>/dev/null)" || die_parse "could not build proven-reap set"
+    rm -f "$RETIRE_LINES"
+    RETIRED="$(printf '%s' "$RETIRE_JSON" | jq -r 'length' 2>/dev/null)" || die_parse "could not count proven reap"
+    [[ "$RETIRED" =~ ^[0-9]+$ ]] || die_parse "could not count proven reap"
+    if (( RETIRED > 0 )); then
+      NOW="$(date -u +%FT%TZ)"
+      NEW_DOC="$(printf '%s' "$DOC" | jq -c --argjson retire "$RETIRE_JSON" --arg now "$NOW" '
+          reduce $retire[] as $r (.;
+            .repos[$r.repo].background_tasks |= map(
+              if .session_id == $r.session_id and .task_id == $r.task_id
+                 and (.status == "running" or .status == "stopping" or .status == "stop_failed")
+              then .status = $r.status | .updated_at = $now
+              else . end)
+          )
+          | .last_updated = $now
+        ' 2>/dev/null)" || die_parse "could not apply proven reap"
+      write_document "$NEW_DOC"
+    fi
+    printf '{"retired":%s}\n' "$RETIRED"
     ;;
 
   list|count)

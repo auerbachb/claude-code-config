@@ -154,6 +154,11 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/stoppage-log.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/background-task-reap.sh",
+            "timeout": 5
           }
         ]
       }
@@ -298,6 +303,11 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/stoppage-log.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/background-task-reap.sh",
+            "timeout": 5
           }
         ]
       }
@@ -327,6 +337,15 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/ai-account-session-start.sh",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/background-task-reap.sh",
+            "timeout": 10
           }
         ]
       }
@@ -394,6 +413,15 @@
           {
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/background-task-complete.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/background-task-reap.sh",
             "timeout": 5
           }
         ]

@@ -6,7 +6,7 @@ sequenceDiagram
   participant CC as Claude Code
   participant H as Hooks
   CC->>H: SessionStart
-  Note over H: session-start-sync.sh, spend-session-tracker.sh
+  Note over H: session-start-sync.sh, spend-session-tracker.sh, background-task-reap.sh (proven-dead pids and exit markers only)
   U->>CC: prompt
   CC->>H: UserPromptSubmit
   Note over H: timestamp-injector.sh, stale-worktree-warn.sh, issue-prefix-nudge.sh, skill-command-tracker.sh
@@ -21,7 +21,7 @@ sequenceDiagram
   CC->>H: PostCompact
   Note over H: post-compact-reconcile.sh
   CC->>H: Stop
-  Note over H: silence-detector-ack.sh, bgwork-ceiling-guard.sh, trust-flag-repair.sh, dirty-main-warn.sh, skill-usage-snapshot-hook.sh, question-leak-warn.sh
+  Note over H: silence-detector-ack.sh, bgwork-ceiling-guard.sh, trust-flag-repair.sh, dirty-main-warn.sh, skill-usage-snapshot-hook.sh, question-leak-warn.sh, background-task-reap.sh (runtime in-flight list)
   CC->>H: StopFailure (matcher: rate_limit)
   Note over H: usage-limit-record.sh
   CC->>H: SessionEnd
