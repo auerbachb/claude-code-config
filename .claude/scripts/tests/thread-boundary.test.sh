@@ -430,4 +430,26 @@ kill "$first" "$second" 2>/dev/null || true
 wait "$first" 2>/dev/null || true
 wait "$second" 2>/dev/null || true
 
+# The owner passed the gate check and is paused before publishing its pid.
+# A reclaimer swaps that pidless directory and holds the new lock. The owner
+# must not record a merge when its write would land in the placeholder.
+sid="reclaim-publish-hold"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_AFTER_GATE_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 33 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.gate-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.gate-holding" ]] || fail "owner did not pause after the gate check"
+[[ ! -s "$lockdir/pid" ]] || fail "owner published a pid before the post-gate pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=10 "$SCRIPT" note-merge --session "$sid" --issue 34 >/dev/null &
+reclaimer=$!
+wait "$owner" || fail "paused owner failed"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "paused owner recorded a merge after its lock was reclaimed: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+wait "$reclaimer" || fail "reclaimer failed"
+jq -e '.last_merged_issue == 34' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "reclaim during pid publication recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
 printf '%s\n' "ok   — thread-boundary.sh"

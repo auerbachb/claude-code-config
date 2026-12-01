@@ -153,6 +153,13 @@ lock_pid() {
   printf '%s\n' "$pid"
 }
 
+dir_inode() {
+  local ino
+  ino=$(stat -c %i "$1" 2>/dev/null || stat -f %i "$1" 2>/dev/null || true)
+  [[ "$ino" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$ino"
+}
+
 # 0 when the directory should be removed. A dead PID is removed immediately.
 # No readable PID is stale once the directory is five seconds old, so a crash
 # between mkdir and the pid write cannot wedge the session. One second is not
@@ -435,7 +442,7 @@ reclaim_stale() {
 }
 
 acquire() {
-  local root="$1" sid="$2" lock i start
+  local root="$1" sid="$2" lock i start born now_ino
   mkdir -p "$root" 2>/dev/null || return 1
   chmod 700 "$root" 2>/dev/null || true
   lock="$root/.lock-$sid"
@@ -447,6 +454,7 @@ acquire() {
   i=0
   while true; do
     if mkdir "$lock" 2>/dev/null; then
+      born=$(dir_inode "$lock" || true)
       # A test may pause here, before the gate check. The lock path is not
       # vacant during a live restore, so this mkdir does not succeed then.
       _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_MKDIR_HOLD_SEC:-}" "${lock}.mkdir-holding"
@@ -455,7 +463,26 @@ acquire() {
       if _gate_blocks_acquire "$lock.reclaim"; then
         rm -rf "$lock" 2>/dev/null || true
       else
-        break
+        # A pidless owner can be swapped out before it publishes. The pid
+        # must land in the directory this mkdir created, or this caller
+        # does not own the session.
+        _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_GATE_HOLD_SEC:-}" "${lock}.gate-holding"
+        now_ino=$(dir_inode "$lock" || true)
+        if [[ -n "$born" && "$now_ino" == "$born" ]]; then
+          if [[ "$start" =~ ^[0-9]+$ ]]; then
+            printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || true
+          else
+            printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
+          fi
+          now_ino=$(dir_inode "$lock" || true)
+          if [[ "$now_ino" == "$born" && "$(lock_pid "$lock")" == "$$" ]]; then
+            break
+          fi
+        fi
+        now_ino=$(dir_inode "$lock" || true)
+        if [[ -n "$born" && "$now_ino" == "$born" ]]; then
+          rm -rf "$lock" 2>/dev/null || true
+        fi
       fi
     elif lock_is_stale "$lock"; then
       reclaim_stale "$lock" || true
@@ -472,11 +499,7 @@ acquire() {
     fi
     sleep 0.05
   done
-  if [[ "$start" =~ ^[0-9]+$ ]]; then
-    printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || true
-  else
-    printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
-  fi
+  _test_hold "${THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC:-}" "${lock}.held-holding"
   printf '%s\n' "$root/$sid.json"
 }
 
