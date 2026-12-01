@@ -80,7 +80,8 @@ bash desk/tests/run.sh
 - `tasks-offline.test.sh` is offline: `tasks` and `checkin get --tasks`
   against a stub `owner-task.sh` under a throwaway `HOME` and a stub psql —
   the list, the empty case, every read failure, the resolution order, the
-  check-in's counts and card line, and `skill/tasks.md`'s block
+  check-in's counts and card line, one warning when the store URL is
+  unset, empty, invalid, or unreachable, and `skill/tasks.md`'s block
   ([Open human tasks](tasks.md)).
 
 CI runs the suites through `.github/scripts/run-hook-tests.sh`, without a

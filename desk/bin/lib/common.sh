@@ -48,6 +48,24 @@ hq_bigint_ok() {
   [ "$hi" -lt 9223372036 ] || { [ "$hi" -eq 9223372036 ] && [ "$lo" -le 854775807 ]; }
 }
 
+# hq__schema_check — prints the schema, or returns 4 and prints the validation
+# message with no prefix and no exit. hq_schema exits; the optional task-mirror
+# path keeps the message and continues (issue #2666).
+hq__schema_check() {
+  local s="${HUMAN_QUEUE_SCHEMA:-public}"
+  case "$s" in
+    ''|pg_*|[!a-z_]*|*[!a-z0-9_]*)
+      printf '%s\n' "HUMAN_QUEUE_SCHEMA must be a lowercase identifier ([a-z_][a-z0-9_]*, not pg_*)"
+      return 4
+      ;;
+  esac
+  if [ "${#s}" -gt 63 ]; then
+    printf '%s\n' "HUMAN_QUEUE_SCHEMA is longer than 63 characters"
+    return 4
+  fi
+  printf '%s\n' "$s"
+}
+
 # hq_schema — prints the schema every statement runs in.
 # HUMAN_QUEUE_SCHEMA selects it (default `public`). The value is applied with
 # `SET LOCAL search_path` inside each transaction, so it holds on Neon's pooled
@@ -55,16 +73,12 @@ hq_bigint_ok() {
 # it to run in a throwaway schema and never touch the live queue.
 # Exits 4 on anything that is not a plain lowercase identifier.
 hq_schema() {
-  local s="${HUMAN_QUEUE_SCHEMA:-public}"
-  case "$s" in
-    ''|pg_*|[!a-z_]*|*[!a-z0-9_]*)
-      hq_die_validation "HUMAN_QUEUE_SCHEMA must be a lowercase identifier ([a-z_][a-z0-9_]*, not pg_*)"
-      ;;
-  esac
-  if [ "${#s}" -gt 63 ]; then
-    hq_die_validation "HUMAN_QUEUE_SCHEMA is longer than 63 characters"
+  local out rc=0
+  out=$(hq__schema_check) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    hq_die_validation "$out"
   fi
-  printf '%s\n' "$s"
+  printf '%s\n' "$out"
 }
 
 # Temp files created through hq_mktemp are removed on exit. Command files that

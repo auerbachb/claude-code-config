@@ -9,33 +9,101 @@
 # writes a proof and never calls `owner-task.sh done`.
 #
 # PUBLIC FUNCTIONS
-#   hq_tasks_store JSON CLOSE
+#   hq_tasks_reserve_generation
+#                         take the next snapshot generation. On success it is
+#                         in HQ_TASKS_GENERATION. On failure returns 1 with
+#                         the reason in HQ_TASKS_STORE_ERROR. Call it before
+#                         the GitHub read and drop the connection before that
+#                         read. A failed read leaves the gap.
+#   hq_tasks_store JSON CLOSE GENERATION
 #                         upsert JSON (an array of open tasks) as kind=task
-#                         items. CLOSE 1 also closes open task items whose
-#                         ids are not in that array. Returns 0, or 1 with
-#                         the reason in HQ_TASKS_STORE_ERROR. Needs a
-#                         connection (hq_db_connect or hq_db_try_connect).
-#   hq_tasks_mirror_best_effort JSON
-#                         when HUMAN_QUEUE_DATABASE_URL is set, try to store
-#                         JSON and close tasks that are no longer open. A
-#                         store that cannot be reached prints one stderr line
-#                         and returns 0, so the GitHub list can still be shown.
+#                         items when GENERATION is newer than the committed
+#                         watermark. CLOSE 1 also closes open task items whose
+#                         ids are not in that array. An older generation
+#                         changes nothing. Returns 0 with
+#                         HQ_TASKS_STORE_STATUS=applied, or 1 with status
+#                         superseded (nothing written) or failed (the reason
+#                         is in HQ_TASKS_STORE_ERROR). Needs a connection.
+#   hq_tasks_mirror_begin
+#                         before the GitHub read: reserve a generation, or
+#                         record why the copy will be skipped
+#                         (HQ_TASKS_MIRROR_REASON). Prints nothing.
+#   hq_tasks_mirror_finish JSON
+#                         after the list is printed: store JSON, or print one
+#                         stderr line and return 0. A superseded refresh is
+#                         quiet. The GitHub list is already on stdout.
 #   hq_task_ensure ID [clear]
 #                         before a to-do write on an ht- id: refresh the copy
 #                         from the open list, or refuse. With `clear`, a
 #                         stored task that is no longer open is accepted, so
-#                         unsnooze, untag, and mine --clear work on it. Other ids return 0
-#                         immediately. Exits on failure.
+#                         unsnooze, untag, and mine --clear work on it. A
+#                         refresh an older read lost to is judged from the
+#                         stored row, not from that older list. Other ids
+#                         return 0 immediately. Exits on failure.
 
 # shellcheck source=owner-tasks.sh
 . "$HQ_BIN_DIR/lib/owner-tasks.sh"
 
 HQ_TASKS_STORE_ERROR=""
+HQ_TASKS_STORE_STATUS=""
+HQ_TASKS_GENERATION=""
+HQ_TASKS_MIRROR_REASON=""
 
-# hq__tasks_store_sql — the upsert. :'hq_tasks' is the JSON array; :'hq_close'
-# is 1 to close task items missing from it, 0 to leave them. Values reach SQL
-# only as psql variables.
+# The copy waits this long for a row lock, then the transaction rolls back.
+# statement_timeout is the backstop when the wait is not a lock wait.
+HQ_TASKS_LOCK_TIMEOUT="1s"
+HQ_TASKS_STATEMENT_TIMEOUT="3s"
+
+# hq__tasks_mirror_warn REASON — one stderr line, newlines flattened.
+hq__tasks_mirror_warn() {
+  local msg="$1"
+  msg="${msg//$'\r'/ }"
+  msg="${msg//$'\n'/ }"
+  printf 'human-queue: tasks: the desk copy was not updated (%s)\n' "$msg" >&2
+}
+
+# hq__tasks_store_hint — append the migrate hint when the refresh objects or
+# the task-item constraints are missing.
+hq__tasks_store_hint() {
+  case "$HQ_TASKS_STORE_ERROR" in
+    *items_kind_check*|*items_id_format_check*|*items_id_kind_check*|*task_mirror_generation*|*task_mirror_refresh*)
+      case "$HQ_TASKS_STORE_ERROR" in
+        *'run human-queue.sh migrate'*) ;;
+        *) HQ_TASKS_STORE_ERROR="$HQ_TASKS_STORE_ERROR; run human-queue.sh migrate" ;;
+      esac
+      ;;
+  esac
+}
+
+# hq__tasks_reserve_sql — one generation. CACHE 1 on the sequence keeps the
+# order of these calls. Timeouts match the write.
+hq__tasks_reserve_sql() {
+  cat <<SQL
+SET LOCAL lock_timeout TO '${HQ_TASKS_LOCK_TIMEOUT}';
+SET LOCAL statement_timeout TO '${HQ_TASKS_STATEMENT_TIMEOUT}';
+SELECT nextval('task_mirror_generation');
+SQL
+}
+
+# hq__tasks_store_sql — the ordered upsert. :'hq_tasks' is the JSON array;
+# :'hq_close' is 1 to close task items missing from it, 0 to leave them;
+# :'hq_generation' is the generation reserved before the read. The watermark
+# row is locked first. A generation that is not newer skips the item
+# statements. Values reach SQL only as psql variables.
 hq__tasks_store_sql() {
+  cat <<SQL
+SET LOCAL lock_timeout TO '${HQ_TASKS_LOCK_TIMEOUT}';
+SET LOCAL statement_timeout TO '${HQ_TASKS_STATEMENT_TIMEOUT}';
+SELECT (generation < :'hq_generation'::bigint) AS hq_apply
+  FROM task_mirror_refresh
+ WHERE id = 1
+   FOR UPDATE
+\\gset
+\\if :hq_apply
+UPDATE task_mirror_refresh
+   SET generation = :'hq_generation'::bigint
+ WHERE id = 1;
+SQL
   cat <<'SQL'
 WITH incoming AS (
   SELECT lower(t.id) AS id,
@@ -101,7 +169,12 @@ WITH incoming AS (
      AND NOT EXISTS (SELECT 1 FROM open_ids o WHERE o.id = i.id)
   RETURNING i.id
 )
-SELECT (SELECT count(*) FROM upserted) + (SELECT count(*) FROM closed);
+SELECT 'applied'
+ WHERE (SELECT count(*) FROM upserted) >= 0
+   AND (SELECT count(*) FROM closed) >= 0;
+\else
+SELECT 'superseded';
+\endif
 SQL
 }
 
@@ -120,46 +193,121 @@ hq__tasks_store_reason() {
   printf '%s' "${line:-psql exited $2}"
 }
 
-hq_tasks_store() {
-  local json="$1" close="$2" errf out rc=0
+hq_tasks_reserve_generation() {
+  local errf out rc=0
+  HQ_TASKS_GENERATION=""
   HQ_TASKS_STORE_ERROR=""
+  HQ_TASKS_STORE_STATUS=""
+  if ! hq_db_try_connect; then
+    HQ_TASKS_STORE_ERROR="$HQ_DB_CONNECT_ERROR"
+    HQ_TASKS_STORE_STATUS=failed
+    return 1
+  fi
+  hq_mktemp errf
+  out=$(hq__tasks_reserve_sql | hq_db_script -At 2>"$errf") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    HQ_TASKS_STORE_ERROR=$(hq__tasks_store_reason "$errf" "$rc")
+    hq__tasks_store_hint
+    HQ_TASKS_STORE_STATUS=failed
+    return 1
+  fi
+  out=$(printf '%s' "$out" | tr -d '[:space:]')
+  case "$out" in
+    ''|*[!0-9]*)
+      HQ_TASKS_STORE_ERROR="the store returned nothing"
+      HQ_TASKS_STORE_STATUS=failed
+      return 1
+      ;;
+  esac
+  HQ_TASKS_GENERATION="$out"
+  return 0
+}
+
+hq_tasks_store() {
+  local json="$1" close="$2" generation="${3:-}" errf out rc=0 status
+  HQ_TASKS_STORE_ERROR=""
+  HQ_TASKS_STORE_STATUS=""
   case "$json" in
     '['*) ;;
-    *) HQ_TASKS_STORE_ERROR="the task list was not a JSON array"; return 1 ;;
+    *) HQ_TASKS_STORE_ERROR="the task list was not a JSON array"; HQ_TASKS_STORE_STATUS=failed; return 1 ;;
   esac
   case "$close" in
     0|1) ;;
-    *) HQ_TASKS_STORE_ERROR="internal: close flag must be 0 or 1"; return 1 ;;
+    *) HQ_TASKS_STORE_ERROR="internal: close flag must be 0 or 1"; HQ_TASKS_STORE_STATUS=failed; return 1 ;;
+  esac
+  case "$generation" in
+    ''|*[!0-9]*)
+      HQ_TASKS_STORE_ERROR="internal: refresh generation is missing"
+      HQ_TASKS_STORE_STATUS=failed
+      return 1
+      ;;
   esac
   hq_mktemp errf
-  out=$(hq__tasks_store_sql | hq_db_script -At -v "hq_tasks=$json" -v "hq_close=$close" 2>"$errf") || rc=$?
+  out=$(hq__tasks_store_sql | hq_db_script -At \
+    -v "hq_tasks=$json" -v "hq_close=$close" -v "hq_generation=$generation" 2>"$errf") || rc=$?
   if [ "$rc" -ne 0 ]; then
     HQ_TASKS_STORE_ERROR=$(hq__tasks_store_reason "$errf" "$rc")
-    case "$HQ_TASKS_STORE_ERROR" in
-      *items_kind_check*|*items_id_format_check*|*items_id_kind_check*)
-        HQ_TASKS_STORE_ERROR="$HQ_TASKS_STORE_ERROR; run human-queue.sh migrate"
-        ;;
-    esac
+    hq__tasks_store_hint
+    HQ_TASKS_STORE_STATUS=failed
     return 1
   fi
-  if [ -z "$out" ]; then
-    HQ_TASKS_STORE_ERROR="the store returned nothing"
-    return 1
+  status=${out%%$'\n'*}
+  status=${status//$'\r'/}
+  status=$(printf '%s' "$status" | tr -d '[:space:]')
+  case "$status" in
+    applied)
+      HQ_TASKS_STORE_STATUS=$status
+      return 0
+      ;;
+    # Not this caller's snapshot. Return failure so a to-do write consults
+    # the winning row instead of treating the stale list as stored.
+    superseded)
+      HQ_TASKS_STORE_STATUS=$status
+      return 1
+      ;;
+  esac
+  HQ_TASKS_STORE_ERROR="the store returned nothing"
+  HQ_TASKS_STORE_STATUS=failed
+  return 1
+}
+
+# hq__tasks_can_read — jq and owner-task.sh are both present, so a read can
+# be attempted. The generation is reserved only then: a missing script must
+# not open a connection.
+hq__tasks_can_read() {
+  local path
+  command -v jq >/dev/null 2>&1 || return 1
+  hq_owner_tasks_script path || return 1
+  [ -n "$path" ]
+}
+
+hq_tasks_mirror_begin() {
+  HQ_TASKS_GENERATION=""
+  HQ_TASKS_MIRROR_REASON=""
+  if [ -z "${HUMAN_QUEUE_DATABASE_URL:-}" ]; then
+    HQ_TASKS_MIRROR_REASON="HUMAN_QUEUE_DATABASE_URL is not set — database unavailable"
+    return 0
+  fi
+  if ! hq_tasks_reserve_generation; then
+    HQ_TASKS_MIRROR_REASON="$HQ_TASKS_STORE_ERROR"
   fi
   return 0
 }
 
-hq_tasks_mirror_best_effort() {
+hq_tasks_mirror_finish() {
   local json="$1"
-  if [ -z "${HUMAN_QUEUE_DATABASE_URL:-}" ]; then
+  if [ -n "$HQ_TASKS_MIRROR_REASON" ]; then
+    hq__tasks_mirror_warn "$HQ_TASKS_MIRROR_REASON"
     return 0
   fi
-  if ! hq_db_try_connect; then
-    printf 'human-queue: tasks: the desk copy was not updated (%s)\n' "$HQ_DB_CONNECT_ERROR" >&2
+  if [ -z "$HQ_TASKS_GENERATION" ]; then
     return 0
   fi
-  if ! hq_tasks_store "$json" 1; then
-    printf 'human-queue: tasks: the desk copy was not updated (%s)\n' "$HQ_TASKS_STORE_ERROR" >&2
+  if ! hq_tasks_store "$json" 1 "$HQ_TASKS_GENERATION"; then
+    if [ "$HQ_TASKS_STORE_STATUS" = superseded ]; then
+      return 0
+    fi
+    hq__tasks_mirror_warn "$HQ_TASKS_STORE_ERROR"
   fi
   return 0
 }
@@ -177,16 +325,72 @@ hq__task_row_exists() {
   [ "$n" = 1 ]
 }
 
+# hq__task_row_status ID — open, closed, or empty. Exits on a database
+# failure. Needs a connection. Used when a newer refresh already won: the
+# stored row is that refresh's result.
+hq__task_row_status() {
+  local n rc=0 errf
+  hq_mktemp errf
+  n=$(printf '%s\n' "SELECT status FROM items WHERE id = :'hq_id' AND kind = 'task';" \
+      | hq_db_script -At -v "hq_id=$1" 2>"$errf") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    hq_db_fail "$rc" "$errf" "task"
+  fi
+  printf '%s' "$n"
+}
+
+# hq__task_refuse_closed ID — the validation a to-do write gets when the
+# winning refresh does not have the task open.
+hq__task_refuse_closed() {
+  hq_die_validation "$1 is not an open human task; marking one done stays on the GitHub list (owner-task.sh done $1 --proof TEXT)"
+}
+
+# hq__task_apply_stored ID CLEAR — a superseded refresh. The stored row is
+# the one the newer generation committed. clear accepts a closed row so
+# unsnooze, untag, and mine --clear still work.
+hq__task_apply_stored() {
+  local id="$1" clear="$2" status
+  status=$(hq__task_row_status "$id")
+  case "$status" in
+    open) return 0 ;;
+    closed)
+      if [ "$clear" = clear ]; then return 0; fi
+      ;;
+  esac
+  hq__task_refuse_closed "$id"
+}
+
 hq_task_ensure() {
-  local id="$1" clear="${2:-}" tasks reason jqrc=0
+  local id="$1" clear="${2:-}" tasks reason jqrc=0 reserved=0
   case "$id" in
     ht-*) ;;
     *) return 0 ;;
   esac
+  # Reserve before the read, and only when the read can start. The
+  # connection ends with the reservation statement, before owner-task.sh.
+  if hq__tasks_can_read; then
+    if hq_tasks_reserve_generation; then
+      reserved=1
+    fi
+  fi
   if hq_owner_tasks_read tasks reason; then
-    hq_db_connect
-    if ! hq_tasks_store "$tasks" 1; then
+    if [ "$reserved" -ne 1 ]; then
+      # The list is readable and the copy was not reserved. A connect
+      # failure keeps its exit (4 for a bad schema, 7 when the store is
+      # down). A reservation that connected and then failed is a storage
+      # error, and this list is not given a generation after the fact.
+      if [ -z "$HQ_CONN_MARKER" ]; then
+        hq_db_connect
+      fi
       hq_die_error "the desk copy of the task list could not be stored ($HQ_TASKS_STORE_ERROR); nothing was changed"
+    fi
+    hq_db_connect
+    if ! hq_tasks_store "$tasks" 1 "$HQ_TASKS_GENERATION"; then
+      if [ "$HQ_TASKS_STORE_STATUS" != superseded ]; then
+        hq_die_error "the desk copy of the task list could not be stored ($HQ_TASKS_STORE_ERROR); nothing was changed"
+      fi
+      hq__task_apply_stored "$id" "$clear"
+      return 0
     fi
     jqrc=0
     printf '%s' "$tasks" | jq -e --arg id "$id" 'any(.[]; (.id | ascii_downcase) == $id)' >/dev/null || jqrc=$?
@@ -194,7 +398,7 @@ hq_task_ensure() {
       return 0
     fi
     if [ "$jqrc" -eq 1 ]; then
-      hq_die_validation "$id is not an open human task; marking one done stays on the GitHub list (owner-task.sh done $id --proof TEXT)"
+      hq__task_refuse_closed "$id"
     fi
     if [ "$jqrc" -ne 0 ]; then
       hq_die_error "the task list could not be read; nothing was changed"

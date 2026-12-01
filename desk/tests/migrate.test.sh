@@ -107,7 +107,7 @@ EXPECTED_APPLIED=$(printf '%s\n' "$SCHEMA_FILES" | sed 's/^/applied /')
 EXPECTED_LEDGER=$(printf '%s\n' "$SCHEMA_FILES" | paste -sd, -)
 N_SCHEMA_FILES=$(hq_t_lines "$SCHEMA_FILES")
 
-# --- 5.1: empty schema -> four tables + ledger -----------------------------
+# --- 5.1: empty schema -> the desk tables + ledger ------------------------
 echo "first migrate runs under: $OLD_BASH"
 run_migrate "$S_MAIN" "$HQ_T_CLI" "$OLD_BASH"
 check "first migrate exits 0" "$RC" "0"
@@ -115,7 +115,7 @@ check "first migrate applies every schema file, in order" "$OUT" "$EXPECTED_APPL
 check "first migrate applies 001_init.sql first" "$(printf '%s\n' "$OUT" | sed -n 1p)" "applied 001_init.sql"
 check "first migrate is silent on stderr" "$ERR" ""
 TABLES=$(sql_in "$S_MAIN" "SELECT string_agg(table_name, ',' ORDER BY table_name) FROM information_schema.tables WHERE table_schema = '$S_MAIN'")
-check "migrate created exactly the expected tables" "$TABLES" "events,items,schema_migrations,sets,state"
+check "migrate created exactly the expected tables" "$TABLES" "events,items,mobile_inbox_receipts,scan_import_receipts,schema_migrations,sets,state,stoppages,task_mirror_refresh"
 LEDGER=$(sql_in "$S_MAIN" "SELECT string_agg(filename, ',' ORDER BY filename) FROM schema_migrations")
 check "ledger records every file by its full filename" "$LEDGER" "$EXPECTED_LEDGER"
 
