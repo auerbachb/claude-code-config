@@ -89,9 +89,11 @@ if ! [[ "$base_min" =~ ^[0-9]+$ ]]; then
   base_min=5
 fi
 
-# Widened cadence: max(15m, 3 × base) — always strictly greater than the default 5m base.
+# Widened cadence: max(15m, 3 × base). A result of 51–75m sits just past the
+# one-hour in-plan prompt cache, so pull it back to 45m (prompt-cache-expiry.md).
 WIDE_MIN=$(( base_min * 3 ))
 (( WIDE_MIN < 15 )) && WIDE_MIN=15
+(( WIDE_MIN >= 51 && WIDE_MIN <= 75 )) && WIDE_MIN=45
 
 user_blocker=0
 if [[ "$blocker_kind" == "user_input" ]]; then

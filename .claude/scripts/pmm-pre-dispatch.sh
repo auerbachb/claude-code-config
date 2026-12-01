@@ -471,6 +471,10 @@ PMM_PREV_STREAK=$((10#$PMM_PREV_STREAK)); PMM_PREV_IDLE=$((10#$PMM_PREV_IDLE))
 # Six-digit base configuration produces at most 2999997 effective minutes.
 PMM_WIDE_CADENCE_MIN=$((BASE_CADENCE_MIN * 3))
 [[ "$PMM_WIDE_CADENCE_MIN" -ge 15 ]] || PMM_WIDE_CADENCE_MIN=15
+# 51–75m sits just past the one-hour prompt cache (prompt-cache-expiry.md).
+if [[ "$PMM_WIDE_CADENCE_MIN" -ge 51 && "$PMM_WIDE_CADENCE_MIN" -le 75 ]]; then
+  PMM_WIDE_CADENCE_MIN=45
+fi
 if [[ "$PMM_PREV_DIGEST" == "$PMM_STATE_DIGEST" ]]; then
   PMM_NEXT_STREAK=$((PMM_PREV_STREAK + 1))
   PMM_SAME_DIGEST=true

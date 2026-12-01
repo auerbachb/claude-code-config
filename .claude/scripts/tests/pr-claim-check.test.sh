@@ -195,6 +195,15 @@ run_check() {
 verdict_of() { printf '%s' "$OUT" | jq -r '.verdict' 2>/dev/null; }
 outcome_of() { printf '%s' "$OUT" | jq -r ".issues[$1].outcome" 2>/dev/null; }
 
+# assert_quad <label> <verdict> <reason> <claim_line> <issue count>
+# The four fields the list-fence and indented-code cases have to agree on.
+assert_quad() {
+  check_eq "$1 verdict" "$2" "$(printf '%s' "$OUT" | jq -r '.verdict')"
+  check_eq "$1 reason" "$3" "$(printf '%s' "$OUT" | jq -r '.reason')"
+  check_eq "$1 claim_line" "$4" "$(printf '%s' "$OUT" | jq -r '.claim_line')"
+  check_eq "$1 issues" "$5" "$(printf '%s' "$OUT" | jq -r '.issues | length')"
+}
+
 # ==== A. pr-claim-check.sh verdicts ===========================================
 echo "== A. verdicts =="
 
@@ -492,6 +501,325 @@ $CR
 <!-- claim-holder: $MATCH_DIGEST -->$CR" "human-dev" "User"
 run_check
 check_eq "A29b CRLF body: the closing fence still closes -> match" "match" "$(verdict_of)"
+
+# ==== A3b. List-nested fences and indented code (issue #2518) =================
+# A keyword inside a list-nested fence or a four-space indented code block is
+# not a closing link. A keyword in prose, including one indented only 0-3
+# spaces, still is. A fence indented 0-3 spaces still counts as a fence.
+echo "== A3b. list fences and indented code =="
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- item
+
+  \`\`\`
+  Closes #2288
+  <!-- claim-holder: $MATCH_DIGEST -->
+  \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A32 list fence at the content column hides keyword and claim" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- outer
+  - inner
+
+    \`\`\`
+    Closes #2288
+    <!-- claim-holder: $MATCH_DIGEST -->
+    \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A33 nested-list fence at 4+ spaces hides keyword and claim" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "10) item
+
+    \`\`\`
+    Closes #2288
+    <!-- claim-holder: $MATCH_DIGEST -->
+    \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A34 ordered marker 10) fence at its content column is hidden" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "1.  item
+
+    \`\`\`
+    Closes #2288
+    <!-- claim-holder: $MATCH_DIGEST -->
+    \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A35 ordered marker with extra padding: fence at content column is hidden" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- \`\`\`
+  Closes #2288
+  <!-- claim-holder: $MATCH_DIGEST -->
+  \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A36 fence opener on the marker line hides keyword and claim" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "Closes #2288
+
+- outer
+  - inner
+
+    \`\`\`
+    Closes #2290
+    <!-- claim-holder: $(expect_digest "someone-else") -->
+    \`\`\`
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A37 keyword and marker outside a nested fence stay visible" "match" "holder_matches" "true" "1"
+check_eq "A37 the nested marker does not make the verdict unverifiable" "match" "$(printf '%s' "$OUT" | jq -r '.issues[0].outcome')"
+check_eq "A37 only the outside issue is linked" "2288" "$(printf '%s' "$OUT" | jq -r '.issues[0].issue')"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- item
+
+  \`\`\`
+  not a keyword
+  \`\`\`
+Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A38 closer at the content column ends the fence; prose after counts" "match" "holder_matches" "true" "1"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+# Five spaces: content column 2 plus 3. That closer still closes.
+set_pr "- item
+
+  \`\`\`
+  not a keyword
+     \`\`\`
+Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A39 closer at content column + 3 ends the fence; prose after counts" "match" "holder_matches" "true" "1"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- item
+
+  \`\`\`
+  \`\`
+  Closes #2288
+  \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A40 a shorter run does not close a list fence" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- item
+
+  \`\`\`
+  ~~~
+  Closes #2288
+  \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A41 the wrong fence character does not close a list fence" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- item
+
+  \`\`\`
+  \`\`\` text
+  Closes #2288
+  \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A42 trailing text does not close a list fence" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+# Six spaces: content column 2 plus 4. That line does not close the fence.
+set_pr "- item
+
+  \`\`\`
+  not a keyword
+      \`\`\`
+  Closes #2288
+  \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A43 a closer at content column + 4 does not close the fence" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- outer
+  - inner
+
+    \`\`\`
+    not a keyword
+Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A44 outdented prose after an unclosed nested fence still counts" "match" "holder_matches" "true" "1"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "Notes.
+
+    Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A45 four-space indented code after a blank line hides the keyword" "skipped" "no_linked_issue" "true" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "Notes.
+
+${TAB}Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A46 tab-indented code after a blank line hides the keyword" "skipped" "no_linked_issue" "true" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "See this example:
+    Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A47 indented keyword continuing a paragraph still counts" "match" "holder_matches" "true" "1"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "Intro.
+
+   Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A48 a keyword indented only three spaces still counts" "match" "holder_matches" "true" "1"
+
+reset_state
+set_pr "Example:
+
+   \`\`\`
+Closes #2288
+   \`\`\`" "human-dev" "User"
+run_check
+assert_quad "A49 a three-space fence still counts as a fence" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "Closes #2288
+
+    Closes #2290
+
+    <!-- claim-holder: $(expect_digest "someone-else") -->
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A50 indented chunks separated by a blank hide keyword and marker" "match" "holder_matches" "true" "1"
+check_eq "A50 the indented keyword is not a second issue" "2288" "$(printf '%s' "$OUT" | jq -r '.issues[0].issue')"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "    Closes #2290
+
+Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A51 an unindented keyword after indented code still counts" "match" "holder_matches" "true" "1"
+check_eq "A51 the code keyword is not linked" "2288" "$(printf '%s' "$OUT" | jq -r '.issues[0].issue')"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "Closes #2288
+
+    <!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A52 a marker that exists only inside indented code is ignored" "no_claim_line" "claimed_pr_has_no_claim_line" "false" "1"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- item
+
+      Closes #2288
+      <!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A53 indented code at a list content column + 4 is hidden" "skipped" "no_linked_issue" "false" "0"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "codex-thread-beta" "codex" "box-7" "run-9" "$NOW"
+set_pr "- outer
+  - inner
+
+    \`\`\`
+    Closes #2288
+    \`\`\`
+
+<!-- claim-holder: $(expect_digest "some-other-thread") -->" "human-dev" "User"
+printf '[]\n' > "$S/comments-900.json"
+OUT="$(env -u GITHUB_STEP_SUMMARY bash "$CHECK" 900 --repo owner/repo --report 2>"$TMP/stderr")"
+RC=$?
+JSON="$(printf '%s\n' "$OUT" | head -n 1)"
+check_eq "A54 report: keyword only in a nested fence -> skipped" "skipped" "$(printf '%s' "$JSON" | jq -r '.verdict')"
+check_eq "A54 report reason no_linked_issue" "no_linked_issue" "$(printf '%s' "$JSON" | jq -r '.reason')"
+check_eq "A54 report claim line outside is still seen" "true" "$(printf '%s' "$JSON" | jq -r '.claim_line')"
+check_eq "A54 report issues empty" "0" "$(printf '%s' "$JSON" | jq -r '.issues | length')"
+check_eq "A54 report exits 0" "0" "$RC"
+check_eq "A54 report posts no comment" "0" "$(jq 'length' "$S/comments-900.json")"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "codex-thread-beta" "codex" "box-7" "run-9" "$NOW"
+set_pr "Closes #2288
+
+<!-- claim-holder: $(expect_digest "some-other-thread") -->" "human-dev" "User"
+printf '[]\n' > "$S/comments-900.json"
+OUT="$(env -u GITHUB_STEP_SUMMARY bash "$CHECK" 900 --repo owner/repo --report 2>"$TMP/stderr")"
+RC=$?
+JSON="$(printf '%s\n' "$OUT" | head -n 1)"
+check_eq "A55 report: the same keyword in prose is foreign" "foreign" "$(printf '%s' "$JSON" | jq -r '.verdict')"
+check_eq "A55 report exits 1" "1" "$RC"
+check_eq "A55 report posts one comment" "1" "$(jq 'length' "$S/comments-900.json")"
+
+reset_state
+set_issue 2288 open labeled
+add_claim 2288 "$MATCH_RAW" "claude" "laptop" "run-1" "$NOW"
+set_pr "- Closes #2288
+
+<!-- claim-holder: $MATCH_DIGEST -->" "human-dev" "User"
+run_check
+assert_quad "A56 a keyword in list-item prose still counts" "match" "holder_matches" "true" "1"
 
 # ==== A4. Actions token cannot call GET /user (issue #2412) ===================
 echo "== A4. viewer lookup unavailable =="

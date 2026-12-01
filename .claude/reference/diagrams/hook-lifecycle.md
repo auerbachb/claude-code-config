@@ -6,18 +6,20 @@ sequenceDiagram
   participant CC as Claude Code
   participant H as Hooks
   CC->>H: SessionStart
-  Note over H: session-start-sync.sh, spend-session-tracker.sh, background-task-reap.sh (proven-dead pids and exit markers only)
+  Note over H: session-start-sync.sh, spend-session-tracker.sh, pause-all-relay.sh, background-task-reap.sh (proven-dead pids and exit markers only)
   U->>CC: prompt
   CC->>H: UserPromptSubmit
-  Note over H: timestamp-injector.sh, stale-worktree-warn.sh, issue-prefix-nudge.sh, skill-command-tracker.sh
+  Note over H: timestamp-injector.sh, stale-worktree-warn.sh, issue-prefix-nudge.sh, skill-command-tracker.sh, pause-all-relay.sh, fresh-thread-nudge.sh, background-task-reap.sh (task notifications)
   CC->>H: PreToolUse
   Note over H: worktree-guard.sh, env-guard.py, config-protection.py, script-bypass-detector.sh, human-queue-capture.sh
   CC->>H: PostToolUse
-  Note over H: post-merge-pull.sh, polling-backoff-warn.sh, skill-usage-tracker.sh, silence-detector.sh, bgwork-ceiling-arm.sh, babysit-tick-watchdog.sh
+  Note over H: post-merge-pull.sh, polling-backoff-warn.sh, skill-usage-tracker.sh, silence-detector.sh, bgwork-ceiling-arm.sh, babysit-tick-watchdog.sh, pause-all-relay.sh
   CC->>H: SubagentStop
-  Note over H: checkpoint-handoff.sh, spend-subagent-tracker.sh (assistant metadata only)
+  Note over H: checkpoint-handoff.sh, spend-subagent-tracker.sh (assistant metadata only), background-task-reap.sh (subagent in-flight list)
   CC->>H: TaskCreated / TaskCompleted
   Note over H: spend-task-tracker.sh (IDs only)
+  CC->>H: PreCompact
+  Note over H: pre-compact-preserve.sh
   CC->>H: PostCompact
   Note over H: post-compact-reconcile.sh
   CC->>H: Stop
@@ -25,7 +27,7 @@ sequenceDiagram
   CC->>H: StopFailure (matcher: rate_limit)
   Note over H: usage-limit-record.sh
   CC->>H: SessionEnd
-  Note over H: spend-session-tracker.sh (assistant metadata only)
+  Note over H: spend-session-tracker.sh (assistant metadata only), pause-all-relay.sh
 ```
 
 **`statusLine` is deliberately absent from this diagram.** It is a settings surface, not a hook event — Claude Code runs it from the interactive render loop on a timer, not from the event dispatcher — so it has no place in an event sequence. It is nonetheless *deployed* like a hook (same placeholder path, same `register-hooks.py` resolution). Give it its own box if this stub ever grows a config-surface diagram; do not add it as an event here. See ARCHITECTURE.md "Status Line" (#779).

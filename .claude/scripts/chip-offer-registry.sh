@@ -63,13 +63,13 @@
 #   finds active_count == baseline+1 == CAP_ADMISSION and exits 7.
 #
 #   ONE ENTRY PER CHIP (not per issue). A batch hand-off covering N issues is
-#   ONE chip (one spawn_task call), so --reserve is called ONCE for the batch.
+#   ONE chip (one live card tool call), so --reserve is called ONCE for the batch.
 #   Pass --issue for each covered issue (e.g. --issue 10 --issue 11 --issue 12);
 #   all are stored in the "issues" array so active-work-cap.sh can exclude them
 #   all from the legacy chip-log count, preventing double-counting.
 #
 # RELEASE ON FAILURE (--retract)
-#   If the spawn_task call following --reserve fails, the caller MUST release
+#   If the live card tool call following --reserve fails, the caller MUST release
 #   the reservation immediately via --retract --task-id <tid>. TTL self-heals
 #   a crashed turn, but an explicit retract frees the slot in the same turn.
 #   --retract is a convenience alias for --transition --state retracted.
@@ -442,7 +442,7 @@ if [[ "$MODE" == "reserve" ]]; then
   [[ -n "$CAP_FREE" ]] || die_usage "--reserve requires --cap-free"
   [[ "$CAP_FREE" =~ ^[0-9]+$ ]] || die_usage "--cap-free must be a non-negative integer (got: $CAP_FREE)"
 
-  # Validate emitter name — must match one of the four canonical spawn_task emitters
+  # Validate emitter name — must match one of the four canonical live card tool emitters
   # listed in chip-launching.md.
   case "$EMITTER" in
     pm|wave|issue-maker|start-issue) ;;
@@ -567,7 +567,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # --retract: convenience alias — move entry to retracted (release on failure).
-# Call this immediately after a failed spawn_task to free the reserved slot
+# Call this immediately after a failed live card tool call to free the reserved slot
 # without waiting for TTL expiry (deferral 2 fix).
 # ---------------------------------------------------------------------------
 if [[ "$MODE" == "retract" ]]; then

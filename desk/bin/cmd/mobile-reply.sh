@@ -27,6 +27,7 @@ SELECT coalesce(jsonb_agg(jsonb_build_object(
          ORDER BY i.id), '[]'::jsonb)
   FROM items i
  WHERE i.status = 'open'
+   AND i.kind <> 'task'
    AND EXISTS (SELECT 1 FROM state WHERE key = 'control_session' AND value = :'hq_control');
 SQL
 }

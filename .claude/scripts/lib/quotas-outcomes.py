@@ -17,7 +17,7 @@ import tempfile
 import time
 
 STATUSES = {'ok', 'logged_out', 'unreadable', 'rate_limited', 'timeout', 'parse_error'}
-KNOWN_STANDING = {'ide_token_encrypted'}
+KNOWN_STANDING = {'ide_token_encrypted', 'cli_not_installed'}
 RETENTION = 45 * 86400
 MAX_ROWS = 50000
 

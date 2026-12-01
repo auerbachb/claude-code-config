@@ -19,7 +19,7 @@ USAGE
   human-queue.sh tag ID WORD... [--json]
 
 ARGUMENTS
-  ID     any item id, for example D-43 or R-88 (d-43 is accepted)
+  ID     any item id: D-43, R-88, or a human task ht-1a2b3c4d (any case)
   WORD   a tag: lowercase letters and digits, words joined by single
          hyphens, at most 32 characters, with at least one letter (prd,
          call-back, q4). A leading # is dropped and capitals are folded, so

@@ -12,11 +12,11 @@ cmd_usage() {
 human-queue.sh list — list items.
 
 USAGE
-  human-queue.sh list [--kind decision|review] [--status STATUS] [--json]
+  human-queue.sh list [--kind decision|review|task] [--status STATUS] [--json]
   human-queue.sh list --kind reviews --unreviewed [--json]
 
 FILTERS (each at most once; validated before any connection attempt)
-  --kind decision|review    (decisions and reviews are accepted too)
+  --kind decision|review|task    (decisions, reviews, and tasks are accepted too)
   --status open|answered|acknowledged|reviewed|flagged|closed|answer-parked
   --unreviewed              the Reviews the operator has not looked at yet:
                             kind review, status open (a flagged Review was
@@ -135,8 +135,9 @@ cmd_run() {
         case "$kind" in
           decisions) kind=decision ;;
           reviews) kind=review ;;
+          tasks) kind=task ;;
         esac
-        hq_is_kind "$kind" || hq_die_validation "list: --kind must be decision or review (or decisions, reviews)"
+        hq_is_kind "$kind" || hq_die_validation "list: --kind must be decision, review, or task (or decisions, reviews, tasks)"
         ;;
       --status)
         hq_is_status "$2" \

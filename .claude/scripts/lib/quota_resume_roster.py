@@ -221,14 +221,152 @@ def shared_projects(profile):
 def has_transcript(projects, session):
     if projects is None:
         return False
-    # Stat only the exact transcript filename; never read transcript content.
+    return len(transcript_matches(projects, session)) == 1
+
+
+def transcript_matches(projects, session):
+    # Stat only the exact transcript filename. Callers that need a size read
+    # token counts from the tail and discard every string.
+    if projects is None or not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return []
     try:
-        matches = [p for p in projects.glob(f"*/{session}.jsonl")
-                   if not p.is_symlink() and p.is_file()
-                   and p.resolve(strict=True).parent.parent == projects]
+        return [p for p in projects.glob(f"*/{session}.jsonl")
+                if not p.is_symlink() and p.is_file()
+                and p.resolve(strict=True).parent.parent == projects]
     except OSError:
-        return False
-    return len(matches) == 1
+        return []
+
+
+USAGE_TOKEN_FIELDS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+TAIL_BYTES = 2_000_000
+
+
+def _is_compact(record):
+    subtype = record.get("subtype")
+    return subtype in ("compact_boundary", "compact") or "compact_metadata" in record or "compactMetadata" in record
+
+
+def _usage_tokens(record):
+    """Live context of one assistant turn: uncached input plus cache read plus cache write."""
+    if record.get("type") != "assistant" or record.get("isSidechain"):
+        return None
+    message = record.get("message")
+    usage = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    # A missing field is unknown, not zero. Adding only the fields that
+    # arrived would understate a cache read the transcript did not report.
+    total = 0
+    for name in USAGE_TOKEN_FIELDS:
+        if name not in usage:
+            return None
+        value = usage[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        total += value
+    return total
+
+
+def _tail_records(path):
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > TAIL_BYTES:
+                handle.seek(size - TAIL_BYTES)
+                handle.readline()
+            raw = handle.read(TAIL_BYTES + 65536)
+    except OSError:
+        return
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        text = line.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            record = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            yield record
+
+
+RECENT_COMPACT_USAGES = 3
+
+
+def context_estimate(projects, session):
+    """Approximate context size from the transcript tail. Returns (tokens or None, just compacted).
+
+    Message text is never kept. A compact boundary after the last measured usage
+    means the live context is the summary, which this tail has not measured.
+    """
+    matches = transcript_matches(projects, session)
+    if len(matches) != 1:
+        return None, False
+    last_tokens = None
+    usages_since_compact = None  # None: no compact boundary in the tail
+    compact_is_last = False
+    for record in _tail_records(matches[0]):
+        if _is_compact(record):
+            usages_since_compact = 0
+            compact_is_last = True
+            continue
+        tokens = _usage_tokens(record)
+        if tokens is None:
+            continue
+        last_tokens = tokens
+        if usages_since_compact is not None:
+            usages_since_compact += 1
+        compact_is_last = False
+    if usages_since_compact is not None and compact_is_last:
+        return None, True
+    # A boundary followed by many measured turns is old news, not a fresh compaction.
+    return last_tokens, usages_since_compact is not None and usages_since_compact <= RECENT_COMPACT_USAGES
+
+
+def context_label(tokens, compacted):
+    if tokens is None:
+        label = "size unknown"
+    elif tokens < 1000:
+        label = f"about {tokens} tokens"
+    elif tokens % 1000 == 0:
+        label = f"about {tokens // 1000}k tokens"
+    else:
+        label = f"about {tokens / 1000:.1f}k tokens"
+    if compacted:
+        label += ", just compacted"
+    return label
+
+
+def _resume_order(entry):
+    tokens = entry.get("context_tokens")
+    compacted = bool(entry.get("freshly_compacted"))
+    # Unknown sizes go last, except a just-compacted thread whose live summary
+    # is not measured yet: that one sorts with the small threads.
+    if tokens is None and not compacted:
+        return (1, 0, 1, entry["session_id"])
+    if tokens is None:
+        return (0, 0, 0, entry["session_id"])
+    return (0, tokens, 0 if compacted else 1, entry["session_id"])
+
+
+def format_move_notice(entries):
+    """One notification sentence. Display only; it never decides a launch."""
+    if not entries:
+        return " No stopped threads are recorded, so a move has no transcript to re-read at full price."
+    parts = []
+    known = []
+    for entry in entries:
+        parts.append(f"{entry['session_id'][:8]} {entry['context_label']}")
+        if isinstance(entry.get("context_tokens"), int):
+            known.append(entry["context_tokens"])
+    sentence = " Stopped threads, small or just compacted first: " + "; ".join(parts) + "."
+    if len(known) == len(entries):
+        sentence += " Re-reading them on the new account is " + context_label(sum(known), False) + " at full price."
+    elif known:
+        sentence += (" Re-reading the measured ones on the new account is "
+                     + context_label(sum(known), False) + " at full price; the rest are unmeasured.")
+    else:
+        sentence += " Their sizes are unmeasured, so the re-read is not priced."
+    return sentence
 
 
 def quote(value):
@@ -338,7 +476,12 @@ def list_records(root, accounts, source, profile, parked=(), park_lookup="not re
                 options.append({"target_account": label, "status": "not portable", "handoff": entry["handoff"]})
         entry["handoffs"] = list(handoffs.values())
         entry["options"] = options
+        tokens, compacted = context_estimate(projects, sid)
+        entry["context_tokens"] = tokens
+        entry["freshly_compacted"] = compacted
+        entry["context_label"] = context_label(tokens, compacted)
         entries.append(entry)
+    entries.sort(key=_resume_order)
     return {"entries": entries, "unreadable_records": invalid,
             "park_lookup": park_lookup,
             "precondition": "Close the original Claude session before running a resume command."}
@@ -349,6 +492,8 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     listing = sub.add_parser("list", help="list recorded sessions for the current registered Claude profile")
     listing.add_argument("--target", metavar="LAUNCHER", help="show only this registered alternative launcher")
+    threads = sub.add_parser("threads", help="one line of stopped-thread sizes for a registered account")
+    threads.add_argument("--source", required=True)
     suggest = sub.add_parser("suggest", help="rank alternate Claude launchers from a current quota snapshot on stdin")
     suggest.add_argument("--source", required=True)
     for name in ("threshold", "observed-at", "now", "max-age"):
@@ -372,6 +517,15 @@ def main():
         home = Path.home().resolve(strict=True)
         root = roster_path(home, write=args.action == "record")
         accounts = registered_accounts(metadata(setup))
+        if args.action == "threads":
+            profile = accounts.get(args.source, (None, None))[1] if args.source in accounts else None
+            if profile is None:
+                raise ValueError("the source account is not a registered Claude profile")
+            parked, park_lookup = read_park_records(setup.with_name("session-state.sh"))
+            value = list_records(root, {args.source: accounts[args.source]}, args.source, profile,
+                                 parked, park_lookup)
+            print(format_move_notice(value["entries"]))
+            return 0
         primary = home / ".claude"
         configured = os.environ.get("CLAUDE_CONFIG_DIR") or str(primary)
         try:

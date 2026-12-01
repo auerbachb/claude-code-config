@@ -117,7 +117,8 @@ for _i in 1 2 3 4; do run --json; done
 check_eq "$(field_of "$OBS_LABEL" billing-cycle status)" "unreadable" "encrypted IDE token reports unreadable, never zero usage"
 check_contains "$(field_of "$OBS_LABEL" billing-cycle detail)" "--print-instructions cursor" "encrypted IDE token hint names the observation route"
 check_eq "$(jq -r 'select(.source == "ide-token") | .error_class' "$OBS_LEDGER" | sort -u)" "ide_token_encrypted" "encrypted IDE token is recorded under one fixed class"
-check_eq "$(printf '%s' "$DOC" | jq '.recommendations | length')" "0" "a standing encrypted-token state never becomes a repeated source-failed alert"
+check_eq "$(printf '%s' "$DOC" | jq -r '[.recommendations[].source] | index("ide-token") // "none"')" "none" "a standing encrypted-token state never becomes a repeated source-failed alert"
+check_eq "$(printf '%s' "$DOC" | jq -r '[.account_reliability[0].sources[] | select(.source == "ide-token") | .consecutive_failures] | first // 0')" "0" "the encrypted IDE token does not climb a failure streak"
 check_eq "$(printf '%s' "$OUT" | grep -c 'FIXTURE_CIPHER_SENTINEL' || true)" "0" "the stored ciphertext never reaches the output"
 
 jq -n --argjson ob "$NOW" --argjson reset "$OBS_RESET" --arg label "$OBS_LABEL" --arg email "$CURSOR_FIXTURE_EMAIL" \

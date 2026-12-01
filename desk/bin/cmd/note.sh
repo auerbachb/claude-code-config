@@ -23,7 +23,7 @@ USAGE
   human-queue.sh note ID --clear [--json]
 
 ARGUMENTS
-  ID       any item id, for example D-43 or R-88 (d-43 is accepted)
+  ID       any item id: D-43, R-88, or a human task ht-1a2b3c4d (any case)
   TEXT     the note: one line, <= 1000 characters. Quote it. It replaces
            any note the item had.
   --       the argument after it is the note, word for word, even one that

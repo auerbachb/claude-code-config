@@ -1108,10 +1108,13 @@ set_log() {
     offered(); before=log.read_bytes()
     for env in ('EPIC_PARENT=10\n','EPIC_PARENT=11\nEPIC_ANSWER=thread\n','EPIC_PARENT=10\nEPIC_ANSWER=maybe\n','EPIC_PARENT=10\nEPIC_ANSWER=thread\nset_log() { return 1; }\n'):
         r=run(setup+env+epic_ans); assert r.returncode!=0 and log.read_bytes()==before,(env,r.stderr)
-    offered('7'); before=log.read_bytes()
+    offered('7'); assert state()['epic_offer']['bound_epic'] is None
+    r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='thread',r.stderr
+    offered('10'); assert state()['epic_offer']['bound_epic']==10
+    before=log.read_bytes()
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=inline\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='inline'
-    print('ok workflow: an answer needs the user choice for the offered parent, a failed write changes nothing, and a bound epic refuses a second thread')
+    print('ok workflow: an answer needs the user choice for the offered parent, a failed write changes nothing, a different bound epic still offers a thread, and this same parent refuses a second thread')
     for a in ('inline','declined','thread'):
         offered(); d=state(); d['issues'][0]['status']='closed'; log.write_text(json.dumps(d)); before=log.read_bytes()
         r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER='+a+'\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before,(a,r.stderr)
@@ -1145,13 +1148,18 @@ set_log() {
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=inline\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='inline',r.stderr
     r=run(setup+'USER_ACCEPTED=true\n'+inline_guard); assert r.returncode==0 and state()['inline_checkpoint']['issues']==[11,12,13,14,15]
     print('ok workflow: the /pm epic handoff needs a thread answer, covers exactly the parent\'s filed children, and stamps neither the parent nor unrelated rows; thread switches to inline only before any handoff receipt')
-    # The bound-epic read: one epic thread per repo; unreadable is never free.
-    bhome=pathlib.Path(td)/'bound-home'; bss=bhome/'.claude/scripts/session-state.sh'; bss.parent.mkdir(parents=True)
-    for body,expect in (('exit 3','none'),("printf '{\"number\":7}'",'7'),("printf '{\"number\":7,\"completed_at\":\"x\"}'",'none'),('exit 4','unreadable'),("printf '\"7\"'",'unreadable'),("printf '{\"number\":-1}'",'unreadable'),("printf '{\"number\":7.5}'",'unreadable'),("printf '{\"number\":7,\"completed_at\":true}'",'unreadable')):
+    # The bound-epic read: this offered parent only; unreadable is never free.
+    bhome=pathlib.Path(td)/'bound-home'; bss=bhome/'.claude/scripts/pm-epic.sh'; bss.parent.mkdir(parents=True)
+    parent_env='EPIC_PARENT=10\n'
+    for body,expect in (("printf 'free\\n'",'none'),("printf 'bound\\tsession\\tsess-a\\t{}\\n'",'10'),("printf 'bound\\tlegacy\\tlegacy-json\\n'",'10'),('exit 1','unreadable'),("printf 'garbage\\n'",'unreadable'),('exit 11','unreadable')):
         bss.write_text('#!/usr/bin/env bash\n'+body+'\n'); bss.chmod(0o755)
-        r=run('export HOME='+shlex.quote(str(bhome))+'\n'+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND='+expect,(body,r.stdout,r.stderr)
-    bss.unlink(); r=run('export HOME='+shlex.quote(str(bhome))+'\n'+setup+epic_bound,cwd=td); assert r.returncode==0 and 'EPIC_BOUND=unreadable' in r.stdout and 'DEGRADED' in r.stderr
-    print('ok workflow: a bound open epic or an unreadable read withholds the thread option; a finished epic does not')
+        r=run('export HOME='+shlex.quote(str(bhome))+'\n'+parent_env+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND='+expect,(body,r.stdout,r.stderr)
+    bss.unlink(); r=run('export HOME='+shlex.quote(str(bhome))+'\n'+parent_env+setup+epic_bound,cwd=td); assert r.returncode==0 and 'EPIC_BOUND=unreadable' in r.stdout and 'DEGRADED' in r.stderr and 'pm-epic.sh' in r.stderr
+    bss.write_text('#!/usr/bin/env bash\nprintf "free\\n"\n'); bss.chmod(0o755)
+    r=run('export HOME='+shlex.quote(str(bhome))+'\n'+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND=unreadable',(r.stdout,r.stderr)
+    bss.write_text('#!/usr/bin/env bash\n[ "${CLAUDE_SESSION_REPO:-}" = owner/repo ] && printf "free\\n" || printf "bound\\tlegacy\\tx\\n"\n'); bss.chmod(0o755)
+    r=run('export HOME='+shlex.quote(str(bhome))+'\nexport CLAUDE_SESSION_REPO=other/repo\n'+parent_env+setup+epic_bound,cwd=td); assert r.returncode==0 and r.stdout.strip()=='EPIC_BOUND=none',(r.stdout,r.stderr)
+    print('ok workflow: this parent bound, or an unreadable read, withholds the thread option; another epic reads as free; the read is scoped to the session log\'s repository')
     epic_refresh=next(b for b in blocks('modules/create/epic-offer.md') if 'no open epic offer to refresh' in b)
     offered(); tok=state()['epic_offer']['offer_token']; d=state(); d['issues'].append(row(30,origin='create')); log.write_text(json.dumps(d))
     before=log.read_bytes(); r=run(setup+'unset EPIC_BOUND\n'+epic_refresh); assert r.returncode!=0 and log.read_bytes()==before,'refresh without a fresh bound-epic read'
@@ -1161,10 +1169,13 @@ set_log() {
     print('ok workflow: an issue filed while the epic offer is open joins its token; an answered offer is never refreshed')
     offered('7'); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic'] is None,r.stderr
     r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='thread',r.stderr
-    for fresh in ('unreadable','8'):
-        offered(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND='+fresh+'\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic']==fresh,r.stderr
-        before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before,fresh
-    print('ok workflow: recovery refreshes the recorded bound epic; a finished one frees the thread option, a new or unreadable one withholds it')
+    offered(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=unreadable\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic']=='unreadable',r.stderr
+    before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before
+    offered(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=8\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic'] is None,r.stderr
+    r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode==0 and state()['epic_offer']['state']=='thread',r.stderr
+    offered(); r=run(setup+'EPIC_PARENT=10\nEPIC_BOUND=10\n'+epic_refresh); assert r.returncode==0 and state()['epic_offer']['bound_epic']==10,r.stderr
+    before=log.read_bytes(); r=run(setup+'EPIC_PARENT=10\nEPIC_ANSWER=thread\n'+epic_ans); assert r.returncode!=0 and log.read_bytes()==before
+    print('ok workflow: recovery refreshes the recorded bound epic; a different epic frees the thread option, and this parent or an unreadable read withholds it')
     for st,ok in (('declined',True),('inline',True),('offered',False),('thread',False)):
         seed([parent()]+kids()); assert run(setup+stamp).returncode==0
         d=state(); d['epic_offer']=dict(parent=5,repository='other/repo',state=st); log.write_text(json.dumps(d)); before=log.read_bytes()

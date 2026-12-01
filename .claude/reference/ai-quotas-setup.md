@@ -22,13 +22,14 @@ CLAUDE_CONFIG_DIR="$profile_dir" claude
 # codex
 CODEX_HOME="$profile_dir" codex login
 
-# cursor — there is NO command. Open the Cursor IDE and sign in there.
+# cursor — the Agent CLI has `agent login`. The IDE sign-in remains the alternative.
 ```
 
-Cursor is the exception and stays one: `add cursor` and `relogin … cursor` launch
-nothing, create no profile directory, and simply confirm afterwards that the IDE holds a
-token, printing `open the Cursor IDE and sign in` when it does not. Nothing else can
-create that credential — cursor.com refuses automation browsers (#1703).
+`add cursor` and `relogin … cursor` launch nothing and create no profile directory.
+They confirm a CLI login first (Keychain attributes or an `auth.json` file, never the
+token value) and otherwise the IDE token, printing `agent login` and then `open the
+Cursor IDE and sign in` when neither is present. cursor.com still refuses automation
+browsers (#1703).
 
 ## Adopting a folder that is already signed in
 
@@ -68,15 +69,20 @@ tells you to point it at the folder with `--adopt`.
 The `claude` and `codex` logins are interactive: they open the provider's normal
 magic-link or SSO flow. The tool launches the command and waits; it never types or reads
 credentials. If the CLI is not installed, `ai-quotas-setup.sh` exits `6` and prints
-exactly the command above — for `cursor` the missing tool is `sqlite3`, and the message
-says so rather than naming a `cursor` login binary that has never existed.
+exactly the command above — for `cursor`, a missing `sqlite3` is named only when no CLI
+login is present either, because `sqlite3` is what reads the IDE store. The tracker never
+runs `agent login` itself.
 
-**Two `claude` alternatives were rejected, so nobody re-introduces them.**
-`claude auth login` does not exist — there is no `auth` subcommand. `claude setup-token`
-does exist, but it **prints** a one-year OAuth token to stdout rather than persisting it;
-routing a credential value through this tool is precisely what the design forbids. The
-undocumented-but-common `claude /login` shortcut is available without editing the script,
-through `AI_QUOTAS_CLAUDE_LOGIN_ARGS=/login`.
+**Bare `claude` stays the helper default.** That is `CLAUDE_CONFIG_DIR` set to the
+account's profile, and the session is exited once the login completes. Current Claude
+Code also has [`claude auth login`](https://code.claude.com/docs/en/cli-reference)
+(`--email`, `--sso`, `--console`). The helper launches that form only when
+`AI_QUOTAS_CLAUDE_LOGIN_ARGS` is set; the replacement runbook below uses
+`auth login --claudeai`, verified here on Claude Code 2.1.312. `claude setup-token`
+does exist, but it **prints** a one-year OAuth token to stdout rather than persisting
+a subscription login; routing a credential value through this tool is precisely what
+the design forbids, so it is not a substitute. The `claude /login` shortcut is
+available the same way, through `AI_QUOTAS_CLAUDE_LOGIN_ARGS=/login`.
 
 ## Launchers and shared config (#1851)
 

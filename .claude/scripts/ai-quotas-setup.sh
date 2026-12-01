@@ -925,14 +925,55 @@ cursor_token_present() { # <sqlite3-bin>
   return 1
 }
 
+# CLI login presence, attributes or file existence only. Never `security -w`,
+# and never the contents of auth.json. An explicit auth-file override is the
+# only file candidate when it is set.
+CURSOR_LOGIN_KIND=""
+# Same bar the reader applies (ai-quotas-cursor.sh): a regular, non-symlink file with
+# no group or other permission bits. Mode and existence only, never the contents.
+cursor_cli_auth_file_usable() { # <path>
+  local mode
+  [[ -f "$1" && ! -L "$1" ]] || return 1
+  if ! mode="$(stat -c '%a' "$1" 2>/dev/null)" || [[ ! "$mode" =~ ^[0-7]{1,4}$ ]]; then
+    mode="$(stat -f '%Lp' "$1" 2>/dev/null)" || return 1
+  fi
+  [[ "$mode" =~ ^[0-7]{1,4}$ ]] || return 1
+  mode="$(printf '%03o' "$((8#$mode))")"
+  [[ "${mode: -2}" == "00" ]]
+}
+cursor_cli_store_present() {
+  local candidate
+  CURSOR_LOGIN_KIND=""
+  if command -v "$SECURITY_BIN" >/dev/null 2>&1; then
+    if "$SECURITY_BIN" find-generic-password -s cursor-access-token -a cursor-user >/dev/null 2>&1; then
+      CURSOR_LOGIN_KIND="cli"
+      return 0
+    fi
+  fi
+  if [[ -n "${AI_QUOTAS_CURSOR_CLI_AUTH_FILE:-}" ]]; then
+    candidate="$AI_QUOTAS_CURSOR_CLI_AUTH_FILE"
+    if cursor_cli_auth_file_usable "$candidate"; then
+      CURSOR_LOGIN_KIND="cli"
+      return 0
+    fi
+    return 1
+  fi
+  for candidate in "${_HOME}/.cursor/auth.json" "${_HOME}/.config/cursor/auth.json"; do
+    if cursor_cli_auth_file_usable "$candidate"; then
+      CURSOR_LOGIN_KIND="cli"
+      return 0
+    fi
+  done
+  return 1
+}
+
 manual_login_command() { # <provider> <profile_dir>
   case "$1" in
     claude) printf 'CLAUDE_CONFIG_DIR=%q claude %s' "$2" "${AI_QUOTAS_CLAUDE_LOGIN_ARGS:-}" ;;
     codex)  printf 'CODEX_HOME=%q codex login' "$2" ;;
-    # Not a command, because there is no command: the credential belongs to
-    # the IDE. Printed in the same slot every other provider prints one so the
-    # "log in by hand with:" line stays true for all three.
-    cursor) printf 'open the Cursor IDE and sign in' ;;
+    # The Agent CLI sign-in is the first step. The IDE remains the alternative.
+    # Nothing here types a credential or runs the login.
+    cursor) printf 'Run `agent login` in a terminal (or `cursor-agent login`). Or open the Cursor IDE and sign in' ;;
     antigravity) printf 'run agy and sign in with your Google account' ;;
   esac
 }
@@ -943,18 +984,19 @@ manual_login_command() { # <provider> <profile_dir>
 run_login() { # <provider> <profile_dir>
   local provider="$1" dir="$2" bin
   if ! bin="$(provider_bin "$provider")"; then
-    # For cursor the missing tool is sqlite3, not a 'cursor' CLI — naming the
-    # provider there would send the user looking for a login binary that has
-    # never existed.
-    if [[ "$provider" == "cursor" ]]; then
+    # sqlite3 is only the IDE fallback. A CLI login is enough on its own.
+    if [[ "$provider" == "cursor" ]] && cursor_cli_store_present; then
+      bin=""
+    elif [[ "$provider" == "cursor" ]]; then
       echo "${SELF_NAME}: no sqlite3 found (PATH, AI_QUOTAS_SQLITE3_BIN, and known install paths all checked)." >&2
       echo "${SELF_NAME}: it is what reads the Cursor IDE state store; install it, then re-run." >&2
+      exit 6
     else
       echo "${SELF_NAME}: no '${provider}' CLI found (PATH, override, and known install paths all checked)." >&2
       echo "${SELF_NAME}: install it, or log in by hand with:" >&2
       echo "  $(manual_login_command "$provider" "$dir")" >&2
+      exit 6
     fi
-    exit 6
   fi
   # Not said for cursor: nothing is launched and no window opens, because the
   # IDE already holds that login. Announcing one anyway would leave the user
@@ -999,23 +1041,21 @@ run_login() { # <provider> <profile_dir>
       return 0
       ;;
     cursor)
-      # There is no login to run. The Cursor IDE owns this credential, and it
-      # is the ONLY thing that can create one: cursor.com's sign-in page runs
-      # a human-verification check that fails inside every automation browser,
-      # which is what retired the Playwright login this replaces (#1703).
-      #
-      # So this branch does the one useful thing left — check whether the IDE
-      # is already signed in, and say what to do when it is not. It reports
-      # failure rather than recording an account whose token never existed,
-      # exactly as the old branch refused to record a session that never
-      # landed. `add --no-login` still reserves the slot without the check.
-      if cursor_token_present "$bin"; then
+      # No login is launched. The CLI credential is checked first, by Keychain
+      # attributes or auth.json existence, then the IDE token. A missing login
+      # is reported rather than recorded. `add --no-login` still reserves the
+      # slot without this check.
+      if cursor_cli_store_present; then
+        echo "${SELF_NAME}: the Cursor CLI on this machine is signed in — using its login."
+        return 0
+      fi
+      if [[ -n "$bin" ]] && cursor_token_present "$bin"; then
         echo "${SELF_NAME}: the Cursor IDE on this machine is signed in — using its token."
         return 0
       fi
       # The probe's own reason, so a store this tool could not open is not
       # reported as "you are signed out" (CodeRabbit).
-      echo "${SELF_NAME}: ${CURSOR_PRESENT_DETAIL:-the Cursor IDE on this machine is not signed in}." >&2
+      echo "${SELF_NAME}: the Cursor CLI is not signed in. ${CURSOR_PRESENT_DETAIL:-the Cursor IDE is not signed in}." >&2
       echo "${SELF_NAME}: $(manual_login_command cursor "$dir"), then re-run this command." >&2
       return 1
       ;;
@@ -1123,19 +1163,17 @@ credential_present() { # <provider> <profile_dir> <keychain_service|"">
       esac
       ;;
     cursor)
-      # "Logged in" for cursor means "the Cursor IDE on this machine is
-      # signed in" (#1703): the credential lives in the IDE, not in a
-      # directory this tool created, so the probe asks the IDE store rather
-      # than <profile_dir>, which cursor no longer uses for anything.
-      #
-      # PRESENCE ONLY — the token is never fetched or printed, only tested
-      # for being a non-empty string, so no credential value passes through
-      # this tool. Presence is still a weaker claim than a live read: a token
-      # can be present and expired, which is why the note says plainly that
-      # only `/quotas` proves it still works.
+      # Presence only. The CLI login is checked first, by Keychain attributes
+      # or auth.json existence, and never by reading the token. The IDE store
+      # is the fallback. A present token can still be expired, so the note
+      # says only `/quotas` proves it still works.
+      if cursor_cli_store_present; then
+        CRED_DETAIL="the Cursor CLI is signed in; /quotas confirms the token still works"
+        return 0
+      fi
       local sqlite_bin
       if ! sqlite_bin="$(provider_bin cursor)"; then
-        CRED_DETAIL="sqlite3 unavailable, cannot see whether the Cursor IDE is signed in"
+        CRED_DETAIL="sqlite3 unavailable, and no Cursor CLI login is present"
         return 1
       fi
       cursor_token_present "$sqlite_bin"
@@ -1146,7 +1184,7 @@ credential_present() { # <provider> <profile_dir> <keychain_service|"">
         *)
           # Carries the probe's own reason, so "signed out" and "I could not
           # read the store" do not arrive as the same sentence.
-          CRED_DETAIL="${CURSOR_PRESENT_DETAIL:-the Cursor IDE is not signed in}"
+          CRED_DETAIL="${CURSOR_PRESENT_DETAIL:-the Cursor CLI is not signed in and the Cursor IDE is not signed in}"
           return 1 ;;
       esac
       ;;
@@ -1686,7 +1724,13 @@ action_add() {
   # could go looking for and never find (CodeAnt).
   local where="profile: ${dir}"
   [[ "$origin" != adopted ]] || where="adopted folder: ${dir}; no sign-in was opened"
-  [[ "$provider" != "cursor" ]] || where="reads the Cursor IDE login at $(cursor_state_db)"
+  if [[ "$provider" == "cursor" ]]; then
+    if [[ "$CURSOR_LOGIN_KIND" == "cli" ]]; then
+      where="reads the Cursor CLI login"
+    else
+      where="reads the Cursor IDE login at $(cursor_state_db)"
+    fi
+  fi
   if [[ "$provider" == "antigravity" ]]; then
     where="reads usage from Google with the sign-in agy holds, falling back to the saved /usage panel"
     case "${ANTIGRAVITY_SIGNIN:-}" in
@@ -1717,7 +1761,7 @@ action_sources() {
   else
     index="$(resolve_single_index "$config" "$ARG_LABEL" "$ARG_PROVIDER")"
     provider="$(printf '%s' "$config" | jq -r --argjson i "$index" '.accounts[$i].provider')"
-    case "$provider" in claude) allowed=oauth-usage,browser ;; codex) allowed=app-server,http ;; cursor) allowed=ide-token,browser ;; antigravity) allowed=backend,terminal,observation ;; *) die_usage "unsupported provider" ;; esac
+    case "$provider" in claude) allowed=oauth-usage,browser ;; codex) allowed=app-server,http ;; cursor) allowed=cli,ide-token,browser ;; antigravity) allowed=backend,terminal,observation ;; *) die_usage "unsupported provider" ;; esac
     if [[ "$ARG_NICK" == default ]]; then
       config="$(printf '%s' "$config" | jq --argjson i "$index" 'del(.accounts[$i].sources)')"
     else
@@ -2587,7 +2631,7 @@ action_list() {
       detail="${detail:+$detail. }Sign in again with: ${SELF_NAME} relogin ${label} ${provider}"
     fi
     local source_order
-    source_order="$(printf '%s' "$config" | jq -r --argjson i "$i" '.accounts[$i] | .sources // (if .provider=="claude" then ["oauth-usage","browser"] elif .provider=="codex" then ["app-server","http"] elif .provider=="antigravity" then ["backend","terminal","observation"] elif .provider=="cursor" then ["ide-token","browser"] else [] end) | join(",")')"
+    source_order="$(printf '%s' "$config" | jq -r --argjson i "$i" '.accounts[$i] | .sources // (if .provider=="claude" then ["oauth-usage","browser"] elif .provider=="codex" then ["app-server","http"] elif .provider=="antigravity" then ["backend","terminal","observation"] elif .provider=="cursor" then ["cli","ide-token","browser"] else [] end) | join(",")')"
     [[ "$JSON" -eq 1 ]] || [[ -z "$source_order" ]] || detail="${detail:+$detail; }sources: ${source_order}"
     if [[ $JSON -eq 1 ]]; then
       json_rows="$(printf '%s' "$json_rows" | jq \
@@ -3010,9 +3054,12 @@ share_settings_copy() { # <profile_dir> <primary settings.json>
 # first, then ~/.claude/skills-worktree/desk. The lookup runs in a subshell that
 # sources desk/bin/lib/bindings.sh with the profile directory as the config
 # directory, so the registry rules stay in one place and bindings.tsv is never
-# parsed here. Never exits non-zero.
+# parsed here. The result is split with parameter expansion, not a here-string:
+# Bash 3.2 writes here-strings to a temporary file, and when that file cannot
+# be created the redirection fails and set -e exits the finished share (issue
+# #2530). Never exits non-zero.
 share_desk_line() { # <profile_dir>
-  local dir="$1" desk="" cand res status f1="" f2="" cmd qdir
+  local dir="$1" desk="" cand res status f1="" f2="" cmd qdir line rest
   for cand in "${HUMAN_QUEUE_DESK_DIR:-}" "${HOME:+$HOME/.claude/skills-worktree/desk}"; do
     if [[ -n "$cand" && -f "$cand/bin/lib/bindings.sh" ]]; then
       desk="$cand"
@@ -3039,7 +3086,19 @@ share_desk_line() { # <profile_dir>
       *) printf 'unknown\t%s\n' "$HQB_REASON" ;;
     esac
   )" || res=$'unknown\tthe desk registry lookup failed'
-  IFS=$'\t' read -r status f1 f2 <<<"$res"
+  # First line only, same as `read`. A missing tab leaves the later fields empty
+  # (`unbound` is a one-field line). Bash 3.2 compatible: no arrays, no mapfile.
+  line="${res%%$'\n'*}"
+  status="${line%%$'\t'*}"
+  f1=""
+  f2=""
+  rest="${line#*$'\t'}"
+  if [[ "$rest" != "$line" ]]; then
+    f1="${rest%%$'\t'*}"
+    case "$rest" in
+      *$'\t'*) f2="${rest#*$'\t'}" ;;
+    esac
+  fi
   case "$status" in
     bound)
       echo "desk queue: $f1 ($f2)" ;;
@@ -3340,7 +3399,7 @@ IMPORT_VALIDATE_JQ="$IDS_JQ_DEFS"'
          (if ($a | has("nickname")) and (($a.nickname | type) != "string" or ($a.nickname | utf8bytelength) > 32 or ($a.nickname | bad_text) or ($a.nickname | startswith(" ")) or ($a.nickname | endswith(" "))) then "\($w): invalid nickname" else empty end),
          (if ($a | has("plan_override")) and (($a.plan_override | type) != "object" or (($a.plan_override | keys - ["tier", "usd_per_month"] | length) > 0) or ((($a.plan_override.tier // null) | type) != "string") or ((($a.plan_override.tier // "") | test("^[ -~]{1,32}$")) | not) or (($a.plan_override.tier // "") | (startswith(" ") or endswith(" ")))
             or (($a.plan_override | has("usd_per_month")) and (($a.plan_override.usd_per_month | type) != "number" or $a.plan_override.usd_per_month < 0 or $a.plan_override.usd_per_month > 99999.99 or ((($a.plan_override.usd_per_month * 100) | round) / 100) != $a.plan_override.usd_per_month))) then "\($w): invalid plan_override" else empty end),
-         (({claude: ["oauth-usage", "browser"], codex: ["app-server", "http"], cursor: ["ide-token", "browser"], antigravity: ["backend", "terminal", "observation"]}[$a.provider] // []) as $allowed
+         (({claude: ["oauth-usage", "browser"], codex: ["app-server", "http"], cursor: ["cli", "ide-token", "browser"], antigravity: ["backend", "terminal", "observation"]}[$a.provider] // []) as $allowed
           # jq 1.8 parses `and . as $v | ...` as `(... and .) as $v` (binding
           # precedence fix, NEWS "binding syntax against unary and binary
           # operators"). jq 1.7 bound the value first. Parentheses keep the
@@ -3366,7 +3425,7 @@ import_login_step() { # <provider> <profile_dir>
   case "$1" in
     claude) echo "sign in with the Claude CLI (it opens a browser; finish the sign-in, then exit the session with /exit): $(manual_login_command claude "$2")" ;;
     codex) echo "sign in with the Codex CLI (it opens a browser; finish the sign-in): $(manual_login_command codex "$2")" ;;
-    cursor) echo "open the Cursor IDE and sign in" ;;
+    cursor) echo "Run \`agent login\` in a terminal, then rerun import. Or open the Cursor IDE and sign in" ;;
     antigravity) echo "run agy in a terminal and sign in with your Google account" ;;
   esac
 }
