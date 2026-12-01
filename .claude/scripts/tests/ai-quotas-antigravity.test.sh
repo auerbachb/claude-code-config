@@ -12,10 +12,22 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 export HOME="$T/home"
 # Hermetic: no case below opens a terminal unless it turns this back on (Issue #2466).
+# Drop inherited quota overrides. A caller's stale threshold, refresh bound, source,
+# or helper path changes row text or writes a warning onto stderr.
+unset AI_QUOTAS_ANTIGRAVITY_STALE_SECONDS AI_QUOTAS_ANTIGRAVITY_REFRESH_SECONDS \
+  AI_QUOTAS_CHEAPEST_BIN AI_QUOTAS_FORECAST_BIN AI_QUOTAS_LAST_KNOWN_BIN \
+  AI_QUOTAS_SOURCE AI_QUOTAS_HTTP_TIMEOUT AI_QUOTAS_CODEX_TIMEOUT \
+  AI_QUOTAS_PLATFORM AI_QUOTAS_TERMINAL_DEVICE AI_QUOTAS_NOTIFY_BIN \
+  AI_QUOTAS_BROWSER_CLI AI_QUOTAS_CLAUDE_BIN AI_QUOTAS_CODEX_BIN \
+  AI_QUOTAS_CURL_BIN AI_QUOTAS_SQLITE3_BIN AI_QUOTAS_CURSOR_STATE_DB \
+  AI_QUOTAS_SECURITY_BIN AI_QUOTAS_ANTHROPIC_URL AI_QUOTAS_CHATGPT_URL \
+  AI_QUOTAS_CHECK_INSTALL AI_QUOTAS_PROFILE_ROOT AI_QUOTAS_NOW
 export AI_QUOTAS_TERMINAL=off
 mkdir -p "$HOME"
 CAP=1794389000
 NOW=1794390000
+# Fixed before the first capture, so a live sample cannot become the saved clock.
+export AI_QUOTAS_NOW="$NOW"
 
 # --- parser: the recorded sample -------------------------------------------------
 parsed="$(python3 -I "$PARSER" parse "$SAMPLE" "$CAP")"
@@ -88,7 +100,7 @@ cmp "$OBS" "$T/good.json" || fail "--live leaves the saved observation untouched
 if bash "$SCRIPTS/quotas-antigravity-capture.sh" --from-file "$SAMPLE" --captured-at "$((CAP - 600))" 2>"$T/err"; then fail "an older capture must not replace a newer one"; fi
 grep -Fq 'newer reading' "$T/err" || fail "older-capture refusal names the reason"
 cmp "$OBS" "$T/good.json" || fail "the newer observation is kept"
-if bash "$SCRIPTS/quotas-antigravity-capture.sh" --from-file "$SAMPLE" --captured-at "$(( $(date +%s) + 9999 ))" 2>/dev/null; then fail "a future capture time is refused"; fi
+if bash "$SCRIPTS/quotas-antigravity-capture.sh" --from-file "$SAMPLE" --captured-at "$((NOW + 9999))" 2>/dev/null; then fail "a future capture time is refused"; fi
 jq --argjson c "$((CAP + 99999))" '.captured_at_epoch = $c' "$OBS" > "$T/future.json"
 python3 -I "$PARSER" show "$T/future.json" "$CAP" | jq -e '.status == "unreadable" and (.reason | test("future"))' >/dev/null || fail "show refuses a future capture time"
 helpout="$(bash "$SCRIPTS/quotas-antigravity-capture.sh" --help)"
@@ -100,7 +112,6 @@ pass "capture: file, stdin refusal, --live with a fake agy, atomic and private"
 export AI_QUOTAS_CONFIG="$T/accounts.json"
 export AI_QUOTAS_HISTORY="$T/history.jsonl"
 export AI_QUOTAS_LAST_KNOWN_DIR="$T/last-known"
-export AI_QUOTAS_NOW="$NOW"
 # The backend source finds no sign-in until the Issue #2465 section below sets one up.
 export AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/no-such-token"
 export AI_QUOTAS_CLAUDE_VERSION=1.0.0
@@ -208,10 +219,56 @@ write_token() { # <expiry>
 write_token "2099-01-01T00:00:00Z"
 export AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/agy-token"
 run_quotas() { bash "$SCRIPTS/ai-quotas.sh" --json 2>&1; } # stderr kept: the token must not appear there either
+# JSON assertions read stdout only. A date-probe warning on stderr is load-dependent
+# and must not fail jq. QUOTAS_RC and QUOTAS_ERR stay set for the failure dump.
+run_quotas_json() {
+  local out err rc
+  out="$T/quotas-stdout.txt"
+  err="$T/quotas-stderr.txt"
+  rc=0
+  bash "$SCRIPTS/ai-quotas.sh" --json >"$out" 2>"$err" || rc=$?
+  # Callers capture stdout in a subshell, so the status lives in files.
+  printf '%s\n' "$rc" >"$T/quotas-rc.txt"
+  cat "$out"
+}
+load_quotas_status() {
+  QUOTAS_RC="$(cat "$T/quotas-rc.txt" 2>/dev/null || echo 0)"
+  QUOTAS_ERR="$(cat "$T/quotas-stderr.txt" 2>/dev/null || true)"
+}
+redact_quotas() { printf '%s' "$1" | sed "s/${SENT}/[token]/g"; }
+explain_antigravity_rows() { # <json>
+  local json="$1" count window status used source age age_flag backend_flag detail
+  load_quotas_status
+  printf 'reader_exit=%s\n' "${QUOTAS_RC:-}" >&2
+  printf 'reader_stderr:\n%s\n' "$(redact_quotas "$QUOTAS_ERR")" >&2
+  if printf '%s' "$json" | jq -e . >/dev/null 2>&1; then
+    printf 'json_parse=ok\n' >&2
+  else
+    printf 'json_parse=fail\n' >&2
+  fi
+  count="$(printf '%s' "$json" | jq -r '[.rows[] | select(.provider == "antigravity")] | length' 2>/dev/null || echo '?')"
+  printf 'antigravity_rows=%s\n' "$count" >&2
+  while IFS=$'\t' read -r window status used source age age_flag backend_flag detail; do
+    [ -n "$window$status$detail" ] || continue
+    printf 'row window=%s status=%s used_pct=%s source=%s observed_age_seconds=%s %s %s detail=%s\n' \
+      "$window" "$status" "$used" "$source" "$age" "$age_flag" "$backend_flag" "$(redact_quotas "$detail")" >&2
+  done < <(printf '%s' "$json" | jq -r '
+    .rows[] | select(.provider == "antigravity")
+    | [ .window // "",
+        .status // "",
+        (if .used_pct == null then "null" else (.used_pct | tostring) end),
+        .source // "",
+        (if .observed_age_seconds == null then "null" else (.observed_age_seconds | tostring) end),
+        (if (.detail | type) == "string" and test("stale: captured 4h 0m ago") then "age_match" else "age_miss" end),
+        (if (.detail | type) == "string" and test("Google usage read failed") then "backend_match" else "backend_miss" end),
+        (.detail // "") ] | @tsv' 2>/dev/null || true)
+  printf 'stub_mode=%s\n' "$(cat "$SRV/mode" 2>/dev/null || echo missing)" >&2
+  printf 'seen:\n%s\n' "$(cat "$SRV/seen" 2>/dev/null || true)" >&2
+}
 ALL_OUT=""
 
 rm -f "$OBS" "$SRV/seen"
-b="$(run_quotas)"; ALL_OUT+="$b"
+b="$(run_quotas_json)"; load_quotas_status; ALL_OUT+="$b$QUOTAS_ERR"
 jq -e '[.rows[] | select(.provider == "antigravity")] | length == 4' <<<"$b" >/dev/null || fail "backend: one row per group and window"
 jq -e '[.rows[] | select(.window == "gemini 7-day")] | .[0] | .status == "ok" and .used_pct == 28.3 and .resets_at_epoch == 1795624826 and (.detail | test("from Google backend, observed 0m ago"))' <<<"$b" >/dev/null || fail "backend row: figure, reset and the source in the detail"
 jq -e '[.rows[] | select(.window == "gemini-4-argon 7-day")] | .[0] | .used_pct == 75' <<<"$b" >/dev/null || fail "backend Argon row"
@@ -237,7 +294,7 @@ pass "backend: refreshes when missing or older than the refresh bound, not on ev
 check_unreadable() { # <name> <reason-regex> [env assignments are exported by the caller]
   local out
   rm -f "$OBS"
-  out="$(run_quotas)"; ALL_OUT+="$out"
+  out="$(run_quotas_json)"; load_quotas_status; ALL_OUT+="$out$QUOTAS_ERR"
   jq -e --arg re "$2" '[.rows[] | select(.provider == "antigravity")] | length == 1 and .[0].status == "unreadable" and .[0].used_pct == null and (.[0].detail | test($re))' <<<"$out" >/dev/null \
     || { printf '%s\n' "$out" | jq -c '.rows[] | select(.provider == "antigravity")' >&2; fail "$1"; }
   [[ ! -e "$OBS" ]] || fail "$1: nothing is saved on a failed read"
@@ -261,12 +318,21 @@ echo ok > "$SRV/mode"
 AI_QUOTAS_ANTIGRAVITY_BACKEND_URL="http://example.com/v1internal" check_unreadable "a non-loopback backend override is refused" 'loopback'
 if grep -Fq "$SENT" <<<"$ALL_OUT"; then fail "the token value appears in failure output"; fi
 # A stale pasted reading behind a failed backend keeps its stale row and names the backend reason.
+# 14400 seconds is 4h 0m by integer division; the minute boundary is not in play.
+# The paste replaces any leftover observation so an older-write refusal cannot keep another clock.
 echo 401 > "$SRV/mode"
+rm -f "$OBS"
 bash "$SCRIPTS/quotas-antigravity-capture.sh" --from-file "$SAMPLE" --captured-at "$CAP" >/dev/null
-st="$(AI_QUOTAS_NOW=$((CAP + 4*3600)) run_quotas)"
-jq -e '[.rows[] | select(.provider == "antigravity")] | length == 5 and all(.status == "unreadable" and .used_pct == null and (.detail | test("stale: captured 4h 0m ago.*Google usage read failed")))' <<<"$st" >/dev/null || fail "a failed backend and a stale paste show both reasons, no live figure"
-okfb="$(AI_QUOTAS_NOW=$((CAP + 3600)) run_quotas)"
-jq -e '[.rows[] | select(.provider == "antigravity")] | length == 5 and all(.status == "ok" and (.detail | test("pasted /usage text, observed 1h 0m ago.*Google usage read failed")))' <<<"$okfb" >/dev/null || fail "a usable pasted reading behind a failed backend still names the backend reason"
+stale_both='[.rows[] | select(.provider == "antigravity")] | length == 5 and all(.status == "unreadable" and .used_pct == null and (.detail | test("stale: captured 4h 0m ago.*Google usage read failed")))'
+st="$(AI_QUOTAS_NOW=$((CAP + 4*3600)) run_quotas_json)"
+jq -e "$stale_both" <<<"$st" >/dev/null || { explain_antigravity_rows "$st"; fail "a failed backend and a stale paste show both reasons, no live figure"; }
+# A warning on stderr used to be merged into the JSON and fail the same jq. The predicate is unchanged.
+st="$(AI_QUOTAS_SOURCE=not-a-source AI_QUOTAS_NOW=$((CAP + 4*3600)) run_quotas_json)"
+load_quotas_status
+jq -e "$stale_both" <<<"$st" >/dev/null || { explain_antigravity_rows "$st"; fail "a stderr warning does not hide a stale paste"; }
+printf '%s' "$QUOTAS_ERR" | grep -Fq 'not-a-source' || fail "the stderr warning was produced for the stale-paste regression"
+okfb="$(AI_QUOTAS_NOW=$((CAP + 3600)) run_quotas_json)"
+jq -e '[.rows[] | select(.provider == "antigravity")] | length == 5 and all(.status == "ok" and (.detail | test("pasted /usage text, observed 1h 0m ago.*Google usage read failed")))' <<<"$okfb" >/dev/null || { explain_antigravity_rows "$okfb"; fail "a usable pasted reading behind a failed backend still names the backend reason"; }
 echo ok > "$SRV/mode"
 # A manual capture replacing the saved reading while the backend request is in flight must not be
 # shown as backend data: the rows render the figures this run fetched (CodeRabbit).
@@ -274,7 +340,7 @@ rm -f "$OBS"
 bash "$SCRIPTS/quotas-antigravity-capture.sh" --from-file "$SAMPLE" --captured-at "$((NOW - 7200))" >/dev/null
 cp "$OBS" "$SRV/replace.json"; printf '%s' "$OBS" > "$SRV/replace_to"; rm -f "$OBS"
 echo replace > "$SRV/mode"
-rp="$(run_quotas)"
+rp="$(run_quotas_json)"
 jq -e '[.rows[] | select(.provider == "antigravity")] | length == 4 and all(.status == "ok" and (.detail | test("from Google backend, observed 0m ago")))' <<<"$rp" >/dev/null \
   || { printf '%s\n' "$rp" | jq -c '.rows[] | select(.provider == "antigravity")' >&2; fail "rows show the fetched backend figures even if the saved reading is replaced mid-request"; }
 echo ok > "$SRV/mode"
