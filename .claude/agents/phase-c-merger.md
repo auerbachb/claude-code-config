@@ -213,10 +213,18 @@ One other entry has to come out with it. A **pre-tick `ac-gate` failure is a
 non-empty on exactly the PRs this section exists to admit, routing every one of
 them to a rebase and making Step 2a unreachable. Because this path is
 **AC-first**, drop the failing-CI line **only** when `ci_status.blocking[]` is
-non-empty and *every* blocking check is `ac-gate`. Key that test on the
-structured `blocking[]` names, never on the prose: an empty `blocking[]` proves
-nothing and must never license dropping a CI line, and a real failure sitting
-alongside `ac-gate` must survive.
+non-empty, every `.name` is exactly `ac-gate` or exactly
+`workflow: .github/workflows/ac-gate.yml (pull_request)`, and at least one
+`.name` is exactly `ac-gate` (issue #2555). That workflow string is the
+inventory row for the same Actions run — its `id` is null — not a second
+check. Match it by exact equality: a different event, path, suffix, or
+workflow id is a different check and stays blocking. A list that contains only
+the workflow row is not this carve-out; Step 2a has no job id to rerun, and a
+startup failure with zero jobs is not an unchecked Test Plan. Key the test on
+the structured `blocking[]` names, never on the prose: an empty or missing
+`blocking[]` proves nothing and must never license dropping a CI line, and any
+other name beside those two must survive. Admission authorizes Step 2
+verification only. It does not authorize a merge.
 
 **That `ac-gate` carve-out is not tied to `BEHIND` (issue #1588).** A red
 pre-tick `ac-gate` is a CI **backstop** for the agent-side AC check
@@ -230,8 +238,9 @@ merge-ready PR #1579 (`merge_state: "UNSTABLE"`, `mergeable: "MERGEABLE"`,
 `primary_review_met: true`, zero unresolved threads, sole `missing[]` entry the
 failing `ac-gate` CI line). When `IS_BEHIND == 0` the `BEHIND`-strip clause in
 the filter below is simply a no-op, so `REMAINDER` already means exactly
-"`missing[]` minus the all-`ac-gate` failing-CI line" — the jq needs no change.
+"`missing[]` minus the AC-only failing-CI line" (the `ac-gate` job, with or without that exact inventory row) — the jq needs no change.
 
+<!-- test-anchor: phase-c-step1-classifier -->
 ```bash
 # printf, not echo: zsh's echo mangles JSON on the way into jq.
 IS_BEHIND=0
@@ -240,8 +249,11 @@ if printf '%s' "$GATE_JSON" | jq -e '.merge_state == "BEHIND"' >/dev/null; then
 fi
 REMAINDER=$(printf '%s' "$GATE_JSON" | jq -c '
   ([ (.ci_status.blocking // [])[] | .name ]) as $blocking
-  # Non-empty AND all-ac-gate. An empty blocking[] is unverifiable, not a pass.
-  | (($blocking | length) > 0 and ($blocking | all(. == "ac-gate"))) as $ac_gate_only
+  # Non-empty, only the ac-gate job and/or the exact ac-gate.yml pull_request
+  # inventory row, and at least one ac-gate job. Empty blocking[] is not a pass.
+  | (($blocking | length) > 0
+      and ($blocking | all(. == "ac-gate" or . == "workflow: .github/workflows/ac-gate.yml (pull_request)"))
+      and ($blocking | any(. == "ac-gate"))) as $ac_gate_only
   | [ (.missing // [])[]
       | select((startswith("branch is BEHIND base")) | not)
       | select(($ac_gate_only and (startswith("CI has") and contains("failing check-run"))) | not) ]')
@@ -249,7 +261,9 @@ REMAINDER=$(printf '%s' "$GATE_JSON" | jq -c '
 # `false` result and abort the block under `set -e`, so read the literal instead.
 AC_GATE_ONLY=$(printf '%s' "$GATE_JSON" | jq -r '
   ([ (.ci_status.blocking // [])[] | .name ]) as $blocking
-  | (($blocking | length) > 0 and ($blocking | all(. == "ac-gate")))')
+  | (($blocking | length) > 0
+      and ($blocking | all(. == "ac-gate" or . == "workflow: .github/workflows/ac-gate.yml (pull_request)"))
+      and ($blocking | any(. == "ac-gate")))')
 REMAINDER_EMPTY=0
 if [[ "$(printf '%s' "$REMAINDER" | jq -r 'length')" == "0" ]]; then REMAINDER_EMPTY=1; fi
 # The `ac-gate`-only branch asserts the PR is NOT behind, so it needs a merge
@@ -272,9 +286,9 @@ to Step 2, and both still have to clear Step 2a and Step 3.
 
 | `IS_BEHIND` | `REMAINDER` | Classification | Phase C action |
 |---|---|---|---|
-| `1` | empty | **clean-`BEHIND` candidate** (`BEHIND`, optionally plus an all-`ac-gate` failing-CI line, was everything) | Probe with `clean-behind-check.sh` (below), then Step 2. |
+| `1` | empty | **clean-`BEHIND` candidate** (`BEHIND`, optionally plus an AC-only failing-CI line — the `ac-gate` job, with or without the exact ac-gate.yml `pull_request` inventory row — was everything) | Probe with `clean-behind-check.sh` (below), then Step 2. |
 | `1` | non-empty | not a candidate | `OUTCOME: blocked`, `REMAINDER` verbatim; parent runs `/fixpr`. **Unchanged.** |
-| `0` | empty **and** `AC_GATE_ONLY == true` **and** `MERGE_STATE_KNOWN == 1` | **`ac-gate`-only candidate** (issue #1588) | Go straight to Step 2 — **no `clean-behind-check.sh`**, there is no `BEHIND` to verify clean. |
+| `0` | empty **and** `AC_GATE_ONLY == true` **and** `MERGE_STATE_KNOWN == 1` | **`ac-gate`-only candidate** (issues #1588, #2555) | Go straight to Step 2 — **no `clean-behind-check.sh`**, there is no `BEHIND` to verify clean. |
 | `0` | any, with `MERGE_STATE_KNOWN == 0` | not a candidate — merge state unreadable | `OUTCOME: blocked`, say the gate reported no `merge_state`. Never read an empty one as "not `BEHIND`". |
 | `0` | empty but `AC_GATE_ONLY == false` | not a candidate | `OUTCOME: blocked`, report `missing` verbatim. |
 | `0` | non-empty | not a candidate | `OUTCOME: blocked`, report `missing`/`REMAINDER` verbatim. |
@@ -296,7 +310,7 @@ proceeding on an unexplained empty.
   it is `BEHIND`-specific, and on a non-`BEHIND` PR its verdict answers a
   question nobody asked. Do **not** report blocked.
 - **`IS_BEHIND == 1`, `REMAINDER` empty** (`BEHIND`, optionally plus an
-  all-`ac-gate` failing-CI line, was everything) → **clean-`BEHIND` candidate.**
+  AC-only failing-CI line, was everything) → **clean-`BEHIND` candidate.**
   Probe it, then continue to Step 2 — do **not** report blocked yet:
 
   ```bash
@@ -328,14 +342,18 @@ proceeding on an unexplained empty.
   a rebase on evidence you do not have.
 
   On `CB_EXIT == 1`, a `reasons_not_safe` entry that is the
-  unchecked-Test-Plan-checkbox count, and/or a sole `residual_blockers` entry
-  naming the `ac-gate` check-run — whether it is **failing** *or* still
-  **incomplete**, since a reran `ac-gate` sits queued for a while — mean
+  unchecked-Test-Plan-checkbox count, and/or a CI residual whose every named
+  check is the `ac-gate` job or the exact row
+  `workflow: .github/workflows/ac-gate.yml (pull_request)` — **failing** *or*
+  still **incomplete**, since a reran `ac-gate` sits queued for a while — mean
   **"waiting on Step 2"**. This path is **AC-first**, and Step 2/2a is what
   clears both; an `ac-gate` that has not finished is not evidence about the
-  `BEHIND` either way. Any *other* residual blocker is a genuinely non-clean
-  `BEHIND`: `OUTCOME: blocked`, report `reasons_not_safe`, and the parent runs
-  `/fixpr` as above. `churn.advisory` is context, never a gate.
+  `BEHIND` either way. Any *other* name in that residual is a genuinely
+  non-clean `BEHIND`: `OUTCOME: blocked`, report `reasons_not_safe`, and the
+  parent runs `/fixpr` as above. An initial exit 1 whose only reasons are
+  unticked acceptance criteria or the ac-gate rows still goes to Step 2.
+  `safe_to_offer: true` is required only after the post-tick re-probe, to
+  carry the candidate into Step 3. `churn.advisory` is context, never a gate.
 
 ## Step 2: Verify Acceptance Criteria
 
@@ -386,7 +404,9 @@ run them in this order and wait once.
    Actions job id are the same number, which is why `--job` accepts it directly.
    (That equivalence is Actions-specific; a check-run from a non-Actions app has
    no Actions job behind it. The `select(.name == "ac-gate")` below keeps this on
-   an Actions job.)
+   an Actions job.) The workflow inventory row's `id` is null, so it is never
+   the rerun target; rerunning the `ac-gate` job refreshes that workflow run's
+   conclusion.
 
    ```bash
    AC_GATE_JOB_ID=$(printf '%s' "$GATE_JSON" | jq -r '
@@ -454,11 +474,14 @@ run them in this order and wait once.
    invocation *and the same `CB_EXIT` status table* as Step 1, so `2`/`3`/`4`/`127`
    block here too rather than being read as an unclean `BEHIND`. Exit `0` /
    `safe_to_offer: true` is the authorization you carry into Step 3. A
-   **still-incomplete** `ac-gate` in `residual_blockers` here means item 2's gate
-   was left early — go back and finish the wait; it is not an unclean `BEHIND`.
-   Exit `1` once AC is ticked and `ac-gate` has completed **green** → the
-   `BEHIND` genuinely is not clean: `OUTCOME: blocked`, report
-   `reasons_not_safe`, and the parent runs `/fixpr`.
+   **still-incomplete** AC residual here — every name is the `ac-gate` job
+   and/or `workflow: .github/workflows/ac-gate.yml (pull_request)`, and no
+   other name — means item 2's gate was left early — go back and finish the
+   wait; it is not an unclean `BEHIND`. Exit `1` once AC is ticked and
+   `ac-gate` has completed **green** → the `BEHIND` genuinely is not clean:
+   `OUTCOME: blocked`, report `reasons_not_safe`, and the parent runs
+   `/fixpr`. A still-failing pair of the job and that exact workflow row is
+   the same real AC failure, not a second check.
 
    **`ac-gate`-only candidate:** run **`merge-gate.sh`** again — same invocation
    and the same `GATE_EXIT` semantics as Step 1. Do **not** use
@@ -469,10 +492,10 @@ run them in this order and wait once.
    | Re-probe result | Phase C action |
    |---|---|
    | `GATE_EXIT == 0` | Gate met. Carry into Step 3 as a normal gate-met merge. |
-   | `GATE_EXIT == 1`, `ac-gate` **absent** from `ci_status` on HEAD | Not a re-probe result you may read as green. `OUTCOME: blocked`, report `missing` verbatim. |
-   | `GATE_EXIT == 1`, only an **incomplete** `ac-gate` CI line remains | Item 2's wait was left early — go back and finish it. Not a blocker. |
-   | `GATE_EXIT == 1`, `ac-gate` still **failing** | A real AC failure: `OUTCOME: blocked` per Step 2 item 4. Not a rerun loop. |
-   | `GATE_EXIT == 1`, any other reason | `OUTCOME: blocked`, report `missing` verbatim. |
+   | `GATE_EXIT == 1`, `ac-gate` **absent** from `ci_status` on HEAD | Not a re-probe result you may read as green. `OUTCOME: blocked`, report `missing` verbatim. The exact AC workflow row without the job is this case. |
+   | `GATE_EXIT == 1`, only an **incomplete** CI line remains, and every name on it is the `ac-gate` job and/or `workflow: .github/workflows/ac-gate.yml (pull_request)` | Item 2's wait was left early — go back and finish it. Not a blocker. |
+   | `GATE_EXIT == 1`, `ac-gate` still **failing** (the exact AC workflow row may fail beside it) | A real AC failure: `OUTCOME: blocked` per Step 2 item 4. Not a rerun loop. |
+   | `GATE_EXIT == 1`, any other reason | `OUTCOME: blocked`, report `missing` verbatim. Any blocking name other than those two is this row. |
    | `GATE_EXIT` `2`/`3`/`4`/`127` | `OUTCOME: blocked`, report the message / name the unavailable helper. |
 
    `GATE_EXIT == 0` is the whole CI judgment here — do not second-guess the
