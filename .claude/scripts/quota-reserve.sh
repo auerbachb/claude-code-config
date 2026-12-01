@@ -159,7 +159,7 @@ notify() { # <message> — best effort, never fatal
 
 # Use a bounded projection of the same provider read, never another poll.
 next_account_notice() {
-  local rows="$1" source="$2" threshold="$3" observed="$4" helper result launcher
+  local rows="$1" source="$2" threshold="$3" observed="$4" helper result launcher extra
   helper="${HERE:+$HERE/}quota-resume-roster.sh"
   if [[ -z "$HERE" || ! -x "$helper" ]]; then
     printf ' Next account unknown.'; return 0
@@ -171,7 +171,14 @@ next_account_notice() {
     suggested)
       launcher="$(jq -r '.launcher // ""' <<<"$result" 2>/dev/null)"
       if [[ "$launcher" =~ ^claude-[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-        printf ' Next account: %s. From the stopped account, use /go-on --resume-options --target %s.' "$launcher" "$launcher"
+        # Sizes are display only. A helper failure leaves the account sentence unchanged.
+        extra=""
+        if extra="$("$helper" threads --source "$source" 2>/dev/null)"; then
+          extra="${extra//$'\n'/}"
+        else
+          extra=""
+        fi
+        printf ' Next account: %s. From the stopped account, use /go-on --resume-options --target %s.%s' "$launcher" "$launcher" "$extra"
       else
         printf ' Next account unknown.'
       fi ;;

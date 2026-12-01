@@ -66,6 +66,7 @@ Back to the [reference index](../README.md).
 - `subagent-thread-limit-park-hotspot-decision.md` — keep the usage-limit park procedure together (Issue #1693); two recent changes share the park and wake identity contract
 - `release-cadence.md` — agent-initiated TestFlight cadence: policy schema, `auto` interval derivation, the per-repo trigger table, why the `release:ios` label must be applied pre-merge, and the structural exclusion of the App Store path (#1169)
 - `pause-state.md` — state shape, triage rule rationale, deadline semantics, and legacy `.suspend` recovery for the `/pause` laptop-close wind-down command (Issues #1249 and #1310); companion to the `_pause_comment` block in `session-state-schema.json`
+- `pause-all.md` — machine-wide `/pause --all`: discovery across repos, the live-command proof, the per-session pause, the incomplete-verdict report, and where the parked threads are listed (Issue #2631)
 - `background-task-shutdown.md` — shared `/end` and `/pause` contract for launch gating, bounded cooperative checkpoint, exact-ID hard stop, recovery preservation, and zero-live-task verification (Issue #1308)
 - `universal-resume.md` — evidence map, precedence ladder, `pause`-vs-`end` newest-wins tie-break, resume receipt, refill/launch-gate rules, and degradation contract behind `/go-on` Step 0, the single resume front door for every stoppage class (Issue #1397); companion to the `_resume_comment` block in `session-state-schema.json`
 - `state-file-contracts.md` — expanded scoping, write-lock, migration, and field-type mechanics for `session-state.json` + handoffs (`handoff-files.md`; #625, #638, #639, #651, #655, #682, #687, #704, #757, #794, #967, #971)
@@ -89,3 +90,4 @@ Back to the [reference index](../README.md).
 - `greptile-setup.md` — Greptile dashboard setup notes
 - `greptile-reply-format.md` — reply conventions for Greptile threads
 - `aws-guidance.md` — full AWS new-experience guidance: terminology, Region/service constraints, spend-limit rules, service-availability check procedure, and help-level definitions; condensed summary in `CLAUDE.md` points here
+- `behaviour-tests.md` — how to run and read the rule-corpus behaviour tests, add a scenario, and grade a decision; the spend cap, the key variable, and the known gap that smaller-model sub-agent text is not tested directly (Issue #2595)

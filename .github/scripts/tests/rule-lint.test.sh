@@ -54,6 +54,18 @@ BASE_RULE_FILE_COUNT="$(find "${SANDBOX}/.claude/rules" -type f -name '*.md' | w
 
 mkdir -p "$NESTED_DIR"
 cp "${SANDBOX}/CLAUDE.md" "$CLAUDE_MD_BACKUP"
+# foo.md plus its index row add 10 words. The hard limit is 13000, so a legal
+# corpus within those 10 words would fail the index check on the fixture
+# itself. Drop one prose sentence from this sandbox copy only.
+python3 - "$SANDBOX/CLAUDE.md" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+needle = "Do not merge or commit to `main` outside this path unless the user explicitly overrides in chat.\n"
+text = path.read_text()
+if needle not in text:
+    raise SystemExit("sandbox CLAUDE.md is missing the prose sentence case (i) drops for headroom")
+path.write_text(text.replace(needle, "", 1))
+PY
 printf '%s\n' 'nested recursive fixture words' > "$NESTED_RULE"
 set_cap 13000
 

@@ -1,6 +1,6 @@
 # Chip Launching — One-Click Coding Threads
 
-Canonical mechanics for offering a coding-thread prompt as a **task chip** the user can click to spin off a new session. Shared by the four canonical emitters: `/pm` (Step 3.1), `/start-issue` (Step 7), `/issue-maker` (Step 9c), and `/wave` (Step 7.1). Skill-specific wiring stays in each SKILL.md; everything below is defined once, here. Any other `spawn_task` / chip offer — including ad-hoc agent suggestions — inherits the same contract via `chip-spawn.md`. **That rule also decides whether such an offer may exist at all:** its §"Emission gate" bars an ad-hoc chip from any thread that could run the work itself, so the mechanics below apply only to a chip that gate already permits. Recovery when one slips out anyway: §Wrong-chip recovery below.
+Canonical mechanics for offering a coding-thread prompt as a **task chip** the user can click to spin off a new session. Shared by the four canonical emitters: `/pm` (Step 3.1), `/start-issue` (Step 7), `/issue-maker` (Step 9c), and `/wave` (Step 7.1). Skill-specific wiring stays in each SKILL.md; everything below is defined once, here. Any other live card tool / chip offer — including ad-hoc agent suggestions — inherits the same contract via `chip-spawn.md`. **That rule also decides whether such an offer may exist at all:** its §"Emission gate" bars an ad-hoc chip from any thread that could run the work itself, so the mechanics below apply only to a chip that gate already permits. Recovery when one slips out anyway: §Wrong-chip recovery below.
 
 **Out of scope (explicit):** the retired PM handoff skill never offered chips and nothing reopens that (#562): its prompt was a portable context-turnover artifact, and a chip would hide the text the user came for.
 
@@ -67,11 +67,21 @@ The gate above bounds work **per thread**. Once work fans out across separate co
 
 ## Availability detection
 
-Chip mode is active **only** when the `mcp__ccd_session__spawn_task` tool is present in the session. Otherwise (CLI, headless, older client) the skill is in **fallback mode**.
+Chip mode is active when this session exposes a **live card tool**: the `ccd_session` tool that offers a clickable task card and does not start the session until the user clicks. Resolve it from the tool list, in this order:
 
-**Any `spawn_task` failure is treated as "unavailable"** — emit that issue's full fallback block instead. Failures are per-emission: one issue's failed spawn does not force the rest of the batch into fallback, but every issue must end up with either a chip or a full block. Never leave an issue with neither. Degrade quietly and note the fallback once; do not retry the same spawn.
+1. `mcp__ccd_session__spawn_task`, when present. It only offers a card.
+2. Otherwise `mcp__ccd_session__start_session`, and only with `initiation: own_initiative`. That value offers a card. `user_asked` starts a session immediately and is not a chip — it is the agent-started path in "Sessions an agent starts itself".
+3. Otherwise a later rename of either tool, when that tool is what offers the card. Do not call a name that is absent, and do not drop into fallback while a card-offering tool is present.
 
-## `spawn_task` invocation shape
+Otherwise (CLI, headless, no card tool) the skill is in **fallback mode**. The name is resolved at call time so a harness rename does not leave the instruction pointing at a missing tool.
+
+**Any live card tool failure is treated as "unavailable"** for that issue — emit its full fallback block instead. Failures are per-emission: one issue's failed offer does not force the rest of the batch into fallback, but every issue must end up with either a chip or a full block. Never leave an issue with neither. Degrade quietly and note the fallback once; do not retry the same offer.
+
+An unattended-guard denial of `start_session` is definite non-creation. The hook denies that call before it runs, whatever `initiation` is, and nothing was created, so use the fenced fallback. Do not change the hook. A `spawn_task` offer is not denied by that hook. While the operator is unattended, do not call `start_session` at all (`.claude/reference/unattended-mode.md`).
+
+## Live card tool invocation shape
+
+Call the tool resolved above, once per chip.
 
 | Param | Value |
 |-------|-------|
@@ -79,8 +89,10 @@ Chip mode is active **only** when the `mcp__ccd_session__spawn_task` tool is pre
 | `prompt` | The **complete self-contained thread prompt** — byte-identical to what fallback mode would print inside its fence |
 | `tldr` | 1–2 plain-English sentences: what the spawned session will do and why. No file paths, no jargon |
 | `cwd` | Repo root |
+| `initiation` | `own_initiative` when the live schema has the parameter. Never `user_asked` for a chip. |
+| `model`, `effort` | Pass them only when the live schema lists them. Map a picker label onto the schema's own enum from the schema in front of you (for example `Extra` to `xhigh`). Omit both when the schema has neither. |
 
-**Chips carry no model or effort preset.** The tool has no such parameter and cannot drive the picker. Therefore the recommended model **MUST** appear as a `**Model:** {MODEL} — {REASON}` line inside the `prompt` text itself, so the spawned session sees the recommendation, **and** in the visible short summary, so the user can set the picker before clicking.
+**A card cannot be relied on to preset model or effort.** `spawn_task` has no such parameter. One session on 2026-11-13 listed `model`, `effort`, and `initiation` on `start_session` and did not list `spawn_task` (Issue #2346). That observation is not shown to be general, and an accepted card is not shown to apply either setting (public reports #106501, #99862, #108962; this change did not click a card). Therefore the recommended model **MUST** appear as a `**Model:** {MODEL} — {REASON}` line inside the `prompt` text itself, so the spawned session sees the recommendation, **and** in the visible short summary, so the user can set the picker before clicking. Passing schema parameters does not replace those lines, the MODEL GUARD, or the pre-click warning.
 
 ## Model and effort lines
 
@@ -104,7 +116,7 @@ The `**Model:**` line is the **first line** of the `prompt` payload; the `**Effo
 
 ## Sessions an agent starts itself — the QUESTIONS block (issue #2283)
 
-A `start_session` brief that no human clicks — a session an agent starts on its own — also carries the verbatim `QUESTIONS:` block from `.claude/rules/human-queue.md`, placed after the MODEL GUARD preamble (and after SAFETY/MINDSET when present), and the whole queue of work goes in that first brief, not in later top-ups. In such a session the QUESTIONS block wins over the MODEL GUARD's menu, and says so in its own second line, so the session does not need this file to know it: on a family mismatch the session reports it to its parent by message and proceeds on the running model. Never call `start_session` while the operator is unattended (`.claude/reference/unattended-mode.md`); use sub-agents. A user-clicked chip is attended by construction and keeps the guard's menu; if the operator has since declared himself away, the unattended guard hook denies that menu and records the question like any other.
+Calling `start_session` as the live card tool with `initiation: own_initiative` is a chip, not this path: a human click still starts it, and the QUESTIONS block stays off the chip. A `start_session` brief that no human clicks — a session an agent starts on its own — also carries the verbatim `QUESTIONS:` block from `.claude/rules/human-queue.md`, placed after the MODEL GUARD preamble (and after SAFETY/MINDSET when present), and the whole queue of work goes in that first brief, not in later top-ups. In such a session the QUESTIONS block wins over the MODEL GUARD's menu, and says so in its own second line, so the session does not need this file to know it: on a family mismatch the session reports it to its parent by message and proceeds on the running model. Never call `start_session` while the operator is unattended (`.claude/reference/unattended-mode.md`); use sub-agents. A user-clicked chip is attended by construction and keeps the guard's menu; if the operator has since declared himself away, the unattended guard hook denies that menu and records the question like any other.
 
 ## Model-guard preamble
 
@@ -232,7 +244,7 @@ This does not touch the placement rule above — the claim instruction is *conte
 
 Every emitter writes the recommended model straight into the `**Model:**` line, because the recommendation is a judgment about *that issue* — a small mechanical fix and a subtle concurrency bug want different tiers, and neither answer comes from a lookup table. `chip-model-guard-lint.sh` checks each of the four emitters for the pre-click warning. (The `model-fleet.sh` resolver that a retired emitter once used is still available as a utility; no chip emitter uses it.)
 
-**Why prompt-level, not tooling-level:** there is no `spawn_task` model/effort parameter and no runtime mechanism for a thread to introspect its own active model — model identity is always asserted by the caller, never read back. The guard is therefore a best-effort self-report, not a hard technical guarantee. Full trade-off: `chip-model-guard-decision.md`.
+**Why prompt-level, not tooling-level:** the live card tool may list `model` and `effort`, but an accepted card is not shown to apply them, and there is no runtime mechanism for a thread to introspect its own active model — model identity is always asserted by the caller, never read back. The guard is therefore a best-effort self-report, not a hard technical guarantee. Full trade-off: `chip-model-guard-decision.md`.
 
 ## Upstream requirement — `spawn_task` model parameter
 
@@ -243,6 +255,8 @@ The harness should add optional **`model`** (and optionally **`effort`**) parame
 - Every chip `prompt` MUST still carry the `**Model:**` line, the `**Effort:**` line, and the MODEL GUARD preamble (non-negotiable — enforced repo-wide in Issue #731).
 - The visible short summary MUST still repeat both the `**Model:**` and `**Effort:**` lines so the user can set the picker manually before clicking.
 - When parent and chip models differ — especially **Fable parent → Sonnet/Opus chip** — emitters SHOULD add a one-line pre-click warning in the short summary (e.g. `**Parent is Fable — switch picker before click**`). Title/`tldr` alone do not enforce anything; the guard inside the spawned thread remains the hard stop.
+
+**#2346 (2026-12-01).** Instructions call the live card tool, not one frozen name. This environment cannot see the Claude Code Desktop tool list, so it did not re-check the 2026-11-13 observation, did not accept a card, and did not read `actual_model`. The guard and the pre-click warning stay. Issue #735 stays open: a schema field is not evidence that a click applies it.
 
 After #735 ships, chips should pass the recommended model and effort at the tool layer **and** keep the guard as a safety net for paste/fallback flows.
 
@@ -285,11 +299,11 @@ Both lines, every time — the picker has two controls and the summary is the on
 
 ## Offer Registry
 
-**Every emitter that calls `spawn_task` MUST call `chip-offer-registry.sh --reserve` first** (Issue #1225). The registry is the repo-wide, cross-thread, lifecycle-aware store for all chip offers; `active-work-cap.sh` reads it as a counting source so offered chips are visible to the cap even before a PR exists.
+**Every emitter that calls the live card tool MUST call `chip-offer-registry.sh --reserve` first** (Issue #1225). The registry is the repo-wide, cross-thread, lifecycle-aware store for all chip offers; `active-work-cap.sh` reads it as a counting source so offered chips are visible to the cap even before a PR exists.
 
 **Resolve the script** via the standard path order (`$HOME/.claude/skills-worktree/.claude/scripts/chip-offer-registry.sh`, `$HOME/.claude/scripts/chip-offer-registry.sh`, `.claude/scripts/chip-offer-registry.sh`). Full contract: `chip-offer-registry.sh --help`.
 
-**ONE ENTRY PER CHIP (not per issue).** A single `spawn_task` call (one chip) maps to one `--reserve` call. Pass `--issue` for every issue the chip covers so the registry can exclude them all from the legacy chip-log dedup count (#1238 §Deferral 1). For single-issue emitters this is `--issue N`; for batch emitters (e.g. `/issue-maker`) pass all issue numbers:
+**ONE ENTRY PER CHIP (not per issue).** A single live card tool call (one chip) maps to one `--reserve` call. Pass `--issue` for every issue the chip covers so the registry can exclude them all from the legacy chip-log dedup count (#1238 §Deferral 1). For single-issue emitters this is `--issue N`; for batch emitters (e.g. `/issue-maker`) pass all issue numbers:
 
 ```bash
 REGISTRY=<resolved path>
@@ -347,12 +361,12 @@ fi
 #   fi
 ```
 
-**After `spawn_task` succeeds:** record `$REG_TID` alongside the `spawn_task` task_id for later `--transition` calls.
+**After the live card tool succeeds:** record `$REG_TID` alongside the live card tool task_id for later `--transition` calls.
 
-**If `spawn_task` fails:** immediately call `--retract --task-id "$REG_TID"` to free the reservation without waiting for TTL expiry (#1238 §Deferral 2). TTL self-heals a crashed turn, but an explicit retract frees the slot in the same turn:
+**If the live card tool fails:** immediately call `--retract --task-id "$REG_TID"` to free the reservation without waiting for TTL expiry (#1238 §Deferral 2). TTL self-heals a crashed turn, but an explicit retract frees the slot in the same turn:
 
 ```bash
-# spawn_task failed — release the reservation immediately
+# live card tool failed — release the reservation immediately
 "$REGISTRY" --retract --task-id "$REG_TID" 2>/dev/null || true
 ```
 
@@ -368,7 +382,7 @@ The registry is **supplemental to the legacy issue-maker log** described in "Cro
 
 ## Chip state tracking
 
-Record the `task_id` returned by each successful `spawn_task`, keyed by issue number, **immediately** — before any dependent step. Track it wherever the skill already tracks that issue's state (`/pm`'s Active Work table is the canonical home; `/wave` writes there in a PM thread, and keeps session state otherwise). A chip whose `task_id` was not recorded cannot be dismissed — it is a live offer with no handle, so recording is not bookkeeping, it is the thing that makes withdrawal possible at all.
+Record the `task_id` returned by each successful live card tool call, keyed by issue number, **immediately** — before any dependent step. Track it wherever the skill already tracks that issue's state (`/pm`'s Active Work table is the canonical home; `/wave` writes there in a PM thread, and keeps session state otherwise). A chip whose `task_id` was not recorded cannot be dismissed — it is a live offer with no handle, so recording is not bookkeeping, it is the thing that makes withdrawal possible at all.
 
 An issue with a live recorded chip is **already offered**: skip it when re-running, rather than spawning a second chip for the same work.
 
@@ -378,7 +392,7 @@ The rule above — track a chip "wherever the skill already tracks that issue's 
 
 **The shared record is `/issue-maker`'s own session log**, `~/.claude/handoffs/issue-maker-*-log.json` (one file per capture thread, per `issue-maker/SKILL.md` Step 1). No separate store exists or is needed: the log already tracks `chip_task_id` per issue via an atomic read-modify-write helper, survives compaction, and already goes to `null` on retract.
 
-**`chip_task_id` now holds either an offer token or a chip `task_id`.** For sessions using the default inline-run offer, it holds a locally-generated offer token (not a `spawn_task` return). For sessions where the user requested a chip on the on-request path, it holds the `spawn_task` task_id. Both signal "already offered" equally for dedup purposes — the field name is unchanged so all readers work without modification.
+**`chip_task_id` now holds either an offer token or a chip `task_id`.** For sessions using the default inline-run offer, it holds a locally-generated offer token (not a live card tool return). For sessions where the user requested a chip on the on-request path, it holds the live card tool task_id. Both signal "already offered" equally for dedup purposes — the field name is unchanged so all readers work without modification.
 
 **Liveness rule:** an issue has a **live issue-maker offer** when some `issue-maker-*-log.json` file has an `issues[]` entry for that issue's `number` with `status: "open"` and a non-null `chip_task_id`. `chip_task_id == null` (never offered, retracted, or withdrawn) means no live offer. The `status: "open"` qualifier excludes the edge case where withdrawal failed — the issue is closed but the token is still tracked; a closed issue is never a candidate for `/wave` or `/pm` regardless, so this never surfaces as a false "already offered."
 
@@ -420,7 +434,7 @@ Withdraw a tracked chip via `mcp__ccd_session__dismiss_task` (pass the recorded 
 
 The section above withdraws a chip that was *correctly* offered and has since gone
 stale. This one covers the other case: a chip that **should never have been
-emitted** — an ad-hoc `spawn_task` offer from a thread that could have run the work
+emitted** — an ad-hoc live card tool offer from a thread that could have run the work
 itself, which `.claude/rules/chip-spawn.md` §"Emission gate" bars. Recovery is
 three steps and needs **no user prompt**; noticing is the whole trigger, and
 waiting to be told is itself part of the failure (issue [#1367](https://github.com/auerbachb/claude-code-config/issues/1367)).

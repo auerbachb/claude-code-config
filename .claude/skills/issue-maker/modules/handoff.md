@@ -42,7 +42,7 @@ If this thread has no `## Active Work` table, bootstrap one (`/pm` Step 3.2's sc
 
 The merge-authority bullet is the shared contract from `chip-launching.md` "Merge-authority line" — reproduce it **verbatim**, never softened into an approval request. The claim bullet is **Form A** of that file's "Claim line" — the launched handoff runs the read-only checks, then `/subagent` Step 6.0 acquires each eligible claim. Both are written out here as literal text rather than cited, for the same reason that file gives: a generated hand-off may land in a repo where `chip-launching.md` does not resolve, and a rule that lives only in prose never reaches the prompt. The only local addition is the **nested sub-bullet** scoping the claim to each issue in the list — kept off the canonical line on purpose, because `skill-portability-lint.sh` compares that whole line byte-for-byte and an appended clause fails it.
 
-**Epic variant payload.** Same block, byte for byte, except two sections. Keep the `**Model:**`/`**Effort:**` lines (the epic set's maximum tier), the verbatim model-guard preamble, and the whole `## Constraints` list unchanged — one template, never a second copy. Before rendering, re-run `create:epic-offer` section 1: an epic bound in this repo since the question stops here with that message, before any reservation. The claim below re-checks that `EPIC_BOUND` under the session-log lock and refuses any value other than empty or `none` (an unset value included); a bind landing after that read is stopped by the payload's own one-thread-per-repo line. The user can still pick inline, recorded as `create:epic-offer`'s `thread` → `inline` switch. Replace the opening sentence and `## Task` with the parent and its filed children, and `## Workflow` with:
+**Epic variant payload.** Same block, byte for byte, except two sections. Keep the `**Model:**`/`**Effort:**` lines (the epic set's maximum tier), the verbatim model-guard preamble, and the whole `## Constraints` list unchanged — one template, never a second copy. Before rendering, re-run `create:epic-offer` section 1: if this parent is already bound, or that read fails, stop here with that message, before any reservation. The claim below re-checks that `EPIC_BOUND` under the session-log lock and refuses any value other than empty or `none` (an unset value included). A bind of this same parent landing after that read is stopped by the payload's own line. The user can still pick inline, recorded as `create:epic-offer`'s `thread` → `inline` switch. Replace the opening sentence and `## Task` with the parent and its filed children, and `## Workflow` with:
 
 ```text
 ## Task
@@ -51,10 +51,10 @@ Run tracking parent #{parent} — {title} ({url}) as an epic: {P} planned childr
 {…one per filed child}
 
 ## Workflow
-Run `/pm epic #{parent}` in this thread. It works the parent's open children inline, and when children are still uncut it splits the rest from the parent's `## Not yet cut` list in waves of at most five. The parent itself is tracking-only: never claim it or run it as a pipeline. One `/pm epic` thread per repo; if this repo already has one bound, stop and say so.
+Run `/pm epic #{parent}` in this thread. It works the parent's open children inline, and when children are still uncut it splits the rest from the parent's `## Not yet cut` list in waves of at most five. The parent itself is tracking-only: never claim it or run it as a pipeline. Stop if `/pm epic #{parent}` refuses because this parent is already bound, and say so.
 ```
 
-**Reservation and launch receipts.** Replays use the saved payload and never reserve or launch again. A fresh handoff must have no outstanding registry/launch receipt. Registry `--reserve` creates an `offered` entry; that is capacity accounting, not proof that `spawn_task` happened. Every registry call, including reads and cleanup, uses the exact target `--repo "$REPO"`. Resolve the helpers and cap as below. Exit 7 defers without emitting or stamping an offer. Missing helpers/read failures before reservation retain the documented degraded uncounted path.
+**Reservation and launch receipts.** Replays use the saved payload and never reserve or launch again. A fresh handoff must have no outstanding registry/launch receipt. Registry `--reserve` creates an `offered` entry; that is capacity accounting, not proof that the live card tool ran. Every registry call, including reads and cleanup, uses the exact target `--repo "$REPO"`. Resolve the helpers and cap as below. Exit 7 defers without emitting or stamping an offer. Missing helpers before reservation retain the documented degraded uncounted path. An unreadable cap from a resolved helper defers and does not take that path.
 
 Persist a unique attempt claim **before** any external reservation, including for the degraded uncounted path. The locked session writer rejects an existing receipt atomically. Do not retry `--reserve` with the same ID: the helper appends duplicates rather than providing idempotency. After an uncertain response, read the exact ID from `--list` in the same repository; unknown state stops.
 
@@ -147,13 +147,13 @@ handoff_release_unstarted() {
 }
 ```
 
-In the same tool call as the block below, first assign `CHIP_TOOL_AVAILABLE=true` when `mcp__ccd_session__spawn_task` is in your tool list, else `CHIP_TOOL_AVAILABLE=false`. An unset flag is treated as `false`, and both uncounted paths say so.
+In the same tool call as the block below, first assign `CHIP_TOOL_AVAILABLE=true` when the live card tool is in your tool list, else `CHIP_TOOL_AVAILABLE=false`. Resolve that tool the way `chip-launching.md` "Availability detection" does: `mcp__ccd_session__spawn_task` when present, otherwise `mcp__ccd_session__start_session` (chip calls pass `initiation: own_initiative`), otherwise a later rename of the tool that offers a clickable card. An absent historical name is not fallback while a card tool is present. An unset flag is treated as `false`, and both uncounted paths say so.
 
 ```bash
 REGISTRY=""; CAP_SH=""; CAP_ADMISSION=""; REG_TID=""; REG_TID_RC=0
 case "${CHIP_TOOL_AVAILABLE:-}" in
   true) ;;
-  false) echo "DEGRADED: spawn_task unavailable (CHIP_TOOL_AVAILABLE=false) — inline handoff, continuing uncounted" >&2 ;;
+  false) echo "DEGRADED: live card tool unavailable (CHIP_TOOL_AVAILABLE=false) — inline handoff, continuing uncounted" >&2 ;;
   *) echo "DEGRADED: CHIP_TOOL_AVAILABLE not set — treating as false; inline handoff, continuing uncounted" >&2
      CHIP_TOOL_AVAILABLE=false ;;
 esac
@@ -217,7 +217,7 @@ if ! set_log "$MINE_DEF"'if .target_repo != $repo or (.reg_tid // "") != "" or .
        if ($par|length) != 1 or .epic_offer == null or .epic_offer.repository != $repo
           or .epic_offer.parent != ($epic|tonumber) or .epic_offer.state != "thread"
        then error("epic handoff needs a thread answer for this session-filed parent")
-       elif $bound != "" and $bound != "none" then error("an epic is bound in this repo, or the read failed; no second thread")
+       elif $bound != "" and $bound != "none" then error("this parent is already bound, or the read failed; no second thread")
        else [$root.issues[] | runnable | select(.chain.chain_id == $par[0].chain.chain_id) | .number] end end) as $covered |
     if ($covered|length) == 0 or $covered != $rendered then error("handoff issue snapshot changed") else
     .handoff_replays = ((.handoff_replays // {}) + {($attempt):{attempt_id:$attempt,repository:$repo,
@@ -305,7 +305,7 @@ fi
 handoff_read_payload || exit 1
 ```
 
-**Chip mode:** call `mcp__ccd_session__spawn_task` **once** with verb-first title (≤60 chars), the verified frozen prompt bytes emitted by the pre-tool fence, plain tldr, and repo-root cwd. Classify the actual result: `spawned` only with returned `TASK_ID`; `not-started` only if the tool was absent or its explicit result guarantees no task was created; otherwise `unknown` (timeout, disconnect, lost response). Never classify generic tool failure as proof of non-creation. Retain `REG_TID` separately for lifecycle transitions using `chip-offer-registry.sh --repo "$REPO" --transition --task-id "$REG_TID" --state <running|pr-backed|done>`; closing a captured issue is not a terminal event for the task. A replay never launches again.
+**Chip mode:** call the live card tool **once** with verb-first title (≤60 chars), the verified frozen prompt bytes emitted by the pre-tool fence, plain tldr, and repo-root cwd. Pass `initiation: own_initiative` when the schema has `initiation`. Pass `model` and `effort` only when the schema lists them; keep the prompt lines and the guard either way. Classify the actual result: `spawned` only with returned `TASK_ID`; `not-started` only if the tool was absent, the unattended guard denied the call, or its explicit result guarantees no task was created; otherwise `unknown` (timeout, disconnect, lost response). An unattended-guard denial is definite non-creation. Never classify generic tool failure as proof of non-creation. Retain `REG_TID` separately for lifecycle transitions using `chip-offer-registry.sh --repo "$REPO" --transition --task-id "$REG_TID" --state <running|pr-backed|done>`; closing a captured issue is not a terminal event for the task. A replay never launches again.
 
 After confirmed success, persist the returned task ID against the saved attempt. If both writes fail, the prior `spawn-uncertain` receipt remains; report the returned ID for reconciliation without claiming it is recorded. Never release capacity or print an executable fallback after possible/confirmed spawn. Print the short summary per `chip-launching.md` only for confirmed success.
 

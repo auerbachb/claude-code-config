@@ -20,11 +20,11 @@
 #
 # USAGE
 #   monitor-quiet-tick.sh --kind babysit --pr N --generation G [--repo owner/name] [--input-digest D]
-#   monitor-quiet-tick.sh --kind pm-day --repo owner/name --generation G [--input-digest D]
+#   monitor-quiet-tick.sh --kind pm-day --repo owner/name --generation G [--lane NAME] [--input-digest D]
 #   monitor-quiet-tick.sh --record --kind babysit --pr N [--repo owner/name] --quiet-ok true|false
 #       [--blocker-counting true|false] [--widen-at N] [--freeze-at N|none]
 #       [--tick-start-digest D | --input-digest D]
-#   monitor-quiet-tick.sh --record --kind pm-day --repo owner/name --quiet-ok true|false
+#   monitor-quiet-tick.sh --record --kind pm-day --repo owner/name [--lane NAME] --quiet-ok true|false
 #       [--widen-at N] [--freeze-at N|none] [--tick-start-digest D | --input-digest D]
 #   monitor-quiet-tick.sh --print-digest --kind babysit|pm-day (--pr N | --repo owner/name)
 #   monitor-quiet-tick.sh --disarm --kind babysit|pm-day (--pr N | --repo owner/name)
@@ -55,7 +55,7 @@
 #   dispatch in flight, pm day is neither parked nor paused; the contract is
 #   current (its tick_count equals the watcher's) with quiet_ok=true; the next
 #   streak keeps the stored effective cadence (base below widen_at, else
-#   max(15, 3 x base)), stays below freeze_at and, when counting, below
+#   max(15, 3 x base), 51-75 pulled back to 45), stays below freeze_at and, when counting, below
 #   max_blocker_ticks; the freshly computed input digest equals the recorded
 #   one; and the counter write wins its compare-and-set.
 #   Anything else exits 0 (emit): a changed digest, a threshold crossing, a
@@ -101,7 +101,7 @@ printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(basename "$0")" "${*//$'\n'/ }" 2>
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_HELPER="${MONITOR_QUIET_STATE_HELPER:-$SCRIPT_DIR/session-state.sh}"
 
-MODE=tick KIND="" PR="" REPO="" GENERATION="" INPUT_DIGEST="" TICK_START_DIGEST=""
+MODE=tick KIND="" PR="" REPO="" LANE="" GENERATION="" INPUT_DIGEST="" TICK_START_DIGEST=""
 QUIET_OK="" BLOCKER_COUNTING=false WIDEN_AT=3 FREEZE_AT=9
 
 usage() {
@@ -117,10 +117,10 @@ while [[ $# -gt 0 ]]; do
     --record) MODE=record; shift ;;
     --print-digest) MODE=print; shift ;;
     --disarm) MODE=disarm; shift ;;
-    --kind|--pr|--repo|--generation|--input-digest|--tick-start-digest|--quiet-ok|--blocker-counting|--widen-at|--freeze-at)
+    --kind|--pr|--repo|--lane|--generation|--input-digest|--tick-start-digest|--quiet-ok|--blocker-counting|--widen-at|--freeze-at)
       [[ $# -ge 2 ]] || usage_fail "$1 needs a value"
       case "$1" in
-        --kind) KIND="$2" ;; --pr) PR="$2" ;; --repo) REPO="$2" ;; --generation) GENERATION="$2" ;;
+        --kind) KIND="$2" ;; --pr) PR="$2" ;; --repo) REPO="$2" ;; --lane) LANE="$2" ;; --generation) GENERATION="$2" ;;
         --input-digest) INPUT_DIGEST="$2" ;; --tick-start-digest) TICK_START_DIGEST="$2" ;; --quiet-ok) QUIET_OK="$2" ;;
         --blocker-counting) BLOCKER_COUNTING="$2" ;; --widen-at) WIDEN_AT="$2" ;; --freeze-at) FREEZE_AT="$2" ;;
       esac
@@ -136,7 +136,15 @@ if [[ "$KIND" == babysit ]]; then
   OBJ_PATH=".prs[\"$PR\"]"
 else
   [[ -n "$REPO" ]] || usage_fail "--kind pm-day needs --repo owner/name"
-  OBJ_PATH=".repos[\"$REPO\"].day"
+  if [[ -n "$LANE" ]]; then
+    [[ "$LANE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || usage_fail "--lane must be a short token"
+    OBJ_PATH=".repos[\"$REPO\"].day_lanes[\"$LANE\"]"
+  else
+    OBJ_PATH=".repos[\"$REPO\"].day"
+  fi
+fi
+if [[ -n "$LANE" && "$KIND" != pm-day ]]; then
+  usage_fail "--lane applies to --kind pm-day only"
 fi
 if [[ "$MODE" == tick ]]; then
   [[ -n "$GENERATION" ]] || usage_fail "tick mode needs --generation"
@@ -247,7 +255,7 @@ JQ_STRIP='def strip: walk(if type == "object"
 # leave/window deadline, and any key added later. The own part is the keys the tick
 # itself writes (TICK_OWN); the contract re-reads only those at record time, so the
 # tick's own writes do not defeat quiet while another session's write still emits.
-JQ_OWN='def own_keys: ["day", "prs", "pipelines", "pm_backlog_scan_at", "pm_standing_queues", "pm_receipts"];
+JQ_OWN='def own_keys: ["day", "day_lanes", "prs", "pipelines", "pm_backlog_scan_at", "pm_standing_queues", "pm_receipts"];
   def own: with_entries(select(.key as $k | own_keys | index($k)));
   def foreign: with_entries(select(.key as $k | own_keys | index($k) | not));'
 
@@ -283,12 +291,17 @@ pm_day_external_projection() {
   jq -cnS --slurpfile ss "$TMPD/repo.json" --slurpfile ags "$TMPD/agents.json" \
     --slurpfile ps "$TMPD/prs.json" --slurpfile iss "$TMPD/issues.json" --slurpfile pri "$TMPD/prio-proj.json" \
     --arg budget "$(check_rc credit-budget.sh --check)" --arg hz "$hz" "$JQ_STRIP$JQ_OWN"'
+    def owner_view:
+      if type != "object" then null
+      else {active, monitor_generation, monitor_task_id, lane, scope_paths, scope_labels} end;
     if ([$ss, $ags, $ps, $iss, $pri] | any(length != 1)) or ($ss[0] | type) != "object"
        or ($ps[0] | type) != "array" or ($iss[0] | type) != "array"
     then error("degenerate state or GitHub read") else . end |
     {repo_foreign: ($ss[0] | foreign | strip), agents: ($ags[0] | strip),
      prs: ($ps[0] | sort_by(.number)), issues: ($iss[0] | sort_by(.number)), priority: $pri[0],
-     budget: $budget, horizon: $hz}'
+     budget: $budget, horizon: $hz,
+     lane_owners: {day: ($ss[0].day | owner_view),
+       lanes: (($ss[0].day_lanes // {}) | if type == "object" then map_values(owner_view) else null end)}}'
 }
 
 pm_day_state_projection() {
@@ -349,7 +362,9 @@ if [[ "$KIND" == babysit ]]; then QUIET_PATH="$OBJ_PATH.babysit.quiet"; else QUI
 force_flag() {
   local key="${REPO:-}"
   [[ -n "$key" ]] || key=$(git config --get remote.origin.url 2>/dev/null) || key=""
-  key="$KIND-${key:-unknown}-${PR:-day}"
+  local slot="${PR:-day}"
+  if [[ "$KIND" == pm-day && -n "$LANE" ]]; then slot="$LANE"; fi
+  key="$KIND-${key:-unknown}-$slot"
   printf '%s/.claude/monitor-quiet/force-emit-%s' "${HOME:-/tmp}" "$(printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_')"
 }
 
@@ -454,7 +469,8 @@ PRE=$(jq -r --arg kind "$KIND" --arg gen "$GENERATION" "$JQ_W"'
   else
     (.digest_streak + 1) as $next
     | W.cadence_base_minutes as $base
-    | ([15, 3 * $base, $base] | max) as $wide
+    | ([15, 3 * $base, $base] | max) as $w0
+    | (if $w0 >= 51 and $w0 <= 75 then 45 else $w0 end) as $wide
     | (if $next >= W.quiet.widen_at then $wide else $base end) as $implied
     | if $implied != W.cadence_effective_minutes then "threshold-cadence"
       elif W.quiet.freeze_at != null and $next >= W.quiet.freeze_at then "threshold-freeze"

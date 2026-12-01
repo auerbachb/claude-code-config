@@ -341,4 +341,51 @@ if [[ -f "$TLDR" ]]; then
   pass "tldr parent-share contract"
 fi
 
+# Test 12: cheap-read share per class, with a stated floor and a flag under it.
+SHARE_SID="12121212-3434-5656-7878-909090909090"
+SHARE_T="$HOME/.claude/projects/proj-a/$SHARE_SID.jsonl"
+python3 - "$SHARE_T" <<'PY'
+import json, sys
+path = sys.argv[1]
+def turn(user, usage, stamp):
+    return [
+        {"type": "user", "timestamp": stamp, "message": {"role": "user", "content": user}},
+        {"type": "assistant", "timestamp": stamp, "message": {"id": "m-" + stamp, "model": "claude-opus-4-7",
+            "content": [{"type": "text", "text": "ok"}], "usage": usage}},
+    ]
+recs = []
+# changed_nothing_checkin: 80 uncached + 20 cache reads = 20% (below the 50% floor).
+recs += turn("<ci-monitor-event>quiet", {"input_tokens": 80, "output_tokens": 1,
+    "cache_read_input_tokens": 20, "cache_creation_input_tokens": 0}, "2026-08-05T10:00:00Z")
+# user_reply: 10 uncached + 90 cache reads = 90% (at or above the floor).
+recs += turn("thanks", {"input_tokens": 10, "output_tokens": 1,
+    "cache_read_input_tokens": 90, "cache_creation_input_tokens": 0}, "2026-08-05T10:01:00Z")
+with open(path, "w") as fh:
+    for rec in recs:
+        fh.write(json.dumps(rec) + "\n")
+PY
+SHARE_OUT="$(bash "$REPORT" --session "$SHARE_SID" --transcript "$SHARE_T" --log "$TMP_BASE/absent.log" --json)"
+python3 - "$SHARE_OUT" <<'PY' || fail "cheap-read share or flag was wrong"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["cheap_read_floor_pct"] == 50, d["cheap_read_floor_pct"]
+by = {row["class"]: row["cheap_read_share"] for row in d["drivers"]}
+cold, warm = by["changed_nothing_checkin"], by["user_reply"]
+assert cold["value"] == 20.0 and cold["floor_pct"] == 50 and cold["flagged"] is True, cold
+assert warm["value"] == 90.0 and warm["flagged"] is False, warm
+assert by["other"]["value"] is None and by["other"]["flagged"] is False, by["other"]
+PY
+SHARE_MD="$(bash "$REPORT" --session "$SHARE_SID" --transcript "$SHARE_T" --log "$TMP_BASE/absent.log")"
+python3 - "$SHARE_MD" <<'PY' || fail "markdown share lines were wrong"
+import sys
+text = sys.argv[1]
+assert "Floor: 50%." in text, text
+lines = [line for line in text.splitlines() if "cheap-read share" in line]
+cold = next(line for line in lines if line.startswith("- changed_nothing_checkin:"))
+warm = next(line for line in lines if line.startswith("- user_reply:"))
+assert "cheap-read share 20.0% (floor 50%) — below floor" in cold, cold
+assert "cheap-read share 90.0% (floor 50%)" in warm and "below floor" not in warm, warm
+PY
+pass "cheap-read share and floor flag"
+
 echo "All orchestrator-cost-report tests passed."

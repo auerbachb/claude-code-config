@@ -10,6 +10,9 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | Script | Purpose |
 |--------|---------|
 <!-- catalog:rows:begin -->
+| [behaviour-cost.sh](../behaviour-cost.sh) | Estimate behaviour-test spend and stop when the next call would exceed --max-usd |
+| [behaviour-grade.sh](../behaviour-grade.sh) | Grade one saved model decision against a behaviour scenario, with no API call |
+| [behaviour-test.sh](../behaviour-test.sh) | Run behaviour scenarios against the always-loaded rule corpus and write a pass-rate report |
 | [desk-cli.sh](../../../desk/bin/desk-cli.sh) | Human-queue CLI for the desk (`desk/bin/desk-cli.sh`): runs human-queue.sh with the store URL found the way the capture hook finds it |
 | [desk-policy.sh](../../../desk/bin/desk-policy.sh) | Human-queue desk policy (`desk/bin/desk-policy.sh`): prints desk/policy.json's effective values (tick cadence, interrupt rule, end of day, set size, live-desk bound) as JSON; an invalid file is the defaults with one warning |
 | [desk-tick.sh](../../../desk/bin/desk-tick.sh) | Human-queue desk tick loop (`desk/bin/desk-tick.sh`): the /desk Monitor command; ticks the store and prints a line only when the desk has something to do |
@@ -26,6 +29,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [reference-catalog-lint.sh](../reference-catalog-lint.sh) | Lint the `.claude/reference/` catalog against the directory contents (index/disk parity, no phantoms, no duplicates) |
 | [report-path.sh](../report-path.sh) | Return a collision-free monthly report path for `/review-stack-audit`, so a second same-month audit cannot overwrite the first |
 | [stoppage-note.sh](../../../desk/bin/stoppage-note.sh) | Records the stoppage causes only an orchestrator knows (`out_of_work`, `blocked_by_error`) in the desk's private database (`desk/bin/stoppage-note.sh`) |
+| [thread-boundary.sh](../thread-boundary.sh) | Record a verified merge and print the one-time idle close hint or fresh-thread advisory |
 | [verify-exit-report-block.sh](../verify-exit-report-block.sh) | Verify stdin contains a parseable EXIT_REPORT with all required fields |
 | [wake-target.sh](../../../desk/bin/wake-target.sh) | Human-queue wake-up address (`desk/bin/wake-target.sh`): maps a Decision's return address to the running session's messaging address; read-only |
 <!-- catalog:rows:end -->

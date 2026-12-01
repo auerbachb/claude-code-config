@@ -108,9 +108,10 @@
 #                   Schema and profile layout: .claude/reference/ai-quotas.md.
 #                   Each account's optional `nickname` is what the table's
 #                   ACCOUNT column shows; without one it shows the label.
-#   claude          The account's live OAuth access token — macOS Keychain
-#                   item named by the registry's `credential_ref.service`, or
-#                   `<profile_dir>/.credentials.json` elsewhere — then
+#   claude          The account's live OAuth access token — a nonempty
+#                   `<profile_dir>/.credentials.json` on every platform, or,
+#                   on macOS only when that file is absent or empty, the
+#                   Keychain item named by `credential_ref.service` — then
 #                   GET https://api.anthropic.com/api/oauth/usage with
 #                   `anthropic-beta: oauth-2025-04-20` and a
 #                   `User-Agent: claude-code/<version>` header. The
@@ -143,10 +144,12 @@
 #                   token and the cookie never reach argv, stdout, stderr, the
 #                   history file, or the telemetry line.
 #
-#                   No browser, and none possible: cursor.com's sign-in page
-#                   runs a human-verification check that fails inside every
-#                   automation browser, which is what retired the Playwright
-#                   reader this replaced (#1703). One IDE holds one Cursor
+#                   The IDE-token path launches no browser. Sign-in stays in
+#                   the IDE: cursor.com's sign-in page runs a human-verification
+#                   check that fails inside every automation browser, which is
+#                   what retired the Playwright reader (#1703). An attended
+#                   `--browser` read can use an already signed-in Chrome
+#                   session; it does not sign in. One IDE holds one Cursor
 #                   account, so one machine reads one Cursor account.
 #   antigravity     Google's quota service, asked with the sign-in `agy` holds in the
 #                   keychain (Issue #2465; sources backend,terminal,observation; terminal, Issue #2466, runs `agy` in a visible terminal on attended runs only), else the text of the `agy` `/usage` panel, saved with its capture
@@ -942,9 +945,9 @@ emit_row() { # <provider> <label> <email> <window> <used_pct|""> <resets_epoch|"
       pct_per_day: null,
       days_left: null,
       days_left_note: null,
-      # #2280. The saved reading for an account whose live read failed. Set
-      # only on derived rows by apply_last_known; `used_pct` stays null on
-      # every row, so a saved figure is never read as live usage.
+      # #2280, #2515. The saved reading for a window whose live read failed.
+      # Set only on derived rows by apply_last_known; `used_pct` stays null
+      # on every such row, so a saved figure is never read as live usage.
       last_known_used_pct: null,
       last_known_at_epoch: null,
       last_known_at_et: null,
@@ -989,6 +992,16 @@ emit_row() { # <provider> <label> <email> <window> <used_pct|""> <resets_epoch|"
   cat "$rowf" >> "$ROWS"
 }
 
+# The one-line CLI sign-in step. `agent` is the current entry point. The
+# backward-compatible alias is used only when it is the binary on PATH.
+cursor_cli_login_step() {
+  if ! command -v agent >/dev/null 2>&1 && command -v cursor-agent >/dev/null 2>&1; then
+    printf 'Run `cursor-agent login` in a terminal, then rerun /quotas'
+  else
+    printf 'Run `agent login` in a terminal, then rerun /quotas'
+  fi
+}
+
 relogin_hint() { # <provider> <label>
   local quoted
   quoted="$(jq -nr --arg value "$2" '$value | if test("^[A-Za-z0-9@._+%-]+$") then . else @sh end')"
@@ -1001,7 +1014,7 @@ effective_sources() { # <provider> <account-index>
   printf '%s' "$CONFIG" | jq -r --arg p "$1" --argjson i "$2" '
     .accounts[$i].sources // (if $p == "claude" then ["oauth-usage","browser"]
       elif $p == "codex" then ["app-server","http"]
-      elif $p == "antigravity" then ["backend","terminal","observation"] else ["ide-token","browser"] end) | .[]'
+      elif $p == "antigravity" then ["backend","terminal","observation"] else ["cli","ide-token","browser"] end) | .[]'
 }
 
 # Shared mapping from a browser observation's fixed error class to a row and
@@ -1243,6 +1256,7 @@ read_source_chain() { # <provider> <label> <dir> <service> <index>
       case "$provider:$source" in
         claude:oauth-usage) read_claude_account "$label" "$dir" "$service" ;;
         codex:app-server|codex:http) read_codex_account "$label" "$dir" "$source" ;;
+        cursor:cli) read_cursor_cli "$label" ;;
         cursor:ide-token) read_cursor_account "$label" ;;
         cursor:browser) read_cursor_browser "$label" ;;
         claude:browser) read_claude_browser "$label" "$dir" ;;
@@ -1290,7 +1304,7 @@ if [[ -n "$BROWSER_RESULTS" ]]; then
     && [[ "$RESUME_PROVIDER" == cursor || "$RESUME_PROVIDER" == claude ]] \
     || die_usage "--browser-results requires a readable Cursor or Claude observation file"
   resume_targets="$(printf '%s' "$CONFIG" | jq --arg account_label "$ACCOUNT_FILTER" --arg provider "$RESUME_PROVIDER" '[.accounts[] | select(.label == $account_label and .provider == $provider)]')"
-  printf '%s' "$resume_targets" | jq -e 'length == 1 and ((.[0].sources // (if .[0].provider == "claude" then ["oauth-usage","browser"] else ["ide-token","browser"] end)) | index("browser") != null)' >/dev/null \
+  printf '%s' "$resume_targets" | jq -e 'length == 1 and ((.[0].sources // (if .[0].provider == "claude" then ["oauth-usage","browser"] else ["cli","ide-token","browser"] end)) | index("browser") != null)' >/dev/null \
     || die_usage "--browser-results requires one unambiguous Cursor or Claude label with browser configured for the observation's provider"
 fi
 COUNT="$(printf '%s' "$CONFIG" | jq '.accounts | length' 2>/dev/null || true)"
@@ -1515,14 +1529,29 @@ record_last_known() { # <doc-json-file> — save usable live rows; the helper ke
   return 0
 }
 
-apply_last_known() { # <doc-json-file> — saved figures for accounts with no usable live row
+apply_last_known() { # <doc-json-file> — saved figures for failed windows
+  # An account with no usable live row keeps the account-wide placement (#2330).
+  # A failed window beside a usable live row shows only that window's own saved
+  # series (#2515). The figureless Codex row carries no fetched_at_epoch (the
+  # live extra has no capture time), so stamp_fetched_field reads
+  # last_known_at_epoch and labels the figure saved. Readers stay live-only.
   [[ "$LK_ENABLED" -eq 1 ]] || return 0
   local keys="$TMP/lk-keys.jsonl" saved="$TMP/lk-saved.jsonl" enriched="$TMP/lk-enriched.jsonl"
   local line fetched resets fet_et res_et
   jq -c '
-    ([ .rows[] | select(.status == "ok" and ((.used_pct | type) == "number")) | {provider, label} ]) as $ok
+    def usable: (.status == "ok") and ((.used_pct | type) == "number");
+    # A failed window that may take its own saved series: no numeric usage,
+    # and, for Cursor, an explicit pool. A pool-less Cursor placeholder is not
+    # eligible here, so a partial account never fans out into extra pools.
+    def partial:
+      (usable | not) and ((.used_pct | type) != "number")
+      and (.provider != "cursor" or ((.pool | type) == "string" and .pool != ""));
+    ([ .rows[] | select(usable) | {provider, label} ] | unique) as $ok
+    | ([ .rows[] | select(partial) | {provider, label} ] | unique) as $part
     | [ .rows[] | {provider, label} ] | unique | .[]
-    | select(. as $a | ($ok | any(. == $a)) | not)' "$1" > "$keys" 2>/dev/null || return 0
+    | . as $a
+    | select(([$ok[] | select(. == $a)] | length) == 0
+            or ([$part[] | select(. == $a)] | length) > 0)' "$1" > "$keys" 2>/dev/null || return 0
   [[ -s "$keys" ]] || return 0
   if ! lk_run lookup --dir "$LK_DIR" --now "$NOW" < "$keys" > "$saved" 2>"$TMP/lk-lookup.err"; then
     warn "DEGRADED: could not read last-known readings from ${LK_DIR} — no saved figures shown"
@@ -1544,11 +1573,31 @@ apply_last_known() { # <doc-json-file> — saved figures for accounts with no us
   [[ -s "$enriched" ]] || return 0
   jq --argjson now "$NOW" --slurpfile series "$enriched" '
     def usable: (.status == "ok") and ((.used_pct | type) == "number");
+    def partial:
+      (usable | not) and ((.used_pct | type) != "number")
+      and (.provider != "cursor" or ((.pool | type) == "string" and .pool != ""));
     def key: {provider: .provider, label: .label};
+    def series_key: .pool // .window;
+    # The seven last-known fields and the ok-to-unreadable conversion. The
+    # account-wide path then rewrites window and pool and restores account
+    # columns; the partial path keeps the row identity and does not.
+    def derive($r; $x):
+      $r + {
+        used_pct: null,
+        status: (if $r.status == "ok" then "unreadable" else $r.status end),
+        detail: (if $r.status == "ok" then "live read returned no usable figure" else $r.detail end),
+        last_known_used_pct: $x.used_pct,
+        last_known_at_epoch: $x.fetched_at_epoch,
+        last_known_at_et: $x.fetched_at_et,
+        last_known_source: $x.source,
+        last_known_resets_at_epoch: $x.resets_at_epoch,
+        last_known_resets_et: $x.resets_et,
+        last_known_expired: $x.expired
+      };
     # The account-level columns of a restored row: ONE saved observation for the whole account
     # (the newest unexpired saved row that carries any), never a mix; its top-tier group is
     # dropped when the allowance own reset has passed; and any value the current observation
-    # already carries on the row wins over the saved one.
+    # already carries on the row wins over the saved one. Account-wide failures only (#2330).
     def akeys: ["paid_enabled","paid_cap_usd","paid_cap_unlimited","paid_spent_usd","paid_currency","paid_period",
                 "paid_read_at_epoch","limit_resets_available","limit_resets","top_label","top_used_pct","top_resets_at_epoch"];
     def acct_for($r):
@@ -1560,42 +1609,47 @@ apply_last_known() { # <doc-json-file> — saved figures for accounts with no us
       + ($r | with_entries(select(.key as $k | (akeys | index($k)) != null and .value != null)));
     . as $doc
     | ([ .rows[] | select(usable) | key ]) as $ok
-    # The unusable rows of accounts with no usable row, in live-row order. Only
-    # these can receive a saved series (#2330).
+    # The unusable rows of accounts with no usable row, in live-row order.
+    # Only these take the account-wide placement (#2330).
     | ([ $doc.rows | to_entries[]
          | select((.value | usable) | not)
          | .value as $r | select(([ $ok[] | select(. == ($r | key)) ] | length) == 0)
          | {i: .key, k: (.value | key), m: (.value | (.pool // .window))} ]) as $cand
-    # Each saved series is claimed ONCE per account: by the first such row whose
-    # window or pool is its own, else (an orphan, e.g. a 5-hour reading under a
-    # 7-day account-wide failure placeholder) by the first such row of the account.
-    # A row that claims nothing, a later duplicate-key row included, and every row
-    # of an account with no saved series, is left exactly as read.
+    # Each saved series is claimed ONCE per such account: by the first such row
+    # whose window or pool is its own, else (an orphan, e.g. a 5-hour reading
+    # under a 7-day account-wide failure placeholder) by the first such row of
+    # the account. A row that claims nothing, a later duplicate-key row
+    # included, and every row of an account with no saved series, is left
+    # exactly as read. Accounts that have a usable row never reach this.
     | (reduce $series[] as $x ({};
         ([ $cand[] | select(.k == {provider: $x.provider, label: $x.label}) ]) as $rows
         | if ($rows | length) == 0 then .
-          else ([ $rows[] | select(.m == ($x.pool // $x.window)) ] | first) as $hit
+          else ([ $rows[] | select(.m == ($x | series_key)) ] | first) as $hit
             | if $hit != null then .[$hit.i | tostring].own += [$x]
               else .[$rows[0].i | tostring].orphan += [$x] end
           end)) as $claims
     | .rows = [ $doc.rows | to_entries[] | .key as $i | .value as $r
-        | (($claims[$i | tostring] // {}) | (.own // []) + (.orphan // [])) as $saved
-        | if ($saved | length) == 0 then $r
-          else $saved[] as $x
-            | $r + {
-                window: (if $x.provider == "cursor" then "billing-cycle" else $x.window end),
-                pool: (if $x.provider == "cursor" then ($x.pool // $x.window) else null end),
-                used_pct: null,
-                status: (if $r.status == "ok" then "unreadable" else $r.status end),
-                detail: (if $r.status == "ok" then "live read returned no usable figure" else $r.detail end),
-                last_known_used_pct: $x.used_pct,
-                last_known_at_epoch: $x.fetched_at_epoch,
-                last_known_at_et: $x.fetched_at_et,
-                last_known_source: $x.source,
-                last_known_resets_at_epoch: $x.resets_at_epoch,
-                last_known_resets_et: $x.resets_et,
-                last_known_expired: $x.expired
-              } + acct_for($r)
+        | if ([ $ok[] | select(. == ($r | key)) ] | length) > 0 then
+            # Partial success (#2515): one own series, or the row unchanged.
+            # No orphan, no added or dropped row, no saved account columns.
+            if ($r | usable) or (($r | partial) | not) then $r
+            else
+              ([ $series[]
+                 | select(.provider == $r.provider and .label == $r.label
+                          and (if $r.provider == "cursor" then ($r.pool == (. | series_key))
+                                else ($r.window == (. | series_key)) end)) ]
+               | sort_by(.fetched_at_epoch // 0) | last) as $hit
+              | if $hit == null then $r else derive($r; $hit) end
+            end
+          else
+            (($claims[$i | tostring] // {}) | (.own // []) + (.orphan // [])) as $saved
+            | if ($saved | length) == 0 then $r
+              else $saved[] as $x
+                | derive($r; $x)
+                  + { window: (if $x.provider == "cursor" then "billing-cycle" else $x.window end),
+                      pool: (if $x.provider == "cursor" then ($x.pool // $x.window) else null end) }
+                  + acct_for($r)
+              end
           end
       ]' "$1" > "$TMP/lk-doc.json" 2>/dev/null && mv "$TMP/lk-doc.json" "$1" \
     || warn "DEGRADED: could not place saved figures in the report — showing live status only"
@@ -1658,13 +1712,40 @@ ROWS_JSON="$TMP/rows.json"
 jq -s '.' "$ROWS" > "$ROWS_JSON" 2>/dev/null || die 70 "could not assemble the rows into an array"
 # Build actions from registered identity, never endpoint prose. The nullable
 # field is present on every final row, including successful fallback rows.
-jq 'map(. + {action: (if .status != "needs-login" or (.label|test("[\u0000-\u001f\u007f]")) then null
-  elif .provider == "cursor" and .source == "browser" then "open the Cursor dashboard in Chrome and sign in"
-  elif .provider == "cursor" then "open the Cursor IDE and sign in"
-  elif .provider == "claude" and .source == "browser" then "open the claude.ai usage page in Chrome and sign in"
-  elif .provider == "claude" or .provider == "codex" then
-    "/quotas-setup relogin " + (if (.label|startswith("-")) then "-- " else "" end) + (.label | if test("^[A-Za-z0-9@._+%-]+$") then . else @sh end) + " " + .provider
-  else null end)})' "$ROWS_JSON" > "$TMP/actions.json" \
+# login_hint is display-only: an earlier needs-login for this account, when
+# the row that won came from a different source. It is not stored in history,
+# last-known, or the outcomes ledger — those writers select their own fields.
+ATTEMPTS_JSON="$TMP/attempts.json"
+if [[ -s "$OUTCOMES_RUN" ]]; then
+  jq -s '.' "$OUTCOMES_RUN" > "$ATTEMPTS_JSON" 2>/dev/null || printf '[]\n' > "$ATTEMPTS_JSON"
+else
+  printf '[]\n' > "$ATTEMPTS_JSON"
+fi
+CLI_LOGIN_STEP="$(cursor_cli_login_step)"
+jq --arg cli_login "$CLI_LOGIN_STEP" --slurpfile attempts "$ATTEMPTS_JSON" '
+  ($attempts[0] // []) as $led
+  | map(
+      . as $row
+      | . + {
+          action: (if .status != "needs-login" or (.label|test("[\u0000-\u001f\u007f]")) then null
+            elif .provider == "cursor" and .source == "cli" then $cli_login
+            elif .provider == "cursor" and .source == "browser" then "open the Cursor dashboard in Chrome and sign in"
+            elif .provider == "cursor" then "open the Cursor IDE and sign in"
+            elif .provider == "claude" and .source == "browser" then "open the claude.ai usage page in Chrome and sign in"
+            elif .provider == "claude" or .provider == "codex" then
+              "/quotas-setup relogin " + (if (.label|startswith("-")) then "-- " else "" end) + (.label | if test("^[A-Za-z0-9@._+%-]+$") then . else @sh end) + " " + .provider
+            else null end),
+          login_hint: (
+            if .provider != "cursor" then null
+            else
+              ([$led[] | select(.provider == "cursor" and .label == $row.label and .status == "logged_out" and .terminal == false and .error_class != "cli_not_installed" and .source != $row.source)] | first) as $earlier
+              | if $earlier == null then null
+                elif $earlier.source == "cli" then $cli_login
+                elif $earlier.source == "ide-token" then "open the Cursor IDE and sign in"
+                elif $earlier.source == "browser" then "open the Cursor dashboard in Chrome and sign in"
+                else null end
+            end)
+        })' "$ROWS_JSON" > "$TMP/actions.json" \
   || die 70 "could not build account actions"
 mv "$TMP/actions.json" "$ROWS_JSON"
 derive_account_fields "$ROWS_JSON"
@@ -1698,7 +1779,9 @@ if [[ "$SNAPSHOT_SOURCE" == scheduled ]]; then
 fi
 
 # Saved figures go in AFTER notification and history, so neither ever sees a
-# derived row. Accounts with a usable live row are left exactly as read (#2280).
+# derived row. A usable live row is left exactly as read. A failed window of
+# an account that also has a usable row receives only its own saved series
+# (#2515); an account with no usable row still shows every saved series (#2330).
 apply_last_known "$DOC"
 stamp_account_primary "$DOC"
 stamp_fetched_field "$DOC"

@@ -380,11 +380,11 @@ display status and `rate_limited` ledger status.
 
 ### Ordered usage sources (#1884)
 
-Optional account `sources` arrays select the acquisition order. Defaults are Claude `oauth-usage,browser` (#2299), Codex `app-server,http`, Cursor `ide-token,browser`. Configure with `ai-quotas-setup.sh sources <label> <comma-separated order> [<provider>]`; `default` removes the override. `sources threshold <N>` sets the registry `source_failure_threshold` (default 3). Unknown reader source names produce safe unreadable attempts; setup accepts only known provider sources. Winning rows retain their acquisition `.source` and identify `via <source>` in a compact SOURCE footer.
+Optional account `sources` arrays select the acquisition order. Defaults are Claude `oauth-usage,browser` (#2299), Codex `app-server,http`, Cursor `cli,ide-token,browser` (#2629). An account that already stored a source list keeps it until `sources <label> default`. Configure with `ai-quotas-setup.sh sources <label> <comma-separated order> [<provider>]`; `default` removes the override. `sources threshold <N>` sets the registry `source_failure_threshold` (default 3). Unknown reader source names produce safe unreadable attempts; setup accepts only known provider sources. Winning rows retain their acquisition `.source` and identify `via <source>` in a compact SOURCE footer.
 
 Every source attempt uses the bounded sibling outcomes ledger introduced in #1883. Its six status values are unchanged. Optional `terminal:false` marks intermediate attempts, preserving account reliability rates/streaks using the terminal result; historical rows without this field remain terminal. `requested_source` preserves adapter selection when acquisition stopped at a credential-store preflight. Per-source consecutive failures remain separate, so fallback success does not hide a broken primary. Browser skips retain `status:unreadable`, `skip_reason:browser-unattended`, and `terminal:false`; the fixed `skipped:browser-unattended` meaning is excluded from both account and source failure streaks. Reserve history redirection also isolates this derived ledger.
 
-`--browser` is explicit interactive authority to invoke the supported Claude CLI v2.1.248-or-later `--chrome` bridge. Only navigation to the Cursor usage dashboard and rendered-page reading are permitted; the bridge enforces its tool boundary with PreToolUse/PostToolUse hooks. It initializes a native tab group and creates a dedicated tab. Navigation acknowledgments never authorize reads: fresh native `tabs_context_mcp` metadata must prove the actual dedicated-tab URL before each page read, and the permission is consumed by that read. Redirects, errors and unknown context remain unavailable. It never signs in, types credentials, executes page JavaScript, or changes settings. Chrome must already have its extension/session connected. Plain shell and quiet/scheduled runs never invoke it. `--browser-results <file>` supports externally mediated observations and resumes at browser; private regular result files, schema, freshness, identity and finite pool numbers are strictly validated. CLI transport failure, missing connection and malformed observations fail closed without echoing diagnostics. See `/quotas` for the exact schema. The previous IDE-only implementation remains the default first source. Claude's `browser` source (#2299) has no collector: plain `--browser` records `browser_agent_observation_required`, and a `--browser-results` file with `provider:"claude"` (windows `7-day`, `5-hour`) is the only input. The expected identity is the profile's `oauthAccount.emailAddress` agreeing with an email-shaped label; a conflict or no identity rejects. The observation's `email` stays required; it is rendered in the claude.ai profile menu at the bottom of the sidebar. An optional `organization_id` (the Account page's "Organization ID", Settings → Account) is an extra check matched against the profile's `oauthAccount.organizationUuid` (#2337): a non-matching ID is rejected, and an ID with no email is rejected, since one organization can have several members. A profile with no recorded organization ID skips that comparison. The observation's `provider` selects the account among any that share the label: a Codex account with the same label is left out of the browser pass, and a provider with no account for that label, or an unreadable file, is a usage error (exit 3) before any read. An `ok` observation is saved to last-known through the same ok-row path as every other live read, and scheduled runs record `browser-unattended` for it.
+`--browser` is explicit interactive authority to invoke the supported Claude CLI v2.1.248-or-later `--chrome` bridge. Only navigation to the Cursor usage dashboard and rendered-page reading are permitted; the bridge enforces its tool boundary with PreToolUse/PostToolUse hooks. It initializes a native tab group and creates a dedicated tab. Navigation acknowledgments never authorize reads: fresh native `tabs_context_mcp` metadata must prove the actual dedicated-tab URL before each page read, and the permission is consumed by that read. Redirects, errors and unknown context remain unavailable. It never signs in, types credentials, executes page JavaScript, or changes settings. Chrome must already have its extension/session connected. Plain shell and quiet/scheduled runs never invoke it. `--browser-results <file>` supports externally mediated observations and resumes at browser; private regular result files, schema, freshness, identity and finite pool numbers are strictly validated. CLI transport failure, missing connection and malformed observations fail closed without echoing diagnostics. See `/quotas` for the exact schema. The Cursor default first source is `cli` (#2629); `ide-token` is the next source. Claude's `browser` source (#2299) has no collector: plain `--browser` records `browser_agent_observation_required`, and a `--browser-results` file with `provider:"claude"` (windows `7-day`, `5-hour`) is the only input. The expected identity is the profile's `oauthAccount.emailAddress` agreeing with an email-shaped label; a conflict or no identity rejects. The observation's `email` stays required; it is rendered in the claude.ai profile menu at the bottom of the sidebar. An optional `organization_id` (the Account page's "Organization ID", Settings → Account) is an extra check matched against the profile's `oauthAccount.organizationUuid` (#2337): a non-matching ID is rejected, and an ID with no email is rejected, since one organization can have several members. A profile with no recorded organization ID skips that comparison. The observation's `provider` selects the account among any that share the label: a Codex account with the same label is left out of the browser pass, and a provider with no account for that label, or an unreadable file, is a usage error (exit 3) before any read. An `ok` observation is saved to last-known through the same ok-row path as every other live read, and scheduled runs record `browser-unattended` for it.
 
 Supported CLI integration: [Claude Code Chrome documentation](https://code.claude.com/docs/en/chrome) and [CLI reference](https://code.claude.com/docs/en/cli-reference). The live Chrome extension may be unavailable in a given runtime; synthetic bridge tests verify support independently of live login availability.
 
@@ -487,8 +487,10 @@ and optional row-level `source` and `fetched_at_epoch`. Missing row fields inher
 values. A Cursor row without `pool` whose window is `cursor-models` or `other-models` is read as
 that pool, so the stopgap files still read.
 
-**Display.** A failed account gets one derived row per saved series. Its live `status`,
-`detail` and `action` are copied, `used_pct` stays `null`, and the saved figure appears only in
+**Display.** A failed account with no usable live row gets one derived row per saved series.
+A failed window beside a live row keeps its own row and shows that window's saved figure the
+same way. Its live `status`, `detail` and `action` are copied (`ok` with no figure becomes
+`unreadable`), `used_pct` stays `null`, and the saved figure appears only in
 the `last_known_*` fields and in the table's NOTE column: `100% (last known, Nov 12,
 owner-reported); resets Nov 28`. When the saved reset has passed, the note reads
 `expired: ...; reset ...`. A healthy account keeps `null` in every `last_known_*` field.
@@ -503,16 +505,23 @@ runs after history, last-known recording, forecasting and notifications, so none
 ever sees a cached figure. That placeholder is enough to show every saved window: a saved
 `5-hour` series appears under it even without `--five-hour`.
 
-**Placement.** Each saved series is placed once per account, in live-row order: on the first
-unusable row whose window (Cursor: pool) is its own, else on the account's first unusable
-row. A row's own series come before such orphans. An unusable row that receives no saved
-series, a later row with a duplicate window included, is shown unchanged with its own status
-and detail. Accounts with no saved series are not touched.
+**Placement (an account with no usable live row).** Each saved series is placed once per
+account, in live-row order: on the first unusable row whose window (Cursor: pool) is its
+own, else on the account's first unusable row. A row's own series come before such orphans.
+An unusable row that receives no saved series, a later row with a duplicate window included,
+is shown unchanged with its own status and detail. Accounts with no saved series are not
+touched. Saved account columns come back with that row.
 
-**Partial success is not enriched.** An account with any usable live row is not looked up,
-so a failed sibling window (a figureless Codex `5-hour` next to a live weekly row) shows no
-saved figure. The helper still keeps that series' saved reading. Showing it is a separate
-follow-up.
+**Partial success (#2515).** An account that has a usable live row is looked up too. A
+failed sibling with no numeric usage — a figureless Codex `5-hour` next to a live weekly
+row — shows its own saved series as `last_known_*`, with `used_pct` null. Claude and Codex
+match the saved series' pool, or its window when it has no pool, to the row's window.
+Cursor matches only a row that already names a pool, and only to that pool. The newest
+saved capture wins when more than one series matches. A window with no saved series stays
+as the reader emitted it. This path places no orphan series, adds no row, drops no row,
+and restores no saved account columns, so the usable live row is unchanged. A figureless
+`ok` row becomes `unreadable` with detail `live read returned no usable figure`; a
+non-`ok` row keeps its status and detail. The helper already kept the series.
 
 **Owner readings.** `/quotas-setup report <label> <window> <used_pct> [<reset>] [<provider>]`
 records one reading as `owner-reported`. Cursor pools are `cursor-models` and `other-models`.
@@ -561,7 +570,7 @@ status-line reader does (the capture time of its saved file) and so do the brows
 observations (the observation's own `observed_at_epoch`). The stamp then marks the row
 `saved` and prints the date. The default is strict: a row with a figure and no
 `fetched_at_epoch` counts as live only when its `source` is by construction a network read
-made in this run (`oauth-usage`, `app-server`, `http`, `ide-token`); every other source,
+made in this run (`oauth-usage`, `app-server`, `http`, `cli`, `ide-token`); every other source,
 including one added later, is left blank rather than claiming `now`. A reading whose
 `fetched_at_epoch` is within 120 seconds of the run is `live` (the rule above); an older one
 is `saved`. The Antigravity reader sets it to the saved observation's capture time, so its

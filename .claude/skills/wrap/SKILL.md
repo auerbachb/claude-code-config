@@ -1,6 +1,6 @@
 ---
 name: wrap
-description: End-of-session command — verify no unresolved findings, squash merge, sync main, detect per-PR follow-ups, run a full-session loose-ends sweep, and extract lessons. Nearly silent by default — a clean merge emits one line (`merged PR #N`) plus any items needing your decision; pass `--verbose` (or just ask) for the merged + follow-ups summary and the full per-phase report. Accepts an optional PR reference (`/wrap <URL>`, `/wrap #N`, `/wrap N`); with no argument it infers the PR from the current branch, then thread context, then session-state.
+description: End-of-session command — verify no unresolved findings, squash merge, sync main, detect per-PR follow-ups, run a full-session loose-ends sweep, and extract lessons. Nearly silent by default — a clean merge emits one line (`merged PR #N`), plus one close-hint line when `thread-boundary.sh` prints one, plus any items needing your decision; pass `--verbose` (or just ask) for the merged + follow-ups summary and the full per-phase report. Accepts an optional PR reference (`/wrap <URL>`, `/wrap #N`, `/wrap N`); with no argument it infers the PR from the current branch, then thread context, then session-state.
 argument-hint: "[URL | #N | N] [--verbose]"
 ---
 
@@ -57,11 +57,11 @@ Autonomy does not mean filing blind: every candidate goes through the body-aware
 
 ## Output modes
 
-`/wrap` is **nearly silent by default** (issue #851, #869): it runs all four phases in full, emits exactly `merged PR #N` on a clean merge, and otherwise says nothing — only items that need an explicit decision from you. Pass `--verbose`, or simply ask ("what did you just do?", "summarize"), for the merged + follow-ups summary, the per-phase narration, and the detailed final report. This implements `CLAUDE.md` #3 for this skill.
+`/wrap` is **nearly silent by default** (issue #851, #869): it runs all four phases in full, emits exactly `merged PR #N` on a clean merge, plus one close-hint line when `thread-boundary.sh` prints one, and otherwise says nothing — only items that need an explicit decision from you. Pass `--verbose`, or simply ask ("what did you just do?", "summarize"), for the merged + follow-ups summary, the per-phase narration, and the detailed final report. This implements `CLAUDE.md` #3 for this skill.
 
 | Mode | Flag | Effect |
 |------|------|--------|
-| **Silent** | *(default)* | One line on a clean run: `merged PR #N` — no follow-up list, no lessons ack, no sweep summary. Only decision-requiring items print, one terse line each (Step 4.3 **Silent default**). |
+| **Silent** | *(default)* | One line on a clean run: `merged PR #N`, then the close-hint line when Step 4.3's script prints one — no follow-up list, no lessons ack, no sweep summary. Only decision-requiring items print, one terse line each (Step 4.3 **Silent default**). |
 | **Verbose** | `--verbose` *(or an explicit request)* | The full report: the `## Wrapped up` merged + follow-ups block, per-cycle recovery heartbeats, the Session Lessons block, and the multi-section "Wrap-Up Complete" report (Issues filed, Filings suppressed as duplicates, Session sweep, Verdict, Lessons). Full template: `references/wrap-report-templates.md`. |
 
 **Verbosity is additive and human-facing only.** Every phase executes **identically** in both modes; only narration differs. Suppression is never deletion — the merge, the filings, the sweep, and the lessons are all recorded (GitHub, `WRAP_FILED_ISSUES`, `session-state.json` `wrap_sweep`, memory), so an explicit request re-renders the verbose report in full from that state. Required notices below follow `decision-only-output.md`; routine coverage and heartbeat details remain in records:
@@ -256,7 +256,7 @@ if [ "$WRAP_VERBOSE" = "1" ]; then
 fi
 ```
 
-**The silent default preserves required signals:** owner-action blockers, safety events and exhausted recovery surface immediately; a clean merge emits `merged PR #N`. Dispatch transitions and ordinary waits remain recorded and silent.
+**The silent default preserves required signals:** owner-action blockers, safety events and exhausted recovery surface immediately; a clean merge emits `merged PR #N`, then the close-hint line when one is due. Dispatch transitions and ordinary waits remain recorded and silent.
 
 After each action, append to **`WRAP_RECOVERY_AUDIT`**: cycle number, blocker summary, action taken, result. Then run the write below before continuing or exiting, including cap/blocker exits. It saves the complete current-run audit and last gate JSON under `.prs["<PR>"].wrap_sweep.recovery_audit`; Step 3.13's sibling-field writes preserve it. The explicit `CURRENT_REPO` from Step 1.1's repo-scoping guard overrides an inherited `CLAUDE_SESSION_REPO`; never fall back to that ambient variable for this write. Later status/verbose requests read the target repo's record rather than relying on a child shell's variables. A failed write stops recovery with an evidence-storage error, never a clean result.
 
@@ -1181,7 +1181,29 @@ Memory writes happen in both modes. Record `WRAP_LESSONS_COUNT`. Verbose mode pr
 
 #### Silent default
 
-On a clean run, print exactly one line — `merged PR #N`, plus `$NRO_SUFFIX` when the no-review override merged it (`merged PR #N (no AI review — logged)`, issue #1899) — then nothing else: no follow-up list, no lessons ack, no sweep summary. All of it is already recorded (GitHub, `WRAP_FILED_ISSUES`, `session-state.json` `wrap_sweep`, memory) and re-renders in full under `--verbose` or on request.
+On a clean run, print exactly one line — `merged PR #N`, plus `$NRO_SUFFIX` when the no-review override merged it (`merged PR #N (no AI review — logged)`, issue #1899) — then the close-hint line from the block below when it is non-empty, and nothing else: no follow-up list, no lessons ack, no sweep summary. All of it is already recorded (GitHub, `WRAP_FILED_ISSUES`, `session-state.json` `wrap_sweep`, memory) and re-renders in full under `--verbose` or on request.
+
+**Close hint (issue #2605).** After a verified merge, record it and check whether this thread is idle. Resolve `thread-boundary.sh` with `resolve_script`. Skip the block when the script is missing or none of `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, and `CLAUDE_BGCEILING_SESSION_ID` is set — do not mention the skip, and do not assign `CLAUDE_SESSION_ID`. Reuse Step 3.1's `ISSUE_N` (the issue this PR closes); if this shell does not still have it, resolve it again with `pr-issue-ref.sh --first`. Count in-flight work with `safe-close-inventory.sh --json` when it resolves. `verdict` `safe` covers only the shell-readable categories. `--in-flight 0` requires that verdict and `needs_agent_checks` literally `false` (missing counts as in flight). When `needs_agent_checks` is true, inspect each `agent_checks` entry the way `/safe-close` does, then set `IN_FLIGHT=0` and run `close-hint` only if every one is clear. Any other verdict, a check you cannot finish, or a missing or failed inventory means `--in-flight 1` (unverified is not idle).
+
+```bash
+THREAD_BOUNDARY=$(resolve_script thread-boundary.sh || true)
+THREAD_SESSION_ID="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CLAUDE_BGCEILING_SESSION_ID:-}}}"
+IN_FLIGHT=1
+CLOSE_HINT=""
+if [[ -n "$THREAD_BOUNDARY" && -n "$THREAD_SESSION_ID" ]]; then
+  SAFE_CLOSE=$(resolve_script safe-close-inventory.sh || true)
+  if [[ -n "$SAFE_CLOSE" ]] && INV=$("$SAFE_CLOSE" --json 2>/dev/null) \
+    && jq -e '.verdict == "safe" and .needs_agent_checks == false' <<<"$INV" >/dev/null 2>&1; then
+    IN_FLIGHT=0
+  fi
+  if [[ -n "${ISSUE_N:-}" ]]; then
+    "$THREAD_BOUNDARY" note-merge --session "$THREAD_SESSION_ID" --issue "$ISSUE_N" --pr "$PR_NUM" >/dev/null || true
+  fi
+  CLOSE_HINT=$("$THREAD_BOUNDARY" close-hint --session "$THREAD_SESSION_ID" --in-flight "$IN_FLIGHT" || true)
+fi
+```
+
+Print `merged PR #N` first (with `$NRO_SUFFIX` when it applies). If `CLOSE_HINT` is non-empty, print that line next, exactly as the script wrote it: `Safe to close this thread — nothing else is in flight.` Do not ask, do not wait, and do not print it on a later `/wrap`. `/pm` and `/subagent` threads get no line; the script already suppresses it. A non-zero exit does not stop `/wrap`.
 
 This bounds `/wrap`'s **own** output only. The thread's single end-of-task wrap-up (`.claude/reference/final-wrapup-format.md`) is a task-level always-emit exception under `CLAUDE.md` #3 — it is not `/wrap` output, and it does not violate this default. Its trigger is the **task** reaching terminal state, never a `/wrap` return: a fleet loop such as `/pr-monitor-and-manage`, which calls `/wrap` once per merge-ready PR and keeps managing the fleet, emits no wrap-up on those returns — only one when the fleet run itself ends.
 
@@ -1192,7 +1214,7 @@ Print **only** items that need an explicit decision from the user, one terse lin
 - **Sweep verdict, only when items are pending** → `{N} item(s) pending your decision — run /wrap --verbose for detail.` Omit entirely on `Clear to archive`.
 - **`[COVERAGE]` degraded** and the **`[INFERRED]` checkpoint** — per the always-print list in **Output modes**.
 
-When none of those apply, `/wrap` emits exactly one line: `merged PR #N`. (`CLAUDE.md` #3)
+When none of those apply, `/wrap` emits `merged PR #N` and, when the close-hint block printed one, that single line after it. (`CLAUDE.md` #3)
 
 #### Verbose report (`--verbose`, or on explicit request)
 

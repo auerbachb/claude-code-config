@@ -63,19 +63,66 @@ STUB
 chmod +x "$BIN/gh"
 cat >"$BIN/fake-sleep" <<'STUB'
 #!/usr/bin/env bash
-echo "$1" >>"$SLEEP_LOG"
-# With ADVANCE_CLOCK=1 the stub `date` sees the slept time as elapsed (no real waiting).
-if [ "${ADVANCE_CLOCK:-0}" = "1" ]; then echo $(( $(cat "$STUB_DIR/clock-offset" 2>/dev/null || echo 0) + $1 )) >"$STUB_DIR/clock-offset"; fi
+printf '%s\n' "$1" >>"$SLEEP_LOG"
+# ADVANCE_CLOCK=1 moves only the file-backed offset. SLEEP_OVERSHOOT, when set,
+# adds extra seconds so a test can land one second past a deadline. A torn or
+# empty offset reads as 0; the new value is published by rename.
+if [ "${ADVANCE_CLOCK:-0}" = "1" ]; then
+  cur=$(cat "$STUB_DIR/clock-offset" 2>/dev/null || true)
+  cur=${cur//[^0-9]/}
+  [ -n "$cur" ] || cur=0
+  step=${1:-}
+  step=${step//[^0-9]/}
+  [ -n "$step" ] || step=0
+  extra=${SLEEP_OVERSHOOT:-}
+  extra=${extra//[^0-9]/}
+  [ -n "$extra" ] || extra=0
+  tmp="$STUB_DIR/clock-offset.$$"
+  printf '%s\n' "$((cur + step + extra))" >"$tmp"
+  mv -f "$tmp" "$STUB_DIR/clock-offset"
+fi
 STUB
 chmod +x "$BIN/fake-sleep"
 cat >"$BIN/date" <<'STUB'
 #!/usr/bin/env bash
-# Freeze the base. Adding the offset to a live clock lets a slow runner cross
-# the poll deadline between the sleep and the next read, so a window that
-# should allow two comment reads records one.
+# Epoch time is a frozen base plus the fake-sleep offset. The base is sampled
+# from the live clock once, the first time it is missing. Adding the offset to
+# a fresh live read let a slow runner cross the poll deadline between the
+# sleep and the next read, so a window that should allow two comment reads
+# recorded one. live-epoch, when present, is that live clock and steps on
+# every sample; epoch-calls counts samples. Other formats stay on /bin/date.
+digits() {
+  local v="$1"
+  v=${v//[^0-9]/}
+  [ -n "$v" ] || v=0
+  printf '%s' "$v"
+}
+live_epoch() {
+  local n v
+  n=$(digits "$(cat "$STUB_DIR/epoch-calls" 2>/dev/null || true)")
+  printf '%s\n' "$((n + 1))" >"$STUB_DIR/epoch-calls"
+  if [ -f "$STUB_DIR/live-epoch" ]; then
+    v=$(digits "$(cat "$STUB_DIR/live-epoch")")
+    printf '%s\n' "$((v + 1))" >"$STUB_DIR/live-epoch"
+    printf '%s\n' "$v"
+    return
+  fi
+  /bin/date +%s
+}
 if [ "$1" = "+%s" ]; then
-  if [ ! -f "$STUB_DIR/clock-base" ]; then /bin/date +%s >"$STUB_DIR/clock-base"; fi
-  echo $(( $(cat "$STUB_DIR/clock-base") + $(cat "$STUB_DIR/clock-offset" 2>/dev/null || echo 0) ))
+  if [ ! -f "$STUB_DIR/clock-base" ]; then
+    base=$(live_epoch)
+    tmp="$STUB_DIR/clock-base.$$"
+    printf '%s\n' "$base" >"$tmp"
+    if ! ln "$tmp" "$STUB_DIR/clock-base" 2>/dev/null; then
+      base=$(digits "$(cat "$STUB_DIR/clock-base")")
+    fi
+    rm -f "$tmp"
+  else
+    base=$(digits "$(cat "$STUB_DIR/clock-base")")
+  fi
+  off=$(digits "$(cat "$STUB_DIR/clock-offset" 2>/dev/null || true)")
+  printf '%s\n' "$((base + off))"
 else
   exec /bin/date "$@"
 fi
@@ -87,7 +134,13 @@ export GH_RATE_SLEEP_CMD="$BIN/fake-sleep"
 NOW=1000000
 export GH_RATE_NOW=$NOW
 
-reset_state() { rm -rf "$HOME/.claude/gh-rate-budget" "$STUB_LOG" "$SLEEP_LOG" "$TMP/comment-calls" "$TMP/meta-limited" "$TMP/clock-offset"; }
+reset_state() {
+  rm -rf "$HOME/.claude/gh-rate-budget" "$STUB_LOG" "$SLEEP_LOG" "$TMP/comment-calls" "$TMP/meta-limited" \
+    "$TMP/clock-offset" "$TMP/clock-base" "$TMP/live-epoch" "$TMP/epoch-calls"
+  rm -f "$TMP"/clock-offset.* "$TMP"/clock-base.*
+  # A value left by an earlier case would change the next poll's sleep or clock.
+  unset RL_FAIL RL_LINE_GRAPHQL ADVANCE_CLOCK SLEEP_OVERSHOOT CP_PLAN_FROM CP_RATE_LIMIT_ONCE CP_META_RATE_LIMIT_ONCE
+}
 calls() { [ -f "$STUB_LOG" ] && wc -l <"$STUB_LOG" | tr -d ' ' || echo 0; }
 interval() { bash "$LIB" interval "$1" 2>"$TMP/err"; }
 
@@ -330,14 +383,41 @@ reset_state; export RL_LINE="4000\t5000\t$((NOW + 600))"
 CP_META_RATE_LIMIT_ONCE=1 bash "$CR_PLAN" 7 >/dev/null 2>&1
 check_eq "rate-limited metadata read without --poll still exits 4" "4" "$?"
 
-# 26. deadline after every sleep: a plan on the final in-window attempt counts; no attempt starts past it
+# The old shim returned live epoch + offset. A live clock that is not the base
+# must not leak into a frozen read, and the base freezes on the first sample.
+reset_state
+printf '%s\n' 1700000000 >"$STUB_DIR/clock-base"
+printf '%s\n' 60 >"$STUB_DIR/clock-offset"
+printf '%s\n' 999 >"$STUB_DIR/live-epoch"
+check_eq "frozen poll clock is the base plus the sleep offset" "1700000060" "$(date +%s)"
+check_eq "frozen poll clock does not sample the live clock" "999" "$(cat "$STUB_DIR/live-epoch")"
+rm -f "$STUB_DIR/clock-base" "$STUB_DIR/clock-offset" "$STUB_DIR/epoch-calls"
+printf '%s\n' 5000 >"$STUB_DIR/live-epoch"
+first=$(date +%s)
+second=$(date +%s)
+check_eq "a poll clock freezes on its first live sample" "$first" "$second"
+check_eq "a poll clock samples the live clock once" "1" "$(cat "$STUB_DIR/epoch-calls")"
+check_eq "that frozen sample is the first live epoch" "5000" "$first"
+
+# 26. deadline after every sleep: a plan on the final in-window attempt counts; no attempt starts past it.
+# --poll 1 is a 60s window. The base is fixed before the first read, and only fake sleep moves it,
+# so a real second between the pre-sleep sample and past_window cannot turn elapsed 60 into 61.
+freeze_poll_clock() { printf '%s\n' 1700000000 >"$STUB_DIR/clock-base"; }
 reset_state; export RL_LINE="4000\t5000\t$((NOW + 600))"
+freeze_poll_clock
 out=$(ADVANCE_CLOCK=1 CP_PLAN_FROM=2 bash "$CR_PLAN" 7 --poll 1 2>/dev/null); rc=$?
 check_eq "a plan found on the final in-window attempt counts" "0" "$rc"
-reset_state
+check_eq "the in-window poll does not sample the live clock" "0" "$(cat "$STUB_DIR/epoch-calls" 2>/dev/null || echo 0)"
+reset_state; export RL_LINE="4000\t5000\t$((NOW + 600))"
+freeze_poll_clock
 ADVANCE_CLOCK=1 CP_PLAN_FROM=3 bash "$CR_PLAN" 7 --poll 1 >/dev/null 2>&1; rc=$?
 check_eq "a plan that only exists after the window is not waited for (exit 1)" "1" "$rc"
 check_eq "no comment read starts after the window ended" "2" "$(cat "$TMP/comment-calls")"
+reset_state; export RL_LINE="4000\t5000\t$((NOW + 600))"
+freeze_poll_clock
+ADVANCE_CLOCK=1 SLEEP_OVERSHOOT=1 CP_PLAN_FROM=2 bash "$CR_PLAN" 7 --poll 1 >/dev/null 2>&1; rc=$?
+check_eq "one second past the window is not an in-window attempt (exit 1)" "1" "$rc"
+check_eq "no comment read starts after a one-second overshoot" "1" "$(cat "$TMP/comment-calls")"
 
 echo
 echo "passed: $PASS, failed: $FAIL"

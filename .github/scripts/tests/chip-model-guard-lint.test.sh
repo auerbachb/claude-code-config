@@ -529,6 +529,57 @@ expect "section heading with a suffix does not open the canonical section" 1 \
   'block not found or empty under the "## Model-guard preamble" section' \
   suffix_the_section_heading
 
+# --- #2346: the instruction names the live card tool, not one frozen literal ---
+# The old lock required the token spawn_task. A harness rename of that tool
+# (start_session is the other name one session exposed) must not fail the lint
+# while the resolution instruction remains, and the old token alone must not
+# satisfy it.
+
+drop_live_card_tool_from_rule() {
+  mutate .claude/rules/chip-spawn.md 's/live card tool/spawn_task/g'
+}
+
+expect "rule that names only the old tool fails" 1 \
+  'chip-spawn.md live card tool' \
+  drop_live_card_tool_from_rule
+
+drop_live_card_tool_from_wave() {
+  mutate .claude/skills/wave/SKILL.md 's/live card tool/spawn_task/g'
+}
+
+expect "emitter that names only the old tool fails" 1 \
+  'wave live card tool reference' \
+  drop_live_card_tool_from_wave
+
+# Positive control: scrub the old token from every scanned file that still
+# carries it. The lint must stay green. A check that still required spawn_task
+# fails this case.
+rename_old_tool_token() {
+  local f changed=0
+  for f in .claude/rules/chip-spawn.md \
+           .claude/reference/chip-launching.md \
+           .claude/reference/chip-model-guard-decision.md \
+           .claude/skills/pm/SKILL.md \
+           .claude/skills/pm/modules/flow/launch.md \
+           .claude/skills/start-issue/SKILL.md \
+           .claude/skills/issue-maker/SKILL.md \
+           .claude/skills/wave/SKILL.md \
+           CLAUDE.md; do
+    if grep -q 'spawn_task' "$f"; then
+      mutate "$f" 's/spawn_task/former_card_tool/g'
+      changed=1
+    fi
+  done
+  if (( changed == 0 )); then
+    echo "       FIXTURE ERROR — no scanned file still contained spawn_task" >&2
+    return 90
+  fi
+}
+
+expect "renaming the old tool token still passes" 0 \
+  'chip-model-guard-lint: OK' \
+  rename_old_tool_token
+
 if (cd "$REPO_ROOT" && bash "$LINT" >/dev/null 2>&1); then
   echo "ok   — real repo conformance is intact"
 else

@@ -148,6 +148,9 @@ hq__answer_too_long() {
 hq_require_kind() {
   case "$3:$2" in
     decision:D-*|review:R-*) return 0 ;;
+    *:ht-*)
+      hq_die_validation "$1: $2 is a human task; marking one done stays on the GitHub list (owner-task.sh done $2 --proof TEXT)"
+      ;;
     decision:*) hq_die_validation "$1: $2 is a Review; only Decisions (D-n) take $1 (Reviews take review, flag, or comment)" ;;
     *) hq_die_validation "$1: $2 is a Decision; only Reviews (R-n) take $1 (Decisions take answer and ack)" ;;
   esac

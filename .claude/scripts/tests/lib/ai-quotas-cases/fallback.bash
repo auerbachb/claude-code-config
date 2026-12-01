@@ -4,6 +4,9 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/ai-quotas-fixtures.bash"
 
 # --- ordered source fallback (#1884) ------------------------------------------
+# The cli failures counted below are a signed-out CLI on a machine that has the Agent CLI.
+printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
+chmod +x "$BIN/agent"
 reset_state
 mkdir -p "$TMP/browser-account"
 write_config "$(account_json cursor cursor-browser "$TMP/browser-account")"
@@ -56,11 +59,14 @@ check_eq "$RC" "0" "interactive browser fallback completes"
 check_eq "$(printf '%s' "$OUT" | jq -r '.[0].source')" "browser" "interactive Cursor fallback labels browser source"
 check_eq "$(printf '%s' "$OUT" | jq -r '.[0].used_pct')" "37" "interactive bridge returns observed usage"
 OUTCOMES_LEDGER="$CASE_HOME/.claude/ai-quotas-history.outcomes.jsonl"
-check_eq "$(jq -s 'length' "$OUTCOMES_LEDGER")" "2" "ledger records primary and browser attempts"
+check_eq "$(jq -s 'length' "$OUTCOMES_LEDGER")" "3" "ledger records cli, ide-token, and browser attempts"
 check_eq "$(printf '%s' "$DOC" | jq -r '.account_reliability[0].attempts_7d')" "1" "source attempts count as one terminal account read"
 run --json --browser
 run --json --browser
-check_eq "$(printf '%s' "$DOC" | jq -r '.recommendations[0].source')" "ide-token" "three primary failures recommend source change despite successful fallback"
+check_eq "$(printf '%s' "$DOC" | jq -r '.recommendations[0].source')" "cli" "three primary failures recommend source change despite successful fallback"
+check_eq "$(printf '%s' "$DOC" | jq -r '.recommendations[0].message')" \
+  "SOURCE $(printf '%s' "$DOC" | jq -r '.recommendations[0].label'): cli failed 3 consecutive reads; try ide-token with /quotas-setup sources $(printf '%s' "$DOC" | jq -r '.recommendations[0].label') ide-token,browser,cli cursor" \
+  "the recommended order puts the suggested source first and rotates the failed one last"
 check_eq "$(printf '%s' "$DOC" | jq -r '.account_reliability[0].streak_count')" "0" "successful fallback leaves account failure streak clear"
 check_eq "$(wc -l < "$BROWSER_STUB_LOG" | tr -d ' ')" "3" "three interactive runs invoke actual bridge adapter"
 run --json --quiet --browser

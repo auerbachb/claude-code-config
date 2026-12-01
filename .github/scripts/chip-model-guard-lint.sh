@@ -6,7 +6,7 @@
 #      the **Model:**/**Effort:** unit, all four canonical emitters,
 #      first-line/no-blank-line placement, short-summary format, and the
 #      parent/chip model-mismatch pre-click warning.
-#   2. Each canonical emitter SKILL.md requires spawn_task, **Model:** as
+#   2. Each canonical emitter SKILL.md requires the live card tool, **Model:** as
 #      first prompt line, an **Effort:** line, model-guard preamble (no blank
 #      line), short-summary repetition, and the pre-click warning.
 #   3. chip-model-guard-decision.md references all four emitters.
@@ -237,7 +237,7 @@ for skill in "${CANONICAL_EMITTERS[@]}"; do
     continue
   fi
 
-  require_pattern "$skill_file" 'spawn_task' "${skill} spawn_task reference"
+  require_pattern "$skill_file" 'live card tool' "${skill} live card tool reference"
   require_pattern "$skill_file" '\*\*Model:\*\*' "${skill} **Model:** requirement"
   require_pattern "$skill_file" '\*\*Effort:\*\*' "${skill} **Effort:** requirement"
   require_pattern "$skill_file" 'model-guard preamble|MODEL GUARD' "${skill} model-guard requirement"
@@ -261,7 +261,7 @@ fi
 
 # --- 4. Global rule indexed from CLAUDE.md --------------------------------
 if [[ -f "$CHIP_RULE" ]]; then
-  require_pattern "$CHIP_RULE" 'spawn_task' 'chip-spawn.md spawn_task rule'
+  require_pattern "$CHIP_RULE" 'live card tool' 'chip-spawn.md live card tool'
   require_pattern "$CHIP_RULE" 'MODEL GUARD' 'chip-spawn.md MODEL GUARD rule'
   require_pattern "$CHIP_RULE" '\*\*Effort:\*\*' 'chip-spawn.md Effort line rule'
   require_pattern "$CHIP_RULE" 'chip-launching\.md' 'chip-spawn.md chip-launching reference'

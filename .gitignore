@@ -15,3 +15,6 @@ __pycache__/
 # must never be committed, and its default path is a sibling of the config in use, which
 # lands inside a checkout whenever CLAUDE_ACCOUNT_CONFIG points at the checked-in file.
 account-config.local.md
+
+# Behaviour-test runs (issue #2595). Operator output; regenerated each run.
+.claude/behaviour-tests/results/

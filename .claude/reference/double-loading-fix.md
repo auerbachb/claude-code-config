@@ -141,3 +141,4 @@ repo-root `CLAUDE.md` and `.claude/rules/*.md` must appear exactly once.
 - `.claude/rules/skill-symlinks.md` — symlink/worktree topology (root cause)
 - `.claude/rules/trust-dialog-fix.md` — sibling symptom of the same topology
 - Claude Code docs: memory, large-codebases, settings (`claudeMdExcludes`)
+- `claudeMdExcludes` does not apply to `.claude/skills/`; the skill-listing pair is `skill-double-listing.md` (#2609)

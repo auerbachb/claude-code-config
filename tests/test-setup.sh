@@ -152,7 +152,9 @@ path = '$HOME/.claude/settings.json'
 with open(path) as f:
     data = json.load(f)
 
-data['model'] = 'sonnet'
+# Owner values must differ from the seeded defaults (sonnet / haiku). An
+# overwrite with the template would otherwise still satisfy the assertion.
+data['model'] = 'opus'
 data['permissions'] = {'allow': ['Read']}
 data['env'] = {'CUSTOM_VAR': 'keep_me', 'ANOTHER': 'also_keep', 'CLAUDE_CODE_SUBAGENT_MODEL': 'opus'}
 data['extraKnownMarketplaces'] = {'test': True}
@@ -170,7 +172,7 @@ with open(path, 'w') as f:
   assert "setup.sh exits 0" "[ $exit_code -eq 0 ]"
 
   # Check preserved keys
-  assert "model key preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['model'] == 'sonnet', f'got {d[\\\"model\\\"]}'\""
+  assert "model key preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['model'] == 'opus', f'got {d[\\\"model\\\"]}'\""
   assert "env.CLAUDE_CODE_SUBAGENT_MODEL preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['env']['CLAUDE_CODE_SUBAGENT_MODEL'] == 'opus', d['env'].get('CLAUDE_CODE_SUBAGENT_MODEL')\""
   assert "permissions key re-seeded" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert 'permissions' in d, 'permissions not re-seeded'\""
   assert "env.CUSTOM_VAR preserved" "python3 -c \"import json; d=json.load(open('$HOME/.claude/settings.json')); assert d['env']['CUSTOM_VAR'] == 'keep_me'\""

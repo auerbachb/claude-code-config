@@ -31,7 +31,7 @@ Maintain a state table in the conversation. Update it as work progresses:
 
 **Decomposition children carry their parent** in the Issue column as `#{child} ↳ #{parent}`, so a chain reads as a group without a new column. Each child is an ordinary `Inline` row with its own issue number, its own claim, and its own lifecycle — one of them running while the rest wait on the chain (`/subagent` Step 6.0b), which the Status column says in words.
 
-**Task ID column:** every `Chip offered` row MUST carry the `task_id` returned by its `spawn_task` call — it is the only handle for dismissing that chip later, and a chip whose `task_id` was not recorded cannot be withdrawn. `Prompt generated` and `Active` rows leave it empty (`—`).
+**Task ID column:** every `Chip offered` row MUST carry the `task_id` returned by its live card tool call — it is the only handle for dismissing that chip later, and a chip whose `task_id` was not recorded cannot be withdrawn. `Prompt generated` and `Active` rows leave it empty (`—`).
 
 `Chip offered` and `Prompt generated` are the same state from the pipeline's view — offered, not yet started — and both pair with the `Awaiting thread start` status. Both are excluded from re-offering, so a re-run never double-offers the same issue.
 

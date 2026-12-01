@@ -58,6 +58,20 @@ Parse `$ARGUMENTS`:
 - **Non-empty string** (e.g. `"Add dark mode toggle"`): this is a new issue to create. Go to Step 1a.
 - **Empty**: stop and ask the user: "What issue should I start? Provide an issue number (e.g. `/start-issue 42`) or a description (e.g. `/start-issue \"Add dark mode toggle\"`)."
 
+**Fresh-thread advisory (issue #2605).** This skill is not an orchestration thread. After the issue number is known, or when the argument is a new description, run `thread-boundary.sh` (resolved with `resolve_script` from Step 0). Skip silently when the script or `CLAUDE_SESSION_ID` is missing. For a numbered issue pass `--issue`; for a description pass `--new-work`. If the script prints a line, print that line exactly, then continue. Do not ask and do not stop.
+
+```bash
+THREAD_BOUNDARY=$(resolve_script thread-boundary.sh || true)
+if [[ -n "$THREAD_BOUNDARY" && -n "${CLAUDE_SESSION_ID:-}" ]]; then
+  if [[ -n "${ISSUE_NUMBER:-}" ]]; then
+    FRESH=$("$THREAD_BOUNDARY" advise --session "$CLAUDE_SESSION_ID" --issue "$ISSUE_NUMBER" || true)
+  else
+    FRESH=$("$THREAD_BOUNDARY" advise --session "$CLAUDE_SESSION_ID" --new-work || true)
+  fi
+  [[ -n "${FRESH:-}" ]] && printf '%s\n' "$FRESH"
+fi
+```
+
 ### Step 1a: Draft and create new issue
 
 Only when a description was provided.
@@ -296,10 +310,10 @@ This creates **one canonical planning document** the coding agent can work from.
 
 **When the chip path applies, check availability** per `.claude/reference/chip-launching.md`, then branch. The handoff content is the same in both delivery modes — only how it reaches the user differs:
 
-- **Chip mode** (`mcp__ccd_session__spawn_task` present): **before calling `spawn_task`, register via `chip-offer-registry.sh --reserve --emitter start-issue`** (see `chip-launching.md` "Offer Registry" — exit 7 defers the chip offer). Then call `spawn_task` once for this issue with `title` / `prompt` / `tldr` / `cwd` (shape under "Chip construction" below). Print **only** the short summary — issue, title, `**Model:**` line, `**Effort:**` line, one-line rationale — in the reference's exact format. Do **not** also print the fallback block, or the same work is offered twice.
+- **Chip mode** (the live card tool is present — `chip-launching.md` "Availability detection"): **before calling the live card tool, register via `chip-offer-registry.sh --reserve --emitter start-issue`** (see `chip-launching.md` "Offer Registry" — exit 7 defers the chip offer). Then call the live card tool once for this issue with `title` / `prompt` / `tldr` / `cwd`, plus `initiation`, `model`, and `effort` only as that shape allows (under "Chip construction" below). `cwd` is `WORKTREE_PATH`, not the shared contract's repo root. Print **only** the short summary — issue, title, `**Model:**` line, `**Effort:**` line, one-line rationale — in the reference's exact format. Do **not** also print the fallback block, or the same work is offered twice.
 - **Fallback mode** (tool absent): print the summary block below, unchanged.
 
-**A failed `spawn_task` is treated as unavailable** (per the reference): print the full fallback block instead. Do not retry the spawn. The handoff always ends with exactly one of: **in-thread adoption** (the default — coded here, or run as `/subagent #N`), a chip, or a printed block; never neither.
+**A failed live card tool call is treated as unavailable** (per the reference): print the full fallback block instead. Do not retry the spawn. The handoff always ends with exactly one of: **in-thread adoption** (the default — coded here, or run as `/subagent #N`), a chip, or a printed block; never neither.
 
 ### In-thread adoption output (the default)
 
@@ -355,10 +369,12 @@ Ready to code. Start with step 1 of the plan above. Run the dual-CLI local revie
 | `prompt` | The complete self-contained coding-thread prompt: the **content inside** the fallback fence above (not the fence delimiters themselves), reproduced **verbatim** — Model line and model-guard preamble included. No further additions are made for chip mode; the block content above is already the full chip payload |
 | `tldr` | 1–2 plain-English sentences from `TITLE` / the merged plan: what the session will do and why. No file paths, no jargon |
 | `cwd` | `WORKTREE_PATH` — the worktree created in Step 6 |
+| `initiation` | `own_initiative` when the live card tool's schema has it. Never `user_asked`. |
+| `model`, `effort` | Pass only when that schema lists them. The prompt lines and the guard stay either way. |
 
 > **`cwd` deliberately differs from `/pm`,** which passes the repo root. By Step 7, `/start-issue` has already created an issue-specific worktree, so the launched thread must start *there* — repo root would land it in the wrong checkout, on the wrong branch. This is an intentional divergence, not an inconsistency with the shared contract.
 
-**The `**Model:**` line, the `**Effort:**` line, and the guard live in the base block, not as a chip-only addition** — chips preset neither picker control, so both a fallback-mode reader and a chip-mode spawned session need the recommendations and the guard in the text itself. The visible short summary in chip mode still repeats both lines (not the guard) so the user can set the picker before clicking. When the parent thread is on Fable and the chip recommends a different model, add the pre-click warning from `chip-launching.md` "Upstream requirement."
+**The `**Model:**` line, the `**Effort:**` line, and the guard live in the base block, not as a chip-only addition** — a card cannot reliably preset either control, so both a fallback-mode reader and a chip-mode spawned session need the recommendations and the guard in the text itself. The visible short summary in chip mode still repeats both lines (not the guard) so the user can set the picker before clicking. When the parent thread is on Fable and the chip recommends a different model, add the pre-click warning from `chip-launching.md` "Upstream requirement."
 
 **Record the returned `task_id` immediately,** before any dependent step — an unrecorded chip cannot be withdrawn. `/start-issue` has no Active Work table, so track it **session-locally**, keyed by issue number, and say so in the summary; the chip stays dismissable for this session only. If the issue already has a live chip recorded in this session, skip the spawn rather than offering it twice. `dismiss_task` hygiene and print-on-demand replay ("print the full prompt for #N" re-emits that chip's `prompt` verbatim — Model line, guard preamble, and block — in the fenced form fallback would have printed; the chip stays offered) follow the reference — do not restate its rules here.
 
@@ -430,7 +446,7 @@ Each `{REASON}` is a short phrase naming the dominant driver (e.g. `rules + skil
 
 **In-thread adoption is the default and needs no confirmation turn** — the plan is already merged into the issue body (Step 5), so "let the user review it first" is satisfied before this step, and the standing autonomy posture (`CLAUDE.md`) covers starting. Start and report; the user saying hold is the correction path, and a live "don't start that" in chat stops it.
 
-The boundary that remains is about **other** threads. **Offering a chip is not launching a thread:** `spawn_task` only puts a chip in front of the user, and their click is the only launch path. Never click for them, and never do the *chipped* work yourself — via the Agent tool or otherwise — in place of a chip they haven't clicked. That prohibition is about work routed away from this thread; it never applies to the issue this thread adopted, which is yours to code.
+The boundary that remains is about **other** threads. **Offering a chip is not launching a thread:** the live card tool only puts a chip in front of the user, and their click is the only launch path. Never click for them, and never do the *chipped* work yourself — via the Agent tool or otherwise — in place of a chip they haven't clicked. That prohibition is about work routed away from this thread; it never applies to the issue this thread adopted, which is yours to code.
 
 ## Edge cases
 
