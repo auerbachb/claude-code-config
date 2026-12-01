@@ -1,19 +1,18 @@
 # Subagent Context
 
-> **Always:** Spawn subagents via custom agent definitions in `.claude/agents/` (see "How to Spawn Subagents" below). Use `mode: "bypassPermissions"` on every Agent tool call. Set `model` explicitly at every call site per the Model Selection policy (see below). Use phase decomposition (A/B/C). Timestamp every message (see `monitor-mode.md`). Write handoff files on phase completion (see `handoff-files.md`). Print Structured Exit Report before every subagent exit (see `phase-protocols.md`). Arm the silence ceiling in the same step as the spawn (`scheduling-reliability.md`).
+> **Always:** Spawn subagents via custom agent definitions in `.claude/agents/` (see "How to Spawn Subagents" below). Permission mode is inherited or set in frontmatter. Set `model` explicitly at every call site per the Model Selection policy (see below). Use phase decomposition (A/B/C). Timestamp every message (see `monitor-mode.md`). Write handoff files on phase completion (see `handoff-files.md`). Print Structured Exit Report before every subagent exit (see `phase-protocols.md`). Arm the silence ceiling in the same step as the spawn (`scheduling-reliability.md`).
 > **Ask first:** Respawning a crashed/no-handoff subagent — tell the user what happened first; exhaustion with valid handoff auto-respawns ("Always do"). A subagent killed by an account usage limit is neither: it parks and wakes, unasked (`subagent-thread-limit-park.md`).
-> **Never:** Summarize rules for subagents. Spawn subagents without `mode: "bypassPermissions"`. Spawn without an explicit `model` parameter. Fire-and-forget subagents.
+> **Never:** Summarize rules for subagents. Spawn without an explicit `model` parameter. Fire-and-forget subagents.
 
 ## How to Spawn Subagents
 
 Use `.claude/agents/` definitions. Custom `subagent_type` agents automatically inherit the project CLAUDE.md hierarchy + `.claude/rules/*.md` — no manual rule injection needed. Every Agent call must include:
-1. `mode: "bypassPermissions"`.
-2. `subagent_type`: `phase-a-fixer`, `phase-b-reviewer`, `phase-c-merger`, `pm-worker`, or `researcher`. **Precondition:** resolution requires the `name:` frontmatter field and a session started (or restarted) after the file exists — see `.claude/agents/README.md`.
-3. Explicit `model` (see "Model Selection").
-4. Runtime context: PR/issue/branch, repo, handoff path, HEAD SHA, reviewer, optional pre-fetched findings.
-5. The verbatim `SAFETY:` block from `safety.md` — kept as a deliberate safety-critical restatement even though it is inherited.
-6. The verbatim `MINDSET:` block from `safety.md` — same rationale (try CLI/browser before handoff — see "Capability Discovery") — and `QUESTIONS:` from `human-queue.md`.
-7. Same step, but not part of the call: arm the silence ceiling (`scheduling-reliability.md`).
+1. `subagent_type`: `phase-a-fixer`, `phase-b-reviewer`, `phase-c-merger`, `pm-worker`, or `researcher`. **Precondition:** resolution requires the `name:` frontmatter field and a session started (or restarted) after the file exists — see `.claude/agents/README.md`.
+2. Explicit `model` (see "Model Selection").
+3. Runtime context: PR/issue/branch, repo, handoff path, HEAD SHA, reviewer, optional pre-fetched findings.
+4. The verbatim `SAFETY:` block from `safety.md` — kept as a deliberate safety-critical restatement even though it is inherited.
+5. The verbatim `MINDSET:` block from `safety.md` — same rationale (try CLI/browser before handoff — see "Capability Discovery") — and `QUESTIONS:` from `human-queue.md`.
+6. Same step, but not part of the call: arm the silence ceiling (`scheduling-reliability.md`).
 
 See `.claude/agents/README.md` for the full placeholder reference and spawning examples.
 
@@ -38,7 +37,7 @@ retry after one unsatisfactory attempt, with a reason; the table's thresholds
 force reconsideration. Preserve discoveries, local checks, batched changed pushes,
 independent review and merge gates. Store actual cost or unknown; routine retries stay silent.
 
-**Effort is not settable on a spawn** — subagents inherit the parent's effort level; never write an effort instruction into a spawn prompt. **Set model at spawn, never mid-session** — session-scoped caches make tier switches costly (`token-efficiency-audit-2026-07.md` §FU-4).
+**`effort` is per-launch for non-fork agents (≥2.1.292) and is not routed** — prompts never set it; with none set, session effort applies only on the parent's model (`agent-launch-mode-effort-check-2026-12.md`). **Set model at spawn, never mid-session** — session-scoped caches make tier switches costly (`token-efficiency-audit-2026-07.md` §FU-4).
 
 ## Phase Transition Autonomy (Quick Reference)
 

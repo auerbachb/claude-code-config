@@ -87,7 +87,7 @@ else
 fi
 ```
 
-**Execution contract:** Execute the **full** `.claude/skills/fixpr/SKILL.md` workflow (Steps 0–7, including Step 4d review-wait loop). Do NOT shell out to an opaque wrapper. If spawning a Phase A subagent: use `mode: "bypassPermissions"`, explicit `model`, SAFETY block, handoff path per `subagent-orchestration.md` — parent stays in monitor mode.
+**Execution contract:** Execute the **full** `.claude/skills/fixpr/SKILL.md` workflow (Steps 0–7, including Step 4d review-wait loop). Do NOT shell out to an opaque wrapper. If spawning a Phase A subagent: pass an explicit `model`, the SAFETY block, and the handoff path per `subagent-orchestration.md` — parent stays in monitor mode.
 
 Parse the `=== fixpr complete ===` footer for `Status:`, `FIXPR_WRAP_STATUS`, and `FIXPR_WAIT_SUMMARY`. On return, emit a control-returned heartbeat:
 
