@@ -3054,9 +3054,12 @@ share_settings_copy() { # <profile_dir> <primary settings.json>
 # first, then ~/.claude/skills-worktree/desk. The lookup runs in a subshell that
 # sources desk/bin/lib/bindings.sh with the profile directory as the config
 # directory, so the registry rules stay in one place and bindings.tsv is never
-# parsed here. Never exits non-zero.
+# parsed here. The result is split with parameter expansion, not a here-string:
+# Bash 3.2 writes here-strings to a temporary file, and when that file cannot
+# be created the redirection fails and set -e exits the finished share (issue
+# #2530). Never exits non-zero.
 share_desk_line() { # <profile_dir>
-  local dir="$1" desk="" cand res status f1="" f2="" cmd qdir
+  local dir="$1" desk="" cand res status f1="" f2="" cmd qdir line rest
   for cand in "${HUMAN_QUEUE_DESK_DIR:-}" "${HOME:+$HOME/.claude/skills-worktree/desk}"; do
     if [[ -n "$cand" && -f "$cand/bin/lib/bindings.sh" ]]; then
       desk="$cand"
@@ -3083,7 +3086,19 @@ share_desk_line() { # <profile_dir>
       *) printf 'unknown\t%s\n' "$HQB_REASON" ;;
     esac
   )" || res=$'unknown\tthe desk registry lookup failed'
-  IFS=$'\t' read -r status f1 f2 <<<"$res"
+  # First line only, same as `read`. A missing tab leaves the later fields empty
+  # (`unbound` is a one-field line). Bash 3.2 compatible: no arrays, no mapfile.
+  line="${res%%$'\n'*}"
+  status="${line%%$'\t'*}"
+  f1=""
+  f2=""
+  rest="${line#*$'\t'}"
+  if [[ "$rest" != "$line" ]]; then
+    f1="${rest%%$'\t'*}"
+    case "$rest" in
+      *$'\t'*) f2="${rest#*$'\t'}" ;;
+    esac
+  fi
   case "$status" in
     bound)
       echo "desk queue: $f1 ($f2)" ;;
