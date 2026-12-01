@@ -86,10 +86,26 @@ npm install -g ccusage
 | Date | Context floor (tokens) | MCP schema share (tokens) | Active block cost (USD) | Window cost (USD) | Window tokens | Notes |
 |------|----------------------|--------------------------|------------------------|-------------------|---------------|-------|
 | 2026-11-09 | ≈67,700 | ≈11,800 | Not sampled | Not sampled | Not sampled | Claude Code 2.1.321, Sonnet 4.6, fresh interactive `/context all` before any chat prompt; MCP loaded on demand. See breakdown below. |
+| 2026-12-01 before | unavailable | unavailable | Not sampled | Not sampled | Not sampled | Issue #2609, commit `4a0703e0`. No Claude Code session (`claude` absent, `~/.claude/skills` absent). Skills category, four-category floor, and total were not read. Source size of the skill listing is in the section below. |
+| 2026-12-01 after | unavailable | unavailable | Not sampled | Not sampled | Not sampled | Same conditions. Nothing in this change drops a listing entry, so there is no second live reading. Duplicate source size and upstream report: section below. |
 
 **How to fill in the context floor:** Run `/context` during a session in this repo, copy the token counts from the System prompt + System tools + MCP tools + Memory sections, sum them, and enter here.
 
 **First capture, 2026-11-09 UTC:** At repository commit `c73bf0f1`, Claude Code estimated 7.8k system prompt, 12.2k system tools, 11.8k MCP tools, and 35.9k memory-file tokens. Their sum is about 67.7k. The UI's full reading was 72k/200k (36%); it also included 1.6k MCP server instructions, 514 custom-agent tokens, 2.2k skills tokens, and 8 message tokens. Those categories are outside the four-part floor. The on-demand MCP listing showed 15 loaded tools: documentation (3, ≈0.47k), meetings (5, ≈6.16k), and artifacts (7, ≈5.14k), summing to about 11.8k after rounding. The table's cost and window-token columns are for `ccusage`; this capture did not measure them.
+
+### Skill-listing duplicate, 2026-12-01 UTC (issue #2609)
+
+The two baseline rows above are paired before/after readings for the skill listing. Both live `/context` readings are **unavailable**. The measuring environment had no `claude` binary and no `~/.claude/skills` directory, so the skills category, the four-category floor, and the session total were not read. Unavailable is not zero. Session conditions: no desktop thread, no terminal thread, no model, no MCP mode, no active `CLAUDE_CONFIG_DIR` profile.
+
+What was measured is source size at commit `4a0703e0`, from the frontmatter `description` of each `.claude/skills/*/SKILL.md`. This is source size, not tokens. One plain listing line is `- /<name>: <description>`.
+
+| | Entries | Characters | Words |
+|---|---:|---:|---:|
+| One listing | 40 | 15,213 | 2,275 |
+| Description text alone | 40 | 14,580 | 2,195 |
+| Extra copy when each skill is listed twice | 40 | 15,213 | 2,275 |
+
+Every description is shorter than the 1,536-character listing cap (longest: `quotas-setup`, 912), so a prefixed entry that includes the description repeats it in full. The duplicate is the personal symlink plus this repo's skill tree. No setting in this repo drops one of them. The upstream report, which carries this cost, is [anthropics/claude-code#113346](https://github.com/anthropics/claude-code/issues/113346). Full record: [`skill-double-listing.md`](skill-double-listing.md).
 
 ---
 

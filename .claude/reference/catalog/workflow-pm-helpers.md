@@ -58,6 +58,7 @@ Back to the [reference index](../README.md).
 - `ask-menu-pause-points.md` — the named `AskUserQuestion` pause points and menu conventions moved out of `ask-menu.md` for the word budget (#2283)
 - `trust-dialog-repair.md` — why `~/.claude.json` re-prompts per worktree, the three flags, and repair-script behavior (`trust-dialog-fix.md`)
 - `double-loading-fix.md` — decision record for suppressing the duplicate global CLAUDE.md + rules copy via project-local `claudeMdExcludes` (#461)
+- `skill-double-listing.md` — decision record for the skill listing that shows each skill twice in this repo (personal symlink plus the repo tree); `claudeMdExcludes` does not apply, and the client fix is upstream (#2609)
 - `budget-cap-raise-decision.md` — decision record: the `.budget-soft-cap` ratchet is a visibility mechanism raisable with a PR-body justification line; the 12,000/13,000 word limits are the actual gate (#879)
 - `skill-authoring-patterns.md` — authoring *judgment* for skills/rules (description-as-trigger, match-form-to-failure, bulletproofing); complements CONTRIBUTING.md mechanics
 - `subagent-phase-guardrails.md` — verbatim-block home for the SAFETY/MINDSET/SKILLS blocks and RULES placeholder shared by `/subagent` Phase A/B/C spawn-prompt templates (SAFETY/MINDSET edit source: `.claude/rules/safety.md`); CI-guarded by `verbatim-block-lint.sh` (#805)
