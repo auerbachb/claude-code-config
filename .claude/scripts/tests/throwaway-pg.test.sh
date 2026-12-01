@@ -70,6 +70,10 @@ while index < len(args):
     index += 1
 if not data or port is None:
     sys.exit(1)
+argv_log = os.environ.get("THROWAWAY_PG_STUB_ARGV")
+if argv_log:
+    with open(argv_log, "a", encoding="utf-8") as handle:
+        handle.write(" ".join(args) + "\n")
 pidfile = os.environ["THROWAWAY_PG_STUB_PIDFILE"]
 foreign = os.environ.get("THROWAWAY_PG_STUB_FOREIGN_LISTENER") == "1"
 child = 0
@@ -162,6 +166,7 @@ EOF
 }
 
 export THROWAWAY_PG_STUB_PIDFILE="$PIDFILE"
+export THROWAWAY_PG_STUB_ARGV="$TMP/server-argv"
 export THROWAWAY_PG_INITDB="$TMP/bin/initdb"
 export THROWAWAY_PG_SERVER="$TMP/bin/postgres"
 export THROWAWAY_PG_ISREADY="$TMP/bin/pg_isready"
@@ -206,7 +211,17 @@ grep -q '^postgresql://test@127.0.0.1:[0-9][0-9]*/postgres$' "$TMP/url" || fail 
 last=$(tail -n 1 "$PIDFILE")
 alive "$last" && fail "postgres stub survived a successful command"
 grep -q 'pg_ctl' <<<"$(grep -v '^[[:space:]]*#' "$WRAP")" && fail "wrapper invokes pg_ctl"
+grep -q 'unix_socket_directories=$' "$TMP/server-argv" || fail "server was not bound to TCP only ($(cat "$TMP/server-argv"))"
+grep -q -- '-k ' "$TMP/server-argv" && fail "server was given a Unix socket directory"
+grep -E '(^|[[:space:]])flock([[:space:]]|$)' <<<"$(grep -v '^[[:space:]]*#' "$WRAP")" && fail "wrapper shells out to flock"
 ok "wrapper runs the command, keeps postgres as its child, and removes it on success"
+
+# --- the wrapped command keeps its stdin ------------------------------------
+SCRATCH="$TMP/pad-stdin"
+mkdir -p "$SCRATCH"
+got=$(printf 'schema-sql\n' | bash "$WRAP" --scratchpad "$SCRATCH" -- cat)
+[[ $got == 'schema-sql' ]] || fail "command stdin was dropped: $(printf '%q' "$got")"
+ok "wrapped command reads the wrapper's stdin"
 
 # --- a different process already listening must not receive DATABASE_URL ----
 SCRATCH="$TMP/pad-foreign"
@@ -364,6 +379,14 @@ mkdir -p "$MARKED_DB"
 printf '%s\n' '{"schema":1,"session_id":"sessdead01"}' >"$MARKED_DB/throwaway-pg.marker"
 OTHER_DB="$TMP/claude-9/othersess/scratchpad/pgdata-other"
 mkdir -p "$OTHER_DB"
+MAC_DB="$TMP/private/tmp/claude-501/projslug/$SID/scratchpad/pgdata-mac"
+mkdir -p "$MAC_DB"
+SLUG_DB="$TMP/private/tmp/claude-501/$SID/siblinguuid/scratchpad/pgdata-slug"
+mkdir -p "$SLUG_DB"
+LIVEWRAP_DB="$TMP/claude-9/$SID/scratchpad/pgdata-livewrap"
+mkdir -p "$LIVEWRAP_DB"
+UNKNOWN_DB="$TMP/claude-9/$SID/scratchpad/pgdata-unknown"
+mkdir -p "$UNKNOWN_DB"
 OUTSIDE="$TMP/personal-server/pgdata-mine"
 mkdir -p "$OUTSIDE"
 LINK_TARGET="$TMP/not-a-scratch/pgdata-linked"
@@ -372,12 +395,12 @@ mkdir -p "$TMP/claude-9/$SID/scratchpad"
 ln -s "$LINK_TARGET" "$TMP/claude-9/$SID/scratchpad/pgdata-link"
 
 export DEV_SERVER_SWEEP_PROCESSES_JSON
-DEV_SERVER_SWEEP_PROCESSES_JSON=$(python3 - "$SCRATCH_DB" "$CLIENT_DB" "$LIVE_DB" "$WT_DB" "$PLAIN_DB" "$MARKED_DB" "$OTHER_DB" "$OUTSIDE" "$TMP/claude-9/$SID/scratchpad/pgdata-link" "$AGENT" <<'PY'
+DEV_SERVER_SWEEP_PROCESSES_JSON=$(python3 - "$SCRATCH_DB" "$CLIENT_DB" "$LIVE_DB" "$WT_DB" "$PLAIN_DB" "$MARKED_DB" "$OTHER_DB" "$OUTSIDE" "$TMP/claude-9/$SID/scratchpad/pgdata-link" "$AGENT" "$MAC_DB" "$SLUG_DB" "$LIVEWRAP_DB" "$UNKNOWN_DB" <<'PY'
 import json, sys
-scratch, clients, live, work, plain, marked, other, outside, link, agent = sys.argv[1:]
+scratch, clients, live, work, plain, marked, other, outside, link, agent, mac, slug, livewrap, unknown = sys.argv[1:]
 rows = [
     {"pid": 4101, "ppid": 1, "args": f"postgres -D {scratch} -p 55001", "clients": 0, "age_s": 20000},
-    {"pid": 4102, "ppid": 1, "args": f"postgres -D {clients} -p 55002", "clients": 1, "age_s": 30},
+    {"pid": 4102, "ppid": 1, "args": f"postgres -D {clients} -p 55002", "clients": 1, "age_s": 30.5},
     {"pid": 4103, "ppid": 1, "args": f"postgres -D {live} -p 55003", "clients": 0},
     {"pid": 4104, "ppid": 1, "args": "claude --session sessalive1", "clients": 0},
     {"pid": 4105, "ppid": 1, "args": f"postgres -D {work} -p 55004", "clients": 0},
@@ -387,6 +410,10 @@ rows = [
     {"pid": 4109, "ppid": 1, "args": "postgres -D /opt/homebrew/var/postgresql@17 -p 5432", "clients": 0},
     {"pid": 4110, "ppid": 1, "args": f"postgres -D {outside} -p 55008", "clients": 0},
     {"pid": 4111, "ppid": 1, "args": f"postgres -D {link} -p 55009", "clients": 0},
+    {"pid": 4112, "ppid": 1, "args": f"postgres -D {mac} -p 55012", "clients": 0, "age_s": 20000},
+    {"pid": 4113, "ppid": 1, "args": f"postgres -D {slug} -p 55013", "clients": 0, "age_s": 20000},
+    {"pid": 4114, "ppid": 1, "args": f"postgres -D {livewrap} -p 55014", "clients": 0, "owner": "alive"},
+    {"pid": 4115, "ppid": 1, "args": f"postgres -D {unknown} -p 55015", "clients": 0, "owner": "unknown"},
 ]
 print(json.dumps(rows))
 PY
@@ -418,6 +445,8 @@ printf '%s\n' "$stopped" | grep -F -- "-D $CLIENT_DB" >/dev/null && fail "server
 printf '%s\n' "$stopped" | grep -F -- "-D $LIVE_DB" >/dev/null && fail "server with a live session was stopped"
 printf '%s\n' "$stopped" | grep -F -- "-D $OUTSIDE" >/dev/null && fail "user server was stopped"
 printf '%s\n' "$stopped" | grep -F -- "-D $PLAIN_DB" >/dev/null && fail "non-test directory was stopped"
+printf '%s\n' "$stopped" | grep -F -- "-D $LIVEWRAP_DB" >/dev/null && fail "server with a live wrapper was stopped"
+printf '%s\n' "$stopped" | grep -F -- "-D $UNKNOWN_DB" >/dev/null && fail "server with an unknown owner was stopped"
 ok "sweep stops ownerless test databases and leaves every other server alone"
 
 # session end stops that session only, even while its session id is still visible
@@ -427,6 +456,12 @@ session_stopped=$(cat "$THROWAWAY_PG_CTL_LOG")
 printf '%s\n' "$session_stopped" | grep -F -- "-D $SCRATCH_DB" >/dev/null || fail "ending session did not stop its own server"
 printf '%s\n' "$session_stopped" | grep -F -- "-D $OTHER_DB" >/dev/null && fail "ending session stopped another session's server"
 printf '%s\n' "$session_stopped" | grep -F -- "-D $CLIENT_DB" >/dev/null && fail "ending session stopped a server that still has a client"
+printf '%s\n' "$session_stopped" | grep -F -- "-D $MAC_DB" >/dev/null || fail "ending session did not stop the server under its macOS scratchpad uuid"
+printf '%s\n' "$session_stopped" | grep -F -- "-D $SLUG_DB" >/dev/null && fail "ending session stopped a server whose project slug matched the session id"
+printf '%s\n' "$session_stopped" | grep -F -- "-D $LIVEWRAP_DB" >/dev/null && fail "ending session stopped a server whose wrapper is still alive"
+printf '%s\n' "$session_stopped" | grep -F -- "-D $UNKNOWN_DB" >/dev/null && fail "ending session stopped a server with an unknown owner"
+python3 -c 'import json,sys; doc=json.load(sys.stdin); rows={r["data_dir"]: r for r in doc["servers"]}; slug=rows[sys.argv[1]]; mac=rows[sys.argv[2]]; assert slug["session_id"]=="siblinguuid", slug; assert mac["session_id"]==sys.argv[3], mac' "$SLUG_DB" "$MAC_DB" "$SID" <<<"$REPORT" \
+  || fail "macOS scratchpad session id was taken from the project slug"
 ok "session-end stop is limited to that session's idle test databases"
 
 # report mode never stops, and hides a young stray

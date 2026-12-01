@@ -10,9 +10,10 @@ A process is eligible to stop only when every one of these is true:
 - its owning session is gone
 
 ``--session ID`` is the session-end case: stop only the test databases that
-session started, even while that session process is still exiting. Every
-other server is left alone. ``--report`` and ``--classify`` never stop
-anything. A failure to list processes stops nothing.
+session started when their owner is already gone. A live wrapper is never
+stopped, and an unknown owner is left running. Every other server is left
+alone. ``--report`` and ``--classify`` never stop anything. A failure to
+list processes stops nothing.
 """
 
 import argparse
@@ -142,12 +143,18 @@ def is_test_database(path, marker, registered):
 
 
 def session_from_path(path):
+    """Session id is the directory immediately before ``scratchpad``.
+
+    On macOS that path is ``/private/tmp/claude-<uid>/<project>/<uuid>/scratchpad``.
+    The project slug is the directory after ``claude-<uid>`` and is not a session.
+    """
     parts = Path(path).parts
     for index, part in enumerate(parts):
-        if CLAUDE_TMP_RE.fullmatch(part) and index + 1 < len(parts):
-            nxt = parts[index + 1]
-            if nxt != "scratchpad" and PATH_SESSION_RE.fullmatch(nxt):
-                return nxt
+        if part != "scratchpad" or index == 0:
+            continue
+        candidate = parts[index - 1]
+        if PATH_SESSION_RE.fullmatch(candidate):
+            return candidate
     return ""
 
 
@@ -303,9 +310,13 @@ def registered_row(data_dir, registry):
     return None
 
 
+def real_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def age_seconds(row, now, fixture):
-    if fixture and type(row.get("age_s")) is int:
-        return row["age_s"]
+    if fixture and real_number(row.get("age_s")):
+        return float(row["age_s"])
     started = row.get("started_at")
     if not isinstance(started, str):
         return None
@@ -391,9 +402,13 @@ def decide(server, session_filter):
     if session_filter:
         if server.get("session_id") != session_filter:
             return "report", "other_session"
-        # The named session is ending. Stop its own test database even though
-        # the session process has not exited yet. Never widen this to another
-        # session's server.
+        # A live wrapper still owns the database, including a sibling whose
+        # path was misread as this session. Unknown ownership is not evidence
+        # the server was abandoned.
+        if server.get("owner") == "alive":
+            return "report", "owner_alive"
+        if server.get("owner") != "gone":
+            return "report", "owner_unknown"
         return "stop", "session_ending"
     if server.get("owner") == "alive":
         return "report", "owner_alive"
@@ -514,7 +529,7 @@ def main():
                 action, reason = "report", "stop_failed"
         if args.report and args.older_than is not None:
             age = server.get("age_s")
-            if type(age) is int and age < args.older_than:
+            if real_number(age) and age < args.older_than:
                 continue
         output.append(public_row(server, action, reason, stopped=performed))
 

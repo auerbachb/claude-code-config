@@ -33,6 +33,8 @@ PGDATA=""
 PG_PID=""
 CMD_PID=""
 WATCH_PID=""
+WATCH_SCRIPT=""
+PIDFILE=""
 PORT=""
 CLEANED=0
 
@@ -64,10 +66,20 @@ registry_add() {
   chmod 700 "$dir" 2>/dev/null || true
   touch "$file"
   chmod 600 "$file" 2>/dev/null || true
-  {
-    flock 9
-    printf '%s\n' "$line" >> "$file"
-  } 9>>"$file.lock"
+  # fcntl is the lock macOS can take. The flock(1) binary is not shipped there.
+  python3 - "$file" "$line" <<'PY'
+import fcntl, os, sys
+path, line = sys.argv[1], sys.argv[2]
+fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+finally:
+    os.close(fd)
+PY
 }
 
 registry_remove() {
@@ -76,29 +88,34 @@ registry_remove() {
   [[ -n $PGDATA && -f $file ]] || return 0
   dir=$(dirname "$file")
   python3 - "$file" "$PGDATA" <<'PY'
-import json, os, sys
+import fcntl, json, os, sys
 path, data = sys.argv[1], sys.argv[2]
+fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
 try:
-    lines = open(path, encoding="utf-8").read().splitlines()
-except OSError:
-    sys.exit(0)
-kept = []
-for line in lines:
+    fcntl.flock(fd, fcntl.LOCK_EX)
     try:
-        row = json.loads(line)
-    except ValueError:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        sys.exit(0)
+    kept = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            kept.append(line)
+            continue
+        if isinstance(row, dict) and row.get("data_dir") == data:
+            continue
         kept.append(line)
-        continue
-    if isinstance(row, dict) and row.get("data_dir") == data:
-        continue
-    kept.append(line)
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as handle:
-    for line in kept:
-        handle.write(line + "\n")
-    handle.flush()
-    os.fsync(handle.fileno())
-os.replace(tmp, path)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        for line in kept:
+            handle.write(line + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+finally:
+    os.close(fd)
 PY
 }
 
@@ -140,12 +157,149 @@ cleanup() {
   fi
   registry_remove
   remove_datadir
+  if [[ -n $WATCH_SCRIPT ]]; then
+    rm -f -- "$WATCH_SCRIPT"
+  fi
+  if [[ -n $PIDFILE ]]; then
+    rm -f -- "$PIDFILE"
+  fi
 }
 
 trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+# The watchdog has to be running before initdb. A SIGKILL in that window
+# otherwise leaves the server behind, because nothing else is watching.
+start_data_watchdog() {
+  LAUNCHER_PID=$PPID
+  REGISTRY=$(registry_file) || die "HOME is unset and THROWAWAY_PG_REGISTRY was not given"
+  WATCH_SCRIPT=$(mktemp "$SCRATCH/pgwatch-XXXXXXXX.py") || exit 1
+  PIDFILE=$(mktemp "$SCRATCH/pgwatch-XXXXXXXX.pid") || exit 1
+  printf '0\n' >"$PIDFILE"
+  cat >"$WATCH_SCRIPT" <<'PY'
+import json, os, signal, sys, time
+launcher, wrapper, server, datadir, registry, scratch, interval, pidfile = sys.argv[1:]
+launcher, wrapper, server = int(launcher), int(wrapper), int(server)
+interval = float(interval)
+
+def current_server():
+    try:
+        text = open(pidfile, encoding="utf-8").read().strip()
+        pid = int(text)
+    except (OSError, ValueError):
+        pid = server
+    return pid if pid > 1 else 0
+
+def alive(pid):
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+def stop_server():
+    target = current_server()
+    if target <= 1:
+        return
+    try:
+        os.kill(target, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(25):
+        if not alive(target):
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(target, signal.SIGKILL)
+    except OSError:
+        pass
+
+def remove_tree():
+    if alive(wrapper):
+        return
+    base = os.path.basename(datadir.rstrip("/"))
+    if not base.startswith("pgdata-") or os.path.dirname(datadir) != scratch:
+        return
+    if os.path.islink(datadir) or not os.path.isdir(datadir):
+        return
+    real_scratch = os.path.realpath(scratch)
+    real_data = os.path.realpath(datadir)
+    if real_data != real_scratch and not real_data.startswith(real_scratch + os.sep):
+        return
+    import shutil
+    shutil.rmtree(datadir, ignore_errors=True)
+
+def drop_registry():
+    if not registry or not os.path.isfile(registry):
+        return
+    try:
+        lines = open(registry, encoding="utf-8").read().splitlines()
+    except OSError:
+        return
+    kept = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            kept.append(line)
+            continue
+        if isinstance(row, dict) and row.get("data_dir") == datadir:
+            continue
+        kept.append(line)
+    tmp = registry + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            for line in kept:
+                handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, registry)
+    except OSError:
+        pass
+
+while alive(wrapper):
+    if launcher > 1 and not alive(launcher):
+        try:
+            os.kill(wrapper, signal.SIGTERM)
+        except OSError:
+            break
+        for _ in range(30):
+            if not alive(wrapper):
+                break
+            time.sleep(0.1)
+        if alive(current_server()):
+            stop_server()
+        remove_tree()
+        drop_registry()
+        sys.exit(0)
+    time.sleep(interval)
+if alive(current_server()):
+    stop_server()
+remove_tree()
+drop_registry()
+PY
+  [[ -s $WATCH_SCRIPT ]] || exit 1
+  # setsid detaches the watchdog into its own session. macOS often has no setsid
+  # binary; nohup is the same watchdog, and it survives SIGHUP when the wrapper
+  # is killed before its own cleanup can run.
+  start_watchdog() {
+    if command -v setsid >/dev/null 2>&1; then
+      exec setsid "$@"
+    fi
+    exec nohup "$@"
+  }
+  start_watchdog python3 "$WATCH_SCRIPT" "$LAUNCHER_PID" "$$" "0" "$PGDATA" "$REGISTRY" "$SCRATCH" "$WATCH_INTERVAL" "$PIDFILE" \
+    >/dev/null 2>&1 &
+  WATCH_PID=$!
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -190,19 +344,26 @@ case "$real_data" in
   *) die "data directory escaped the scratchpad" ;;
 esac
 
-if ! "$INITDB" -D "$PGDATA" --username=test --auth=trust --no-sync --encoding=UTF8 >/dev/null; then
+start_data_watchdog
+"$INITDB" -D "$PGDATA" --username=test --auth=trust --no-sync --encoding=UTF8 >/dev/null &
+INIT_PID=$!
+printf '%s\n' "$INIT_PID" >"$PIDFILE"
+wait "$INIT_PID" || {
   printf 'with-throwaway-pg: initdb failed\n' >&2
   exit 1
-fi
+}
 
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()') || exit 1
 [[ $PORT =~ ^[0-9]+$ && $PORT -ge 1 && $PORT -le 65535 ]] || die "could not choose a port"
 
-"$SERVER" -D "$PGDATA" -p "$PORT" -k "$PGDATA" \
+# TCP on loopback only. A scratchpad path is longer than the macOS Unix-socket
+# cap, so the socket must not live in $PGDATA.
+"$SERVER" -D "$PGDATA" -p "$PORT" \
   -c listen_addresses=127.0.0.1 \
-  -c unix_socket_directories="$PGDATA" \
+  -c unix_socket_directories= \
   >"$PGDATA/server.log" 2>&1 &
 PG_PID=$!
+printf '%s\n' "$PG_PID" >"$PIDFILE"
 
 # The chosen port is released before postgres binds, so pg_isready can succeed
 # against a different listener. Accept the port only when this server holds it.
@@ -276,119 +437,6 @@ sys.exit(0 if inodes and inodes <= pid_inodes(pid) else 1)
 PY
 }
 
-LAUNCHER_PID=$PPID
-REGISTRY=$(registry_file) || die "HOME is unset and THROWAWAY_PG_REGISTRY was not given"
-cat >"$PGDATA/watchdog.py" <<'PY'
-import json, os, signal, sys, time
-launcher, wrapper, server, datadir, registry, scratch, interval = sys.argv[1:]
-launcher, wrapper, server = int(launcher), int(wrapper), int(server)
-interval = float(interval)
-
-def alive(pid):
-    if pid <= 1:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-def stop_server():
-    try:
-        os.kill(server, signal.SIGTERM)
-    except OSError:
-        return
-    for _ in range(25):
-        if not alive(server):
-            return
-        time.sleep(0.1)
-    try:
-        os.kill(server, signal.SIGKILL)
-    except OSError:
-        pass
-
-def remove_tree():
-    if alive(wrapper):
-        return
-    base = os.path.basename(datadir.rstrip("/"))
-    if not base.startswith("pgdata-") or os.path.dirname(datadir) != scratch:
-        return
-    if os.path.islink(datadir) or not os.path.isdir(datadir):
-        return
-    real_scratch = os.path.realpath(scratch)
-    real_data = os.path.realpath(datadir)
-    if real_data != real_scratch and not real_data.startswith(real_scratch + os.sep):
-        return
-    import shutil
-    shutil.rmtree(datadir, ignore_errors=True)
-
-def drop_registry():
-    if not registry or not os.path.isfile(registry):
-        return
-    try:
-        lines = open(registry, encoding="utf-8").read().splitlines()
-    except OSError:
-        return
-    kept = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            kept.append(line)
-            continue
-        if isinstance(row, dict) and row.get("data_dir") == datadir:
-            continue
-        kept.append(line)
-    tmp = registry + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            for line in kept:
-                handle.write(line + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, registry)
-    except OSError:
-        pass
-
-while alive(wrapper):
-    if launcher > 1 and not alive(launcher):
-        try:
-            os.kill(wrapper, signal.SIGTERM)
-        except OSError:
-            break
-        for _ in range(30):
-            if not alive(wrapper):
-                break
-            time.sleep(0.1)
-        if alive(server):
-            stop_server()
-        remove_tree()
-        drop_registry()
-        sys.exit(0)
-    time.sleep(interval)
-if alive(server):
-    stop_server()
-remove_tree()
-drop_registry()
-PY
-[[ -s $PGDATA/watchdog.py ]] || exit 1
-# setsid detaches the watchdog into its own session. macOS often has no setsid
-# binary; nohup is the same watchdog, and it survives SIGHUP when the wrapper
-# is killed before its own cleanup can run.
-start_watchdog() {
-  if command -v setsid >/dev/null 2>&1; then
-    exec setsid "$@"
-  fi
-  exec nohup "$@"
-}
-start_watchdog python3 "$PGDATA/watchdog.py" "$LAUNCHER_PID" "$$" "$PG_PID" "$PGDATA" "$REGISTRY" "$SCRATCH" "$WATCH_INTERVAL" \
-  >/dev/null 2>&1 &
-WATCH_PID=$!
-
 ready=0
 for _try in $(seq 1 "$READY_TRIES"); do
   if ! kill -0 "$PG_PID" 2>/dev/null; then
@@ -453,7 +501,8 @@ export THROWAWAY_PG_PID="$PG_PID"
 export THROWAWAY_PG_PORT="$PORT"
 
 set +e
-"$@" &
+# A bare "&" in a script points the command's stdin at /dev/null.
+"$@" <&0 &
 CMD_PID=$!
 wait "$CMD_PID"
 rc=$?
