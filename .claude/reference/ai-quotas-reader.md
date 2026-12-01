@@ -487,8 +487,10 @@ and optional row-level `source` and `fetched_at_epoch`. Missing row fields inher
 values. A Cursor row without `pool` whose window is `cursor-models` or `other-models` is read as
 that pool, so the stopgap files still read.
 
-**Display.** A failed account gets one derived row per saved series. Its live `status`,
-`detail` and `action` are copied, `used_pct` stays `null`, and the saved figure appears only in
+**Display.** A failed account with no usable live row gets one derived row per saved series.
+A failed window beside a live row keeps its own row and shows that window's saved figure the
+same way. Its live `status`, `detail` and `action` are copied (`ok` with no figure becomes
+`unreadable`), `used_pct` stays `null`, and the saved figure appears only in
 the `last_known_*` fields and in the table's NOTE column: `100% (last known, Nov 12,
 owner-reported); resets Nov 28`. When the saved reset has passed, the note reads
 `expired: ...; reset ...`. A healthy account keeps `null` in every `last_known_*` field.
@@ -503,16 +505,23 @@ runs after history, last-known recording, forecasting and notifications, so none
 ever sees a cached figure. That placeholder is enough to show every saved window: a saved
 `5-hour` series appears under it even without `--five-hour`.
 
-**Placement.** Each saved series is placed once per account, in live-row order: on the first
-unusable row whose window (Cursor: pool) is its own, else on the account's first unusable
-row. A row's own series come before such orphans. An unusable row that receives no saved
-series, a later row with a duplicate window included, is shown unchanged with its own status
-and detail. Accounts with no saved series are not touched.
+**Placement (an account with no usable live row).** Each saved series is placed once per
+account, in live-row order: on the first unusable row whose window (Cursor: pool) is its
+own, else on the account's first unusable row. A row's own series come before such orphans.
+An unusable row that receives no saved series, a later row with a duplicate window included,
+is shown unchanged with its own status and detail. Accounts with no saved series are not
+touched. Saved account columns come back with that row.
 
-**Partial success is not enriched.** An account with any usable live row is not looked up,
-so a failed sibling window (a figureless Codex `5-hour` next to a live weekly row) shows no
-saved figure. The helper still keeps that series' saved reading. Showing it is a separate
-follow-up.
+**Partial success (#2515).** An account that has a usable live row is looked up too. A
+failed sibling with no numeric usage — a figureless Codex `5-hour` next to a live weekly
+row — shows its own saved series as `last_known_*`, with `used_pct` null. Claude and Codex
+match the saved series' pool, or its window when it has no pool, to the row's window.
+Cursor matches only a row that already names a pool, and only to that pool. The newest
+saved capture wins when more than one series matches. A window with no saved series stays
+as the reader emitted it. This path places no orphan series, adds no row, drops no row,
+and restores no saved account columns, so the usable live row is unchanged. A figureless
+`ok` row becomes `unreadable` with detail `live read returned no usable figure`; a
+non-`ok` row keeps its status and detail. The helper already kept the series.
 
 **Owner readings.** `/quotas-setup report <label> <window> <used_pct> [<reset>] [<provider>]`
 records one reading as `owner-reported`. Cursor pools are `cursor-models` and `other-models`.
