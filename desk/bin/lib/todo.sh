@@ -6,15 +6,19 @@
 # lib/interrupts.sh for snooze's clock times); never executed. Bash 3.2
 # compatible.
 #
+# shellcheck source=task-items.sh
+. "$HQ_BIN_DIR/lib/task-items.sh"
+
 # THE FIELDS (migration 010_todo_layer.sql)
 #   my_tags        lowercase hyphenated words, at most HQ_TODO_MAX_TAGS
 #   my_note        one line, at most HQ_TODO_NOTE_MAX characters
 #   my_priority    1 (highest) to 5
 #   snoozed_until  while in the future, `my list` hides the item
-#   Any item, Decision or Review, may carry them. They are the operator's own
-#   annotations: writing one is not a change `tick` reports (010 keeps the
-#   row's change marker), and the queue itself (sets, the sweep, wake-ups)
-#   ignores them, except that the paper copy prints them.
+#   Any item — a Decision, a Review, or a human task (ht-xxxxxxxx, issue
+#   #2565) — may carry them. They are the operator's own annotations:
+#   writing one is not a change `tick` reports (010 keeps the row's change
+#   marker), and the queue itself (sets, the sweep, wake-ups) ignores them,
+#   except that the paper copy prints them.
 #   Unrelated to /pm's backlog order (`pm-priority.sh`, issue numbers): this
 #   is the order of the operator's own list of desk items.
 #
@@ -313,8 +317,19 @@ SQL
 # of a pipeline: there it would run in a subshell, which does not inherit the
 # EXIT trap that removes the temp files hq_db_connect and hq_mktemp make.
 hq_todo_run() {
-  local cmd="$1" json="$2" sql="$3" errf out rc=0
+  local cmd="$1" json="$2" sql="$3" errf out rc=0 hq__a hq__prev="" hq__tid=""
   shift 3
+  # A human-task id is stored (or refreshed) before the write, so snooze,
+  # tag, and mine work on the id the task list shows (issue #2565).
+  for hq__a in "$@"; do
+    case "$hq__prev:$hq__a" in
+      -v:hq_id=ht-*) hq__tid="${hq__a#hq_id=}" ;;
+    esac
+    hq__prev="$hq__a"
+  done
+  if [ -n "$hq__tid" ]; then
+    hq_task_ensure "$hq__tid"
+  fi
   hq_db_connect
   hq_mktemp errf
   # The snooze time's variables go to every write; only snooze's SQL reads
@@ -327,7 +342,7 @@ hq_todo_run() {
   fi
   hq_problem_check "$cmd" "$out" "; nothing was changed"
   case "$json:$out" in
-    0:[DR]-[1-9]*|1:'{'*) ;;
+    0:[DR]-[1-9]*|0:ht-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]|1:'{'*) ;;
     *) hq_die_error "$cmd: the store returned no item" ;;
   esac
   printf '%s\n' "$out"

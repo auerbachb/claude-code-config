@@ -24,7 +24,8 @@ USAGE
   several words: snooze D-43 until friday 9am)
 
 ARGUMENTS
-  ID        any item id, for example D-43 or R-88 (d-43 is accepted)
+  ID        any item id: D-43, R-88, or a human task ht-1a2b3c4d
+            (any case; d-43 is accepted)
   WHEN      when the item comes back, in the desk's calendar
             (America/New_York), on the store's clock:
               tomorrow             00:00 tomorrow
