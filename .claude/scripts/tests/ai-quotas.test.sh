@@ -134,10 +134,35 @@ case "${1:-}" in
       done
     }
     trap 'dump_groups; echo "FAIL — quota fixture groups interrupted" >&2; exit 143' TERM INT
+    # One process per group oversubscribes a 3-core GitHub macOS runner that is
+    # already sharing the hook-test pool. Runs 45125343185 and 46367756479
+    # killed the suite at its 240s budget with zero assertion failures: the
+    # slowest groups were still passing checks (browser-resume 13/54,
+    # claude-browser 25/76). Capping at the CPU count keeps that budget honest
+    # instead of stretching it. Linux finishes under its 180s budget only when
+    # every group runs at once, so the cap stays off there. bash 4.3+ has
+    # `wait -n`; older bash keeps the unbounded launch (the Bash 3.2 budget is
+    # a separate, shorter ceiling).
+    GROUP_JOBS=0
+    if [[ "${RUNNER_OS:-}" == macOS ]] && (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+      GROUP_JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+      [[ "$GROUP_JOBS" =~ ^[1-9][0-9]*$ ]] || GROUP_JOBS=1
+    fi
+    running=0
     for FIXTURE_GROUP in $GROUPS_LIST; do
       echo "START quota fixture group: $FIXTURE_GROUP"
       "$BASH" "$TEST_FILE" --fixture-worker "$FIXTURE_GROUP" >"$BATCH_TMP/$FIXTURE_GROUP.log" 2>&1 &
       PIDS+=("$!")
+      running=$((running + 1))
+      if (( GROUP_JOBS > 0 && running >= GROUP_JOBS )); then
+        wait -n || BATCH_RC=1
+        live=()
+        for FIXTURE_PID in ${PIDS[@]+"${PIDS[@]}"}; do
+          if kill -0 "$FIXTURE_PID" 2>/dev/null; then live+=("$FIXTURE_PID"); fi
+        done
+        PIDS=(${live[@]+"${live[@]}"})
+        running=${#PIDS[@]}
+      fi
     done
     for FIXTURE_PID in ${PIDS[@]+"${PIDS[@]}"}; do wait "$FIXTURE_PID" || BATCH_RC=1; done
     dump_groups
