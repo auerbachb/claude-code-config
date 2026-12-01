@@ -58,6 +58,8 @@ If you catch yourself composing a "should I...?" question about any workflow ste
 
 Detail: `.claude/reference/continuous-work-posture.md`.
 
+Run mode changes only from live chat (`.claude/reference/run-modes.md`).
+
 ---
 
 ## ALWAYS USE A WORKTREE
