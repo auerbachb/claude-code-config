@@ -22,6 +22,22 @@
 
 set -uo pipefail
 
+# Host overrides must not leak into the fixtures. Case-level exports below set
+# the values a case means to test (the HOME-unset cases' explicit overrides, the
+# section 7b desk and bindings files, a private TMPDIR, the cp shim). Unsetting
+# BASH_ENV and ENV does not undo a file this shell already sourced; a caller
+# that needs a clean shell startup has to invoke the suite with `env -i`.
+unset AI_QUOTAS_PRIMARY_CLAUDE_DIR \
+      AI_QUOTAS_PRIMARY_CLAUDE_JSON \
+      AI_QUOTAS_PRIMARY_CODEX_HOME \
+      AI_QUOTAS_LAUNCHERS_FILE \
+      HUMAN_QUEUE_DESK_DIR \
+      HUMAN_QUEUE_BINDINGS_FILE \
+      XDG_CONFIG_HOME \
+      BASH_ENV \
+      ENV \
+      CDPATH
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SCRIPT="$ROOT/.claude/scripts/ai-quotas-setup.sh"
 
@@ -31,7 +47,13 @@ command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not installed"; exit 0; }
 ZSH_BIN="$(command -v zsh 2>/dev/null || true)"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+# The here-string regression keeps its fixture outside the default temp dirs.
+REG_ROOT=""
+cleanup_share_test() {
+  rm -rf "$TMP"
+  if [[ -n "$REG_ROOT" ]]; then rm -rf "$REG_ROOT"; fi
+}
+trap cleanup_share_test EXIT
 
 PASS=0
 FAILED=0
@@ -53,6 +75,10 @@ check_not_contains() { # <haystack> <needle> <label>
     *) ok "$3" ;;
   esac
 }
+# A Bash here-document failure is "<script>: line N: cannot create temp file...".
+check_no_setup_diag() { # <label>
+  check_not_contains "$OUT" "$SCRIPT: line" "$1"
+}
 
 FIXTURE_SECRET="FAKE-CRED-VALUE-7B3A9C"
 ALL_OUTPUT="$TMP/all-output.log"
@@ -69,7 +95,10 @@ PERSONAL_LABEL="personal@example.com"
 LM_LABEL="lm@example.com"
 
 new_case() { # <name>
-  CASE_DIR="$TMP/case-$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')"
+  # CASE_ROOT places one case outside $TMP. The here-string regression sets it
+  # because denying temporary files hides /tmp, /var/tmp, and /dev/shm.
+  local case_root="${CASE_ROOT:-$TMP}"
+  CASE_DIR="$case_root/case-$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')"
   rm -rf "$CASE_DIR"
   FAKE_HOME="$CASE_DIR/home"
   CONFIG="$CASE_DIR/ai-quotas.json"
@@ -679,6 +708,7 @@ check_contains "$OUT" "no desk queue — run " "desk: an unbound profile gets th
 check_contains "$OUT" "bind --name <name> --schema <schema> --config-dir $WORK_DIR_Q" \
   "desk: the line names the bind command and the profile's config directory"
 check_eq "$(printf '%s\n' "$OUT" | tail -1 | cut -c1-13)" "no desk queue" "desk: the notice is the last line, after the summary"
+check_no_setup_diag "desk: an unbound share has no setup diagnostic"
 
 new_case "desk-bound"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -687,6 +717,8 @@ run share-config "$WORK_LABEL" claude
 check_eq "$RC" "0" "desk: a bound claude profile shares (exit 0)"
 check_contains "$OUT" "desk queue: work (work_queue)" "desk: a bound profile names its account and queue"
 check_not_contains "$OUT" "no desk queue" "desk: a bound profile gets no bind prompt"
+check_eq "$(printf '%s\n' "$OUT" | tail -1)" "desk queue: work (work_queue)" "desk: the bound notice is the last line, after the summary"
+check_no_setup_diag "desk: a bound share has no setup diagnostic"
 
 new_case "desk-strip"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -698,6 +730,7 @@ printf '{"theme":"dark","env":{"HUMAN_QUEUE_SCHEMA":"strip_probe_schema","KEEP_M
 chmod 600 "$PRIMARY/settings.json"
 run share-config "$WORK_LABEL" claude
 check_eq "$RC" "0" "strip: share-config exits 0"
+check_no_setup_diag "strip: no setup diagnostic"
 check_contains "$OUT" "stripped HUMAN_QUEUE_SCHEMA from settings.json" "strip: the removal is reported"
 check_not_contains "$OUT" "strip_probe_schema" "strip: the schema value is never printed"
 check_eq "$(jq -r '.env | has("HUMAN_QUEUE_SCHEMA")' "$WORK_DIR/settings.json")" "false" "strip: the copied settings carry no HUMAN_QUEUE_SCHEMA"
@@ -706,6 +739,8 @@ check_eq "$(jq -r '.theme' "$WORK_DIR/settings.json")" "dark" "strip: other keys
 check_eq "$(mode_of "$WORK_DIR/settings.json")" "600" "strip: the source mode is kept"
 check_eq "$(jq -r '.env.HUMAN_QUEUE_SCHEMA' "$PRIMARY/settings.json")" "strip_probe_schema" "strip: the primary settings.json is not edited"
 run share-config "$WORK_LABEL" claude
+check_eq "$RC" "0" "strip rerun: share-config exits 0"
+check_no_setup_diag "strip rerun: no setup diagnostic"
 check_contains "$OUT" "stripped HUMAN_QUEUE_SCHEMA from settings.json" "strip rerun: the removal is reported again"
 check_contains "$OUT" "kept    settings.json" "strip rerun: the stripped copy matches the profile, so it is kept"
 check_eq "$(test -e "$WORK_DIR/settings.json.pre-share" && echo present || echo absent)" "absent" "strip rerun: no keepsake is made for an identical copy"
@@ -739,6 +774,7 @@ check_contains "$OUT" "could not copy" "cp fail: the copy failure is reported"
 check_eq "$(find "$cpfail_tmp" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "0" "cp fail: the staged settings copy is removed on the die path"
 check_eq "$(jq -r '.env.HUMAN_QUEUE_SCHEMA' "$PRIMARY/settings.json")" "cpfail_probe_schema" "cp fail: the primary settings.json is not edited"
 check_not_contains "$OUT" "cpfail_probe_schema" "cp fail: the schema value is never printed"
+check_no_setup_diag "cp fail: no setup diagnostic"
 
 new_case "desk-plain"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -746,6 +782,7 @@ run share-config "$WORK_LABEL" claude
 check_eq "$(cmp -s "$PRIMARY/settings.json" "$WORK_DIR/settings.json" && echo identical || echo DIFFERENT)" "identical" \
   "plain: a source that never mentions the key is copied byte for byte"
 check_not_contains "$OUT" "stripped HUMAN_QUEUE_SCHEMA" "plain: nothing is reported as stripped"
+check_no_setup_diag "plain: no setup diagnostic"
 
 new_case "desk-escaped-key"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -756,6 +793,7 @@ check_contains "$OUT" "stripped HUMAN_QUEUE_SCHEMA from settings.json" "escaped 
 check_eq "$(jq -r '.env | has("HUMAN_QUEUE_SCHEMA")' "$WORK_DIR/settings.json")" "false" "escaped key: the decoded key is gone from the copy"
 check_eq "$(grep -c 'HUMAN_QUEUE' "$WORK_DIR/settings.json")" "0" "escaped key: no spelling of the key remains in the copy"
 check_not_contains "$OUT" "strip_probe_schema" "escaped key: the value is never printed"
+check_no_setup_diag "escaped key: no setup diagnostic"
 
 new_case "desk-text-only"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -764,6 +802,7 @@ run share-config "$WORK_LABEL" claude
 check_eq "$(cmp -s "$PRIMARY/settings.json" "$WORK_DIR/settings.json" && echo identical || echo DIFFERENT)" "identical" \
   "text only: a valid object that mentions the key outside env is copied byte for byte"
 check_not_contains "$OUT" "stripped HUMAN_QUEUE_SCHEMA" "text only: nothing is reported as stripped"
+check_no_setup_diag "text only: no setup diagnostic"
 
 new_case "desk-malformed"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -775,6 +814,7 @@ check_contains "$OUT" "not a JSON object" "malformed: the refusal says why"
 check_eq "$(cat "$WORK_DIR/settings.json")" '{"theme":"light"}' "malformed: the profile settings.json is untouched"
 check_eq "$(test -e "$WORK_DIR/settings.json.pre-share" && echo present || echo absent)" "absent" "malformed: no keepsake is made"
 check_not_contains "$OUT" "strip_probe_schema" "malformed: the value is never printed"
+check_no_setup_diag "malformed: no setup diagnostic"
 
 new_case "desk-multi-value"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -784,6 +824,7 @@ run share-config "$WORK_LABEL" claude
 check_eq "$RC" "5" "multi-value: a file of two values where the first holds the key exits 5 (the last value must not decide)"
 check_eq "$(cat "$WORK_DIR/settings.json")" '{"theme":"light"}' "multi-value: the profile settings.json is untouched"
 check_not_contains "$OUT" "strip_probe_schema" "multi-value: the value is never printed"
+check_no_setup_diag "multi-value: no setup diagnostic"
 
 new_case "desk-escaped-malformed"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -793,15 +834,25 @@ run share-config "$WORK_LABEL" claude
 check_eq "$RC" "5" "escaped malformed: a non-object whose key is \\u-escaped exits 5"
 check_eq "$(cat "$WORK_DIR/settings.json")" '{"theme":"light"}' "escaped malformed: the profile settings.json is untouched"
 check_not_contains "$OUT" "strip_probe_schema" "escaped malformed: the value is never printed"
+check_no_setup_diag "escaped malformed: no setup diagnostic"
 
 new_case "desk-unsearchable-dir"
 mkdir -p "$CASE_DIR/locked"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/locked/bindings.tsv"
 chmod 000 "$CASE_DIR/locked"
-run share-config "$WORK_LABEL" claude
-chmod 700 "$CASE_DIR/locked"
-check_contains "$OUT" "desk queue: unknown (the queue bindings directory is not searchable" "unsearchable dir: reported unknown, not unbound"
-check_not_contains "$OUT" "You can't run the desk here" "unsearchable dir: not mistaken for an unbound account"
+# Root can still search a mode-000 directory. Skip rather than pass vacuously.
+if [[ -x "$CASE_DIR/locked" ]]; then
+  echo "SKIP: unsearchable dir (this uid can still search a mode-000 directory)"
+  chmod 700 "$CASE_DIR/locked"
+else
+  run share-config "$WORK_LABEL" claude
+  chmod 700 "$CASE_DIR/locked"
+  check_eq "$RC" "0" "unsearchable dir: the share still exits 0"
+  check_contains "$OUT" "desk queue: unknown (the queue bindings directory is not searchable" "unsearchable dir: reported unknown, not unbound"
+  check_not_contains "$OUT" "You can't run the desk here" "unsearchable dir: not mistaken for an unbound account"
+  check_not_contains "$OUT" "no desk queue" "unsearchable dir: not the unbound prompt"
+  check_no_setup_diag "unsearchable dir: no setup diagnostic"
+fi
 
 new_case "desk-missing"
 export HUMAN_QUEUE_DESK_DIR="$CASE_DIR/no-such-desk"
@@ -809,6 +860,7 @@ export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
 run share-config "$WORK_LABEL" claude
 check_eq "$RC" "0" "missing desk: the share still exits 0"
 check_contains "$OUT" "desk queue: unknown (the desk was not found" "missing desk: one unknown line"
+check_no_setup_diag "missing desk: no setup diagnostic"
 export HUMAN_QUEUE_DESK_DIR="$ROOT/desk"
 
 new_case "desk-unreadable-registry"
@@ -817,6 +869,7 @@ mkdir -p "$HUMAN_QUEUE_BINDINGS_FILE"
 run share-config "$WORK_LABEL" claude
 check_eq "$RC" "0" "unreadable registry: the share still exits 0"
 check_contains "$OUT" "desk queue: unknown (the queue bindings file is not a readable regular file)" "unreadable registry: one unknown line with the reason"
+check_no_setup_diag "unreadable registry: no setup diagnostic"
 
 new_case "desk-space"
 export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
@@ -829,9 +882,149 @@ printf -v SPACE_Q '%q' "$SPACE_DIR"
 run share-config "$WORK_LABEL" claude
 check_eq "$RC" "0" "path with a space: share-config exits 0"
 check_contains "$OUT" "bind --name <name> --schema <schema> --config-dir $SPACE_Q" "path with a space: the bind command names the escaped directory"
+check_eq "$(printf '%s\n' "$OUT" | tail -1 | cut -c1-13)" "no desk queue" "path with a space: the unbound notice is the last line"
+check_no_setup_diag "path with a space: unbound share has no setup diagnostic"
 printf '%s\t%s\t%s\n' "$SPACE_DIR" "work" "space_queue" > "$HUMAN_QUEUE_BINDINGS_FILE"
 run share-config "$WORK_LABEL" claude
+check_eq "$RC" "0" "path with a space: a bound profile shares (exit 0)"
 check_contains "$OUT" "desk queue: work (space_queue)" "path with a space: a bound row in a spaced directory resolves"
+check_eq "$(printf '%s\n' "$OUT" | tail -1)" "desk queue: work (space_queue)" "path with a space: the bound notice is the last line"
+check_no_setup_diag "path with a space: bound share has no setup diagnostic"
+
+# Here-string temporary files (issue #2530). Bash 3.2 always uses one, and a
+# failure exits the finished share under set -e. Bash 5.1+ uses a pipe for a
+# short here-string unless the compatibility level is 50 or lower, and then
+# falls back through TMPDIR, /tmp, /var/tmp, /dev/shm, and the working directory.
+# A missing TMPDIR alone does not fail on that Bash. The probe denies every
+# fallback in a private mount namespace when the simple probe does not fail.
+here_denied_mode=""
+here_simple_err="$(BASH_COMPAT=50 TMPDIR="$TMP/no-such-here-tmp" bash -c 'read -r _ <<<probe' 2>&1)" && here_simple_rc=0 || here_simple_rc=$?
+if [[ "$here_simple_rc" -ne 0 && "$here_simple_err" == *"cannot create temp file for here-document"* ]]; then
+  here_denied_mode="simple"
+  DENY_TEMP_MISSING="$TMP/no-such-here-tmp"
+else
+  reg_parent="${HOME:-}"
+  if [[ ! -d "$reg_parent" || ! -w "$reg_parent" ]]; then reg_parent="$ROOT"; fi
+  if [[ -d "$reg_parent" && -w "$reg_parent" ]] && command -v unshare >/dev/null 2>&1; then
+    REG_ROOT="$(mktemp -d "$reg_parent/ai-quotas-share-reg.XXXXXX" 2>/dev/null)" || REG_ROOT=""
+  fi
+  if [[ -n "$REG_ROOT" ]]; then
+    DENY_TEMP_CWD="$REG_ROOT/cwd"
+    DENY_TEMP_SH="$REG_ROOT/deny-temp.sh"
+    mkdir -p "$DENY_TEMP_CWD"
+    cat > "$DENY_TEMP_SH" <<'EOF'
+#!/bin/bash
+roc="$1"
+shift
+mount -t tmpfs -o ro tmpfs /tmp || exit 90
+mount -t tmpfs -o ro tmpfs /var/tmp || exit 91
+if [ -d /dev/shm ]; then mount -t tmpfs -o ro tmpfs /dev/shm || exit 92; fi
+mount -t tmpfs -o ro tmpfs "$roc" || exit 93
+cd "$roc" || exit 94
+export BASH_COMPAT=50
+export TMPDIR=/no/such-here-tmp
+exec "$@"
+EOF
+    chmod +x "$DENY_TEMP_SH"
+    here_ns_err="$(unshare --user --map-root-user --mount bash "$DENY_TEMP_SH" "$DENY_TEMP_CWD" bash -c 'read -r _ <<<probe' 2>&1)" && here_ns_rc=0 || here_ns_rc=$?
+    if [[ "$here_ns_rc" -ne 0 && "$here_ns_err" == *"cannot create temp file for here-document"* ]]; then
+      here_denied_mode="namespace"
+    fi
+  fi
+fi
+
+run_denied_temp() { # <args...> — share-config where a here-string cannot make a temp file
+  if [[ "$here_denied_mode" == simple ]]; then
+    OUT="$(BASH_COMPAT=50 TMPDIR="$DENY_TEMP_MISSING" \
+          HOME="$FAKE_HOME" \
+          AI_QUOTAS_CONFIG="$CONFIG" \
+          AI_QUOTAS_PROFILE_ROOT="$PROFILES" \
+          AI_QUOTAS_PLATFORM="Linux" \
+          "$SCRIPT" "$@" 2>&1)"
+    RC=$?
+  else
+    OUT="$(unshare --user --map-root-user --mount bash "$DENY_TEMP_SH" "$DENY_TEMP_CWD" \
+          env HOME="$FAKE_HOME" \
+              AI_QUOTAS_CONFIG="$CONFIG" \
+              AI_QUOTAS_PROFILE_ROOT="$PROFILES" \
+              AI_QUOTAS_PLATFORM="Linux" \
+              "$SCRIPT" "$@" 2>&1)"
+    RC=$?
+  fi
+  printf '%s\n' "$OUT" >> "$ALL_OUTPUT"
+}
+
+if [[ -z "$here_denied_mode" ]]; then
+  echo "SKIP: here-string temp-file regression (this bash still creates a here-string temp file when TMPDIR is missing, and a private read-only mount was not available)"
+else
+  if [[ "$here_denied_mode" == namespace ]]; then CASE_ROOT="$REG_ROOT"; fi
+  new_case "desk-here-temp-unbound"
+  export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
+  run_denied_temp share-config "$WORK_LABEL" claude
+  check_eq "$RC" "0" "here-string temp: an unbound profile still shares (exit 0)"
+  check_eq "$(printf '%s\n' "$OUT" | tail -1 | cut -c1-13)" "no desk queue" "here-string temp: the unbound notice is the last line"
+  check_no_setup_diag "here-string temp: unbound share has no setup diagnostic"
+  printf '%s\t%s\t%s\n' "$WORK_DIR" "work" "work_queue" > "$HUMAN_QUEUE_BINDINGS_FILE"
+  run_denied_temp share-config "$WORK_LABEL" claude
+  check_eq "$RC" "0" "here-string temp: a bound profile still shares (exit 0)"
+  check_eq "$(printf '%s\n' "$OUT" | tail -1)" "desk queue: work (work_queue)" "here-string temp: the bound notice is the last line"
+  check_no_setup_diag "here-string temp: bound share has no setup diagnostic"
+  saved_desk="$HUMAN_QUEUE_DESK_DIR"
+  export HUMAN_QUEUE_DESK_DIR="$CASE_DIR/no-such-desk"
+  run_denied_temp share-config "$WORK_LABEL" claude
+  check_eq "$RC" "0" "here-string temp: a missing desk still shares (exit 0)"
+  check_contains "$OUT" "desk queue: unknown (the desk was not found" "here-string temp: missing desk stays an unknown line"
+  check_no_setup_diag "here-string temp: missing desk has no setup diagnostic"
+  export HUMAN_QUEUE_DESK_DIR="$saved_desk"
+  if [[ "$here_denied_mode" == namespace ]]; then CASE_ROOT=""; fi
+fi
+
+# Optional child interpreter: macOS /bin/bash 3.x, the shell that writes every
+# here-string to a temporary file. Linux CI's /bin/bash is newer, so this skips.
+bash3_major=""
+if [[ -x /bin/bash ]]; then
+  bash3_major="$(/bin/bash -c 'printf %s "$BASH_VERSINFO"')"
+fi
+if [[ "$bash3_major" == "3" ]]; then
+  BASH3_SHIM="$TMP/bash3-shim"
+  mkdir -p "$BASH3_SHIM"
+  printf '%s\n' '#!/bin/sh' 'exec /bin/bash "$@"' > "$BASH3_SHIM/bash"
+  chmod +x "$BASH3_SHIM/bash"
+  bash3_child="$(PATH="$BASH3_SHIM:$PATH" /usr/bin/env bash -c 'printf %s "$BASH_VERSION"')"
+  case "$bash3_child" in
+    3.*)
+      bash3_saved_path="$PATH"
+      export PATH="$BASH3_SHIM:$PATH"
+      new_case "desk-bash3-unbound"
+      export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
+      run share-config "$WORK_LABEL" claude
+      check_eq "$RC" "0" "bash3: an unbound profile shares (exit 0)"
+      check_eq "$(printf '%s\n' "$OUT" | tail -1 | cut -c1-13)" "no desk queue" "bash3: the unbound notice is the last line"
+      check_no_setup_diag "bash3: unbound share has no setup diagnostic"
+      new_case "desk-bash3-bound"
+      export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
+      printf '%s\t%s\t%s\n' "$WORK_DIR" "work" "work_queue" > "$HUMAN_QUEUE_BINDINGS_FILE"
+      run share-config "$WORK_LABEL" claude
+      check_eq "$RC" "0" "bash3: a bound profile shares (exit 0)"
+      check_eq "$(printf '%s\n' "$OUT" | tail -1)" "desk queue: work (work_queue)" "bash3: the bound notice is the last line"
+      check_no_setup_diag "bash3: bound share has no setup diagnostic"
+      new_case "desk-bash3-missing"
+      export HUMAN_QUEUE_DESK_DIR="$CASE_DIR/no-such-desk"
+      export HUMAN_QUEUE_BINDINGS_FILE="$CASE_DIR/bindings.tsv"
+      run share-config "$WORK_LABEL" claude
+      check_eq "$RC" "0" "bash3: a missing desk still shares (exit 0)"
+      check_contains "$OUT" "desk queue: unknown (the desk was not found" "bash3: missing desk stays an unknown line"
+      check_no_setup_diag "bash3: missing desk has no setup diagnostic"
+      export PATH="$bash3_saved_path"
+      export HUMAN_QUEUE_DESK_DIR="$ROOT/desk"
+      ;;
+    *)
+      echo "SKIP: native Bash 3 child (the shim ran $bash3_child, not 3.x)"
+      ;;
+  esac
+else
+  echo "SKIP: native Bash 3 child (/bin/bash major version is ${bash3_major:-unavailable})"
+fi
 
 unset HUMAN_QUEUE_DESK_DIR HUMAN_QUEUE_BINDINGS_FILE
 
