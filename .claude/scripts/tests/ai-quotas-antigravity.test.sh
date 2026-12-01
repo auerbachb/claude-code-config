@@ -330,7 +330,7 @@ jq -e "$stale_both" <<<"$st" >/dev/null || { explain_antigravity_rows "$st"; fai
 st="$(AI_QUOTAS_SOURCE=not-a-source AI_QUOTAS_NOW=$((CAP + 4*3600)) run_quotas_json)"
 load_quotas_status
 jq -e "$stale_both" <<<"$st" >/dev/null || { explain_antigravity_rows "$st"; fail "a stderr warning does not hide a stale paste"; }
-printf '%s' "$QUOTAS_ERR" | grep -Fq 'not-a-source' || fail "the stderr warning was produced for the stale-paste regression"
+grep -Fq 'not-a-source' <<<"$QUOTAS_ERR" || fail "the stderr warning was produced for the stale-paste regression"
 okfb="$(AI_QUOTAS_NOW=$((CAP + 3600)) run_quotas_json)"
 jq -e '[.rows[] | select(.provider == "antigravity")] | length == 5 and all(.status == "ok" and (.detail | test("pasted /usage text, observed 1h 0m ago.*Google usage read failed")))' <<<"$okfb" >/dev/null || { explain_antigravity_rows "$okfb"; fail "a usable pasted reading behind a failed backend still names the backend reason"; }
 echo ok > "$SRV/mode"
