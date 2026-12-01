@@ -131,35 +131,33 @@ slice() { # slice <start regex> <end regex>
 bugbot=$(slice '^### If PR is on BugBot:' '^### If PR is on Greptile:')
 greptile=$(slice '^### If PR is on Greptile:' '^## Step 7:')
 
-if printf '%s\n' "$bugbot" | grep -E -q "$DIRECT_RE"; then
+if grep -E -q "$DIRECT_RE" <<<"$bugbot"; then
   check_ok "BugBot branch has no direct review/comment endpoint read" no
 else
   check_ok "BugBot branch has no direct review/comment endpoint read" yes
 fi
-if printf '%s\n' "$greptile" | grep -E -q "$DIRECT_RE"; then
+if grep -E -q "$DIRECT_RE" <<<"$greptile"; then
   check_ok "Greptile branch has no direct review/comment endpoint read" no
 else
   check_ok "Greptile branch has no direct review/comment endpoint read" yes
 fi
-printf '%s\n' "$bugbot" | grep -F -q 'commits/$SHA/check-runs' \
+grep -F -q 'commits/$SHA/check-runs' <<<"$bugbot" \
   && check_ok "BugBot check-runs call remains" yes \
   || check_ok "BugBot check-runs call remains" no
-printf '%s\n' 'gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUM/reviews?per_page=100"' \
-  | grep -E -q "$DIRECT_RE" \
+grep -E -q "$DIRECT_RE" <<< 'gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUM/reviews?per_page=100"' \
   && check_ok "negative control: matcher flags a direct reviews read" yes \
   || check_ok "negative control: matcher flags a direct reviews read" no
-printf '%s\n' 'gh api "repos/{owner}/{repo}/commits/$SHA/check-runs"' \
-  | grep -E -q "$DIRECT_RE" \
+grep -E -q "$DIRECT_RE" <<< 'gh api "repos/{owner}/{repo}/commits/$SHA/check-runs"' \
   && check_ok "negative control: matcher ignores the commit-level check-runs call" no \
   || check_ok "negative control: matcher ignores the commit-level check-runs call" yes
-printf '%s\n' "$VIEW_BLOCK" | grep -F -q '.new_since_baseline' \
+grep -F -q '.new_since_baseline' <<<"$VIEW_BLOCK" \
   && check_ok "step 6 block does not read new_since_baseline" no \
   || check_ok "step 6 block does not read new_since_baseline" yes
 # The anchor lives in the BugBot section; Greptile must name that same block.
-printf '%s\n' "$bugbot" | grep -F -q 'test-anchor: go-on-step6-bundle-view' \
+grep -F -q 'test-anchor: go-on-step6-bundle-view' <<<"$bugbot" \
   && check_ok "BugBot branch holds the bundle block" yes \
   || check_ok "BugBot branch holds the bundle block" no
-printf '%s\n' "$greptile" | grep -F -q 'go-on-step6-bundle-view' \
+grep -F -q 'go-on-step6-bundle-view' <<<"$greptile" \
   && check_ok "Greptile branch runs the shared bundle block" yes \
   || check_ok "Greptile branch runs the shared bundle block" no
 
@@ -266,34 +264,39 @@ check_eq "missing BOT_LOGIN: helper not called" "$calls_after" "$(wc -l < "$CALL
 # --- Step 7: reply reviewer is not the Step 5 owner --------------------------
 step5=$(awk '/^## Step 5:/{on=1} /^## Step 6:/{if(on) exit} on{print}' "$RESPOND")
 step7=$(awk '/^## Step 7:/{on=1} on{print}' "$RESPOND")
-printf '%s\n' "$step5" | grep -F -q 'REVIEWER=$("$REVIEWER_OF_SH" "$PR_NUM")' \
+grep -F -q 'REVIEWER=$("$REVIEWER_OF_SH" "$PR_NUM")' <<<"$step5" \
   && check_ok "Step 5 still resolves the PR owner" yes \
   || check_ok "Step 5 still resolves the PR owner" no
-if printf '%s\n' "$step7" | grep -E -q '(^|[^A-Za-z_])REVIEWER='; then
+if grep -E -q '(^|[^A-Za-z_])REVIEWER=' <<<"$step7"; then
   check_ok "Step 7 does not assign REVIEWER" no
 else
   check_ok "Step 7 does not assign REVIEWER" yes
 fi
-printf '%s\n' "$step7" | grep -F -q -- '--reviewer "$REPLY_REVIEWER"' \
+grep -F -q -- '--reviewer "$REPLY_REVIEWER"' <<<"$step7" \
   && check_ok "reply uses REPLY_REVIEWER" yes \
   || check_ok "reply uses REPLY_REVIEWER" no
-if printf '%s\n' "$step7" | grep -F -q -- '--reviewer "$REVIEWER"'; then
+if grep -F -q -- '--reviewer "$REVIEWER"' <<<"$step7"; then
   check_ok "reply does not pass the Step 5 owner variable" no
 else
   check_ok "reply does not pass the Step 5 owner variable" yes
 fi
-printf '%s\n' "$step7" | grep -F -q 'The return to Step 6 uses the Step 5 `REVIEWER`' \
+grep -F -q 'The return to Step 6 uses the Step 5 `REVIEWER`' <<<"$step7" \
   && check_ok "return to Step 6 keeps the Step 5 owner" yes \
   || check_ok "return to Step 6 keeps the Step 5 owner" no
-printf '%s\n' "$step7" | grep -F -q '`unknown` routes as CR' \
+grep -F -q '`unknown` routes as CR' <<<"$step7" \
   && check_ok "unknown owner still routes as CR" yes \
   || check_ok "unknown owner still routes as CR" no
-printf '%s\n' "$step7" | grep -F -q 'Never pass `unknown` as a reply mode' \
+grep -F -q 'Never pass `unknown` as a reply mode' <<<"$step7" \
   && check_ok "unknown is never a reply mode" yes \
   || check_ok "unknown is never a reply mode" no
-printf '%s\n' "$step7" | grep -F -q 'A CodeAnt finding on a CR-owned PR replies with `--reviewer codeant`' \
+grep -F -q 'A CodeAnt finding on a CR-owned PR replies with `--reviewer codeant`' <<<"$step7" \
   && check_ok "CodeAnt reply example stays on the CR branch" yes \
   || check_ok "CodeAnt reply example stays on the CR branch" no
+grep -F -q '(.new_since_baseline.reviews // [])' <<<"$step7" \
+  && grep -F -q '(.new_since_baseline.conversation // [])' <<<"$step7" \
+  && grep -F -q '.classification.class == "finding"' <<<"$step7" \
+  && check_ok "Step 7 reads review bodies and conversation findings" yes \
+  || check_ok "Step 7 reads review bodies and conversation findings" no
 
 echo
 echo "== summary: $PASS passed, $FAIL failed =="
