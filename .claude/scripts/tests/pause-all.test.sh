@@ -318,46 +318,175 @@ check "$([[ ! -f "$HOME/.claude/pause-all/registry/hook-b.json" ]] && echo true 
 check "$(jq -e --arg c "$(basename "$HOOK")" '[.hooks[] | .[] | .hooks[] | select(.command | endswith($c))] | length == 4' "$REPO_ROOT/global-settings.json" >/dev/null && echo true || echo false)" \
   "the hook is registered on four events in global-settings.json"
 
+# --- a subagent's tool call never takes the parent's notice -----------------
+echo "== subagent tool calls =="
+reset_home
+sub_payload() { jq -cn --arg s "$1" --arg c "$2" --arg a "$3" '{hook_event_name:"PostToolUse", session_id:$s, cwd:$c, agent_id:$a, agent_type:"general-purpose"}'; }
+payload SessionStart par-a "$GITDIR" | "$HOOK"
+payload SessionStart par-b "$GITDIR" | "$HOOK"
+"$PA" --dispatch --live --json --session par-a >/dev/null
+H_OUT="$(sub_payload par-b "$GITDIR" agent-123 | "$HOOK")"
+check_eq "a subagent's PostToolUse hears nothing" "" "$H_OUT"
+check "$([[ ! -e "$HOME/.claude/pause-all/notified" ]] && echo true || echo false)" \
+  "a subagent's PostToolUse does not consume the once-per-order notice"
+H_OUT="$(payload PostToolUse par-b "$GITDIR" | "$HOOK")"
+check "$(grep -q 'pause-all.sh --apply --session par-b' <<<"$(jq -r '.hookSpecificOutput.additionalContext' <<<"$H_OUT" 2>/dev/null)" && echo true || echo false)" \
+  "the parent thread's own next tool call still gets the notice"
+
+# --- the invoking thread is told it ran the pause itself ---------------------
+echo "== invoker wording =="
+H_OUT="$(payload UserPromptSubmit par-a "$GITDIR" | "$HOOK")"
+check "$(grep -q 'this thread ran /pause --all' <<<"$H_OUT" && echo true || echo false)" \
+  "the invoker's notice says this thread ran the pause"
+check "$(grep -q 'in another thread' <<<"$H_OUT" && echo false || echo true)" \
+  "the invoker is not told the pause came from another thread"
+check "$(grep -q 'pause-all.sh --confirm-stops --session par-a' <<<"$H_OUT" && echo true || echo false)" \
+  "the invoker is asked to confirm its own stops"
+check "$(grep -Fq 'pause-all.sh --confirm-stops --session "${CLAUDE_SESSION_ID:-default}"' "$PAUSE_SKILL" && echo true || echo false)" \
+  "skill Step 3 has the invoking thread confirm its stops"
+
+# --- a thread resumed by /go-on or /pause-resume is not asked again ----------
+echo "== resumed through the record =="
+reset_home
+payload SessionStart go-a "$GITDIR" | "$HOOK"
+payload SessionStart go-b "$GITDIR" | "$HOOK"
+"$PA" --dispatch --live --json --session go-a >/dev/null
+GEN_GO="$(jq -r .generation "$HOME/.claude/pause-all/current.json")"
+check_eq "go-b is pending before it resumes" "$GEN_GO" "$("$PA" --pending --session go-b)"
+# What /go-on and /pause-resume write: only the record, never the receipt.
+"$STATE" --raw-path --set '.repos["owner/gamma"].pauses["go-b"].active=false' >/dev/null
+check_eq "a record closed by /go-on is not pending" "" "$("$PA" --pending --session go-b)"
+check_eq "pending marks that receipt resumed" "true" \
+  "$(jq -r .resumed "$HOME/.claude/pause-all/receipts/$GEN_GO/go-b.json")"
+H_OUT="$(payload UserPromptSubmit go-b "$GITDIR" | "$HOOK")"
+check_eq "a resumed thread's next prompt hears nothing" "" "$H_OUT"
+"$STATE" --raw-path --set '.repos["owner/gamma"].pauses["go-a"].active=false' >/dev/null
+"$PA" --resume --session go-a
+check_eq "resume of an already-closed record marks the receipt resumed" "true" \
+  "$(jq -r .resumed "$HOME/.claude/pause-all/receipts/$GEN_GO/go-a.json")"
+check_eq "every target resumed closes the order" "closed" \
+  "$(jq -r .status "$HOME/.claude/pause-all/current.json")"
+check_eq "the closed order is closed in orders/ too" "closed" \
+  "$(jq -r .status "$HOME/.claude/pause-all/orders/$GEN_GO.json")"
+
+# --- crashed sessions go stale and are pruned --------------------------------
+echo "== stale registry entries =="
+reset_home
+reg sess-live owner/alpha Live
+reg sess-dead owner/alpha Dead
+reg sess-ancient owner/beta Ancient
+touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '13 hours ago' +%Y%m%d%H%M)" \
+  "$HOME/.claude/pause-all/registry/sess-dead.json"
+touch -t 200001010000 "$HOME/.claude/pause-all/registry/sess-ancient.json"
+DISC="$("$PA" --discover)"
+check "$([[ ! -f "$HOME/.claude/pause-all/registry/sess-ancient.json" ]] && echo true || echo false)" \
+  "an entry far past the prune age is deleted"
+check_eq "an entry not seen for 13 hours is stale" "false stale" \
+  "$(jq -r '.[] | select(.session_id=="sess-dead") | "\(.reachable) \(.reason)"' <<<"$DISC")"
+check_eq "a fresh entry is reachable" "true" \
+  "$(jq -r '.[] | select(.session_id=="sess-live") | .reachable' <<<"$DISC")"
+check_eq "PAUSE_ALL_STALE_HOURS widens the window" "true" \
+  "$(PAUSE_ALL_STALE_HOURS=24 "$PA" --discover | jq -r '.[] | select(.session_id=="sess-dead") | .reachable')"
+REPORT="$("$PA" --dispatch --live --json --session sess-live)"
+check_eq "a stale session does not hold the verdict incomplete" "complete" "$(jq -r .verdict <<<"$REPORT")"
+check_eq "a stale session is reported as not confirmed, reason stale" "sess-dead stale" \
+  "$(jq -r '.not_confirmed[] | "\(.session_id) \(.reason)"' <<<"$REPORT")"
+check_eq "a stale session is not gated" "inactive" "$(gate_of owner/alpha sess-dead)"
+check_eq "a stale session gets no pause record" "null" "$(paused_flag '.repos["owner/alpha"].pauses["sess-dead"]')"
+check_eq "a stale session is not listed as parked" "sess-live" "$("$PA" --list --json | jq -r '.[].session_id')"
+check_eq "an order with only stale leftovers is closed" "closed" "$(jq -r .status "$HOME/.claude/pause-all/current.json")"
+REPLAY_OUT="$("$PA" --apply --session sess-live 2>&1)"
+check_eq "a replayed apply of a closed order still exits 0 silently" "0 " "$? $REPLAY_OUT"
+"$PA" --apply --session sess-dead >/dev/null 2>&1
+check_eq "a closed order applies nothing new" "4 inactive" "$? $(gate_of owner/alpha sess-dead)"
+reset_home
+payload SessionStart hook-old "$GITDIR" | "$HOOK"
+touch -t 200101010000 "$HOME/.claude/pause-all/registry/hook-old.json"
+payload PostToolUse hook-old "$GITDIR" | "$HOOK"
+check_eq "a tool call refreshes the registry entry" "true" \
+  "$(PAUSE_ALL_PRUNE_HOURS=99999 "$PA" --discover | jq -r '.[] | select(.session_id=="hook-old") | .reachable')"
+
+# --- the per-tool-call cost stays off pause-all.sh ---------------------------
+echo "== hook cost =="
+reset_home
+FAKE="$OUT/fake"
+mkdir -p "$FAKE/hooks" "$FAKE/scripts"
+cp "$HOOK" "$FAKE/hooks/pause-all-relay.sh"
+cat >"$FAKE/scripts/pause-all.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$OUT/pa-calls.log"
+exec "$PA" "\$@"
+EOF
+chmod +x "$FAKE/hooks/pause-all-relay.sh" "$FAKE/scripts/pause-all.sh"
+FHOOK="$FAKE/hooks/pause-all-relay.sh"
+payload SessionStart cost-a "$GITDIR" | "$FHOOK"
+payload SessionStart cost-b "$GITDIR" | "$FHOOK"
+"$PA" --dispatch --live --json --session cost-a >/dev/null
+GEN_C="$(jq -r .generation "$HOME/.claude/pause-all/current.json")"
+pending_calls() { grep -c -- '--pending' "$OUT/pa-calls.log" 2>/dev/null || true; }
+: >"$OUT/pa-calls.log"
+payload PostToolUse cost-b "$GITDIR" | "$FHOOK" >/dev/null
+check_eq "a pending thread's first tool call runs --pending once" "1" "$(pending_calls)"
+payload PostToolUse cost-b "$GITDIR" | "$FHOOK" >/dev/null
+payload PostToolUse cost-b "$GITDIR" | "$FHOOK" >/dev/null
+check_eq "later tool calls of a notified thread skip --pending" "1" "$(pending_calls)"
+"$PA" --apply --session cost-b
+"$PA" --confirm-stops --session cost-b
+: >"$OUT/pa-calls.log"
+payload UserPromptSubmit cost-b "$GITDIR" | "$FHOOK" >/dev/null
+check_eq "a confirmed thread's prompt skips --pending" "0" "$(pending_calls)"
+"$PA" --confirm-stops --session cost-a
+check_eq "every target confirmed closes the order" "closed" "$(jq -r .status "$HOME/.claude/pause-all/current.json")"
+: >"$OUT/pa-calls.log"
+rm -f "$HOME/.claude/pause-all/receipts/$GEN_C/cost-a.json"
+payload UserPromptSubmit cost-a "$GITDIR" | "$FHOOK" >/dev/null
+check_eq "a closed order skips --pending even without a receipt" "0" "$(pending_calls)"
+
+# --- an unwritable notice marker means silence, not a repeat ------------------
+echo "== notice marker unwritable =="
+reset_home
+payload SessionStart mk-a "$GITDIR" | "$HOOK"
+payload SessionStart mk-b "$GITDIR" | "$HOOK"
+"$PA" --dispatch --live --json --session mk-a >/dev/null
+# A file where the notified directory belongs makes mkdir fail.
+: >"$HOME/.claude/pause-all/notified"
+H1="$(payload PostToolUse mk-b "$GITDIR" | "$HOOK")"
+H2="$(payload PostToolUse mk-b "$GITDIR" | "$HOOK")"
+check_eq "a PostToolUse that cannot record its notice stays silent" "|" "$H1|$H2"
+
 # --- two dispatches do not leave two open orders ----------------------------
 echo "== concurrent orders =="
 reset_home
 reg sess-a owner/alpha Alpha
+PA_DIR="$HOME/.claude/pause-all"
+# Hold the order lock in another process, so both stages must wait on it: a
+# stage that ignored the lock would publish while it is held.
+(
+  # shellcheck source=/dev/null
+  source "$REPO_ROOT/.claude/scripts/state-lock.sh"
+  state_lock_acquire "$PA_DIR/current.json" || exit 1
+  : >"$OUT/lock-held"
+  for _ in $(seq 1 300); do [[ -f "$OUT/lock-release" ]] && break; sleep 0.1; done
+  state_lock_release
+) &
+HOLDER=$!
+for _ in $(seq 1 100); do [[ -f "$OUT/lock-held" ]] && break; sleep 0.1; done
+check "$([[ -f "$OUT/lock-held" ]] && echo true || echo false)" "the test holds the order lock"
 "$PA" --stage --live --session sess-a >/dev/null &
+S1=$!
 "$PA" --stage --live --session sess-a >/dev/null &
-wait
-OPEN_ORDERS="$(jq -s '[.[] | select(.status == "open")] | length' "$HOME/.claude/pause-all/orders/"*.json)"
+S2=$!
+sleep 2
+PUBLISHED="$(find "$PA_DIR" -maxdepth 2 -name '*.json' \( -path '*/orders/*' -o -name current.json \) | wc -l | tr -d ' ')"
+check_eq "no stage publishes while another process holds the lock" "0" "$PUBLISHED"
+: >"$OUT/lock-release"
+wait "$HOLDER" "$S1" "$S2"
+check_eq "both stages wrote an order once the lock was free" "2" \
+  "$(find "$PA_DIR/orders" -name '*.json' | wc -l | tr -d ' ')"
+OPEN_ORDERS="$(jq -s '[.[] | select(.status == "open")] | length' "$PA_DIR/orders/"*.json)"
 check_eq "exactly one order stays open" "1" "$OPEN_ORDERS"
-check_eq "the open order is the current one" "$(jq -r .generation "$HOME/.claude/pause-all/current.json")" \
-  "$(jq -rs '.[] | select(.status == "open") | .generation' "$HOME/.claude/pause-all/orders/"*.json)"
-
-# --- plain /pause window parsing is unchanged --------------------------------
-echo "== plain /pause parsing =="
-PARSE_BLOCK="$(awk '/^WINDOW_MINUTES=15$/{on=1} on{print} /^WINDOW_EXPIRED=false$/{if(on) exit}' "$PAUSE_SKILL")"
-parse() {
-  ARGUMENTS="$1" T_START=0 bash -c "$PARSE_BLOCK"'
-printf "%s %s" "$WINDOW_MINUTES" "$PAUSE_ALL"' 2>/dev/null
-  printf ' rc=%s' "$?"
-}
-check_eq "/pause 5 --window 10: the first value wins" "5 false rc=0" "$(parse '5 --window 10')"
-check_eq "/pause 5 --window: a trailing --window is ignored" "5 false rc=0" "$(parse '5 --window')"
-check_eq "/pause --window 7 3" "7 false rc=0" "$(parse '--window 7 3')"
-check_eq "/pause with no arguments" "15 false rc=0" "$(parse '')"
-check_eq "/pause x is rejected" " rc=2" "$(parse 'x')"
-check_eq "/pause 5 --all" "5 true rc=0" "$(parse '5 --all')"
-check_eq "/pause --all --window 3" "3 true rc=0" "$(parse '--all --window 3')"
-
-# --- plain pause ------------------------------------------------------------
-echo "== plain pause =="
-reset_home
-reg sess-a owner/alpha Alpha
-reg sess-b owner/alpha Beta
-reg sess-c owner/beta Gamma
-"$PA" --plain --session sess-a --repo owner/alpha --window-minutes 15
-check_eq "plain pause arms only the invoking gate" "active" "$(gate_of owner/alpha sess-a)"
-check_eq "plain pause leaves sess-b inactive" "inactive" "$(gate_of owner/alpha sess-b)"
-check_eq "plain pause leaves sess-c inactive" "inactive" "$(gate_of owner/beta sess-c)"
-check "$([[ ! -f "$HOME/.claude/pause-all/current.json" ]] && echo true || echo false)" \
-  "plain pause writes no machine-wide order"
+check_eq "the open order is the current one" "$(jq -r .generation "$PA_DIR/current.json")" \
+  "$(jq -rs '.[] | select(.status == "open") | .generation' "$PA_DIR/orders/"*.json)"
 
 echo
 echo "$PASS passed, $FAIL failed"

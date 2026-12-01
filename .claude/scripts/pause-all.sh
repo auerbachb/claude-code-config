@@ -26,7 +26,12 @@
 #   source. The pause-all-relay.sh hook writes one entry per session at
 #   SessionStart (and on the first prompt or tool call of a session that
 #   predates the hook) under the hook-native session_id that
-#   pause-launch-gate.sh matches on, and removes it at SessionEnd.
+#   pause-launch-gate.sh matches on, refreshes its mtime on every prompt and
+#   tool call, and removes it at SessionEnd. An entry not refreshed for
+#   PAUSE_ALL_STALE_HOURS (default 12) belongs to a session that crashed or was
+#   killed: it is reported as unreachable with reason "stale", is not gated,
+#   and does not hold the verdict incomplete. An entry older than
+#   PAUSE_ALL_PRUNE_HOURS (default 168) is deleted at discovery.
 #   --sessions PATH accepts the list_sessions shapes (a bare array, or an object
 #   with sessions, data, or results). A row with no repo but a working
 #   directory (cwd, workingDirectory, working_directory, worktree_path, or
@@ -52,6 +57,11 @@
 #
 #   --pending prints the current generation while this session is a target
 #   whose pause is not confirmed and not resumed; otherwise it prints nothing.
+#   A pause record already closed by /go-on or /pause-resume counts as
+#   resumed, and its receipt is marked resumed.
+#   Once every target is confirmed, resumed, or stale, the order is closed:
+#   the relay hook stops asking and --apply of a closed order exits 4 unless
+#   it is a replay.
 #   --list and --resume cover every applied pause, confirmed or not; --list
 #   shows which.
 #   pause-all.sh --plain --session ID --repo owner/name [--window-minutes N]
@@ -67,6 +77,10 @@
 #
 # ENVIRONMENT
 #   PAUSE_ALL_LIVE=1      Required together with --live.
+#   PAUSE_ALL_STALE_HOURS Hours without a prompt or tool call before a
+#                         registry entry is stale (default 12).
+#   PAUSE_ALL_PRUNE_HOURS Hours before a stale registry entry is deleted
+#                         (default 168).
 #   CLAUDE_PAUSE_ALL_DIR  State directory (default ~/.claude/pause-all).
 #   HOME                  session-state.json and the default state directory.
 #
@@ -282,15 +296,36 @@ collect_targets() {
     combined="$(normalize_listing "$SESSIONS_PATH")" || die_helper "could not read --sessions"
   else
     mkdir -p "$REGISTRY_DIR"
+    local stale_h prune_h stale_files
+    stale_h="$(hours_or "${PAUSE_ALL_STALE_HOURS:-}" 12)"
+    prune_h="$(hours_or "${PAUSE_ALL_PRUNE_HOURS:-}" 168)"
+    # SessionEnd does not run on a crash or kill: prune what is far too old,
+    # then mark what has not been seen lately as stale.
+    find "$REGISTRY_DIR" -maxdepth 1 -type f -name '*.json' -mmin "+$((prune_h * 60))" \
+      -exec rm -f {} + 2>/dev/null || true
+    stale_files="$(find "$REGISTRY_DIR" -maxdepth 1 -type f -name '*.json' -mmin "+$((stale_h * 60))" -print 2>/dev/null || true)"
     for file in "$REGISTRY_DIR"/*.json; do
       [[ -e "$file" ]] || continue
       local one
       one="$(normalize_listing "$file")" || continue
+      if [[ -n "$stale_files" ]] && grep -Fxq -- "$file" <<<"$stale_files"; then
+        one="$(jq -c 'map(.reachable = false | .reason = "stale")' <<<"$one")" || continue
+      fi
       combined="$(jq -c -s '.[0] + .[1]' <(printf '%s' "$combined") <(printf '%s' "$one"))" || die_helper "could not merge the registry"
     done
   fi
   combined="$(map_cwd_repos "$combined")" || die_helper "could not map working directories to repos"
   jq -c 'unique_by(.session_id) | map(del(.cwd)) | sort_by(.repo, .thread, .session_id)' <<<"$combined"
+}
+
+# A whole number of hours from the environment, or the default.
+hours_or() {
+  local raw="$1" def="$2"
+  if [[ "$raw" =~ ^[0-9]{1,5}$ ]] && (( 10#$raw > 0 )); then
+    printf '%s' "$((10#$raw))"
+  else
+    printf '%s' "$def"
+  fi
 }
 
 # The origin repo key of a working directory, lowercase, or nothing.
@@ -319,7 +354,10 @@ map_cwd_repos() {
 ensure_invoker() {
   local targets="$1" repo thread idle
   if jq -e --arg s "$SESSION_ID" 'any(.[]; .session_id == $s)' <<<"$targets" >/dev/null; then
-    printf '%s' "$targets"
+    # The invoking session is running now, whatever its registry mtime says.
+    jq -c --arg s "$SESSION_ID" \
+      'map(if .session_id == $s and .reason == "stale" then (.reachable = true | del(.reason)) else . end)' \
+      <<<"$targets"
     return 0
   fi
   repo="$REPO_OPT"
@@ -392,15 +430,17 @@ load_current() {
     "$CURRENT" >/dev/null 2>&1 || return 4
 }
 
+# verify_current [allow-closed]: the current order is intact (and open, unless
+# allow-closed is passed, which a replay check needs).
 verify_current() {
-  local generation nonce window targets canonical proof status
+  local allow_closed="${1:-}" generation nonce window targets canonical proof status
   load_current || return 4
   generation="$(jq -r '.generation' "$CURRENT")"
   nonce="$(jq -r '.nonce' "$CURRENT")"
   window="$(jq -r '.window_minutes' "$CURRENT")"
   targets="$(jq -c '.targets' "$CURRENT")"
   status="$(jq -r '.status // "open"' "$CURRENT")"
-  [[ "$status" == "open" ]] || return 4
+  [[ "$status" == "open" || ( "$allow_closed" == allow-closed && "$status" == "closed" ) ]] || return 4
   canonical="$(proof_canonical "$generation" "$nonce" "$window" "$targets")" || return 4
   proof="$(sha256_text "$canonical")" || return 4
   [[ "$proof" == "$(jq -r '.proof' "$CURRENT")" ]] || return 4
@@ -492,13 +532,17 @@ activate_gate() {
 
 apply_one() {
   local sid="$1" generation window target repo thread idle tasks tasks_known reachable live confirmed reason body key
-  verify_current || return 4
+  verify_current allow-closed || return 4
   generation="$(jq -r '.generation' "$CURRENT")"
   window="$(jq -r '.window_minutes' "$CURRENT")"
   local prior="" self_apply=0
   if prior="$(read_receipt "$generation" "$sid" 2>/dev/null)"; then
     # Applied once already: a replay writes nothing.
     jq -e '.applied == true' <<<"$prior" >/dev/null 2>&1 && return 0
+  fi
+  # A closed order applies nothing new.
+  [[ "$(jq -r '.status' "$CURRENT")" == "open" ]] || return 4
+  if [[ -n "$prior" ]]; then
     # Never applied (unreachable, repo unknown, a failed write). Only the
     # session itself calls --apply a second time, so it is reachable now.
     self_apply=1
@@ -522,6 +566,8 @@ apply_one() {
     reason="unreachable"
     valid_repo "$repo" || reason="repo_unknown"
     [[ "$reachable" == "true" ]] || reason="unreachable"
+    # A registry entry not seen lately: likely a crashed session, not gated.
+    [[ "$self_apply" == 0 && "$(jq -r '.reason // ""' <<<"$target")" == stale ]] && reason="stale"
     body="$(jq -c -n --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" --arg reason "$reason" \
       '{session_id:$sid, repo:$repo, thread:$thread, confirmed:false, reason:$reason, applied:false}')" || return 5
     write_receipt "$generation" "$sid" "$body" || return 5
@@ -577,14 +623,8 @@ report_json() {
   local order="$ORDERS_DIR/$generation.json"
   [[ -f "$order" ]] || order="$CURRENT"
   [[ -f "$order" ]] || { printf '%s\n' '{"verdict":"incomplete","paused":[],"not_confirmed":[],"idle":[]}'; return 0; }
-  local receipt_dir="$RECEIPTS_DIR/$generation"
-  local joined='[]' file
-  if [[ -d "$receipt_dir" ]]; then
-    for file in "$receipt_dir"/*.json; do
-      [[ -e "$file" ]] || continue
-      joined="$(jq -c -s '.[0] + [.[1]]' <(printf '%s' "$joined") "$file")" || die_helper "could not read a receipt"
-    done
-  fi
+  local joined
+  joined="$(receipts_of "$generation")" || die_helper "could not read a receipt"
   jq -c -n --slurpfile order "$order" --argjson receipts "$joined" '
     ($order[0].targets // []) as $targets
     | ($receipts | map({key:.session_id, value:.}) | from_entries) as $by
@@ -595,12 +635,45 @@ report_json() {
            reason:(if $r.confirmed == true then "paused" else ($r.reason // "not_confirmed") end)}
       ] as $rows
     | {
-        verdict: (if any($rows[]; .confirmed != true) then "incomplete" else "complete" end),
+        verdict: (if any($rows[]; .confirmed != true and .reason != "stale") then "incomplete" else "complete" end),
         paused: [$rows[] | select(.confirmed == true) | {repo, thread, session_id}] | sort_by(.repo, .thread, .session_id),
         not_confirmed: [$rows[] | select(.confirmed != true) | {repo, thread, session_id, reason}] | sort_by(.repo, .thread, .session_id),
         idle: [$rows[] | select(.idle == true and .confirmed == true) | .session_id] | sort
       }
   '
+}
+
+receipts_of() {
+  local receipt_dir="$RECEIPTS_DIR/$1" joined='[]' file
+  if [[ -d "$receipt_dir" ]]; then
+    for file in "$receipt_dir"/*.json; do
+      [[ -e "$file" ]] || continue
+      joined="$(jq -c -s '.[0] + [.[1]]' <(printf '%s' "$joined") "$file")" || return 1
+    done
+  fi
+  printf '%s' "$joined"
+}
+
+# Close the current order once every target is confirmed, resumed, or stale,
+# so the relay hook stops running --pending on every tool call.
+maybe_close_order() {
+  local generation="$1" receipts closed
+  [[ -n "$generation" && -f "$CURRENT" ]] || return 0
+  [[ "$(jq -r '.generation // ""' "$CURRENT" 2>/dev/null)" == "$generation" ]] || return 0
+  receipts="$(receipts_of "$generation")" || return 0
+  jq -e --argjson receipts "$receipts" '
+    ($receipts | map({key:.session_id, value:.}) | from_entries) as $by
+    | .status == "open"
+      and all(.targets[]; ($by[.session_id] // {}) as $r
+        | $r.confirmed == true or $r.resumed == true or $r.reason == "stale")
+  ' "$CURRENT" >/dev/null 2>&1 || return 0
+  state_lock_acquire "$CURRENT" || return 0
+  if [[ "$(jq -r '.generation // ""' "$CURRENT" 2>/dev/null)" == "$generation" ]] &&
+    closed="$(jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.status = "closed" | .closed_at = $now' "$CURRENT")"; then
+    atomic_write "$ORDERS_DIR/$generation.json" "$closed" || true
+    atomic_write "$CURRENT" "$closed" || true
+  fi
+  state_lock_release
 }
 
 print_report() {
@@ -680,18 +753,20 @@ do_dispatch() {
     [[ -n "$sid" ]] || continue
     apply_one "$sid" >/dev/null || return $?
   done < <(jq -r '.targets[].session_id' "$CURRENT")
+  maybe_close_order "$(jq -r '.generation' "$CURRENT")"
   print_report
 }
 
 do_confirm() {
   valid_session "$SESSION_ID" || die_usage "--session is required"
-  verify_current || exit 4
+  verify_current allow-closed || exit 4
   local generation receipt
   generation="$(jq -r '.generation' "$CURRENT")"
   receipt="$(read_receipt "$generation" "$SESSION_ID")" || exit 4
   if jq -e '.confirmed == true' <<<"$receipt" >/dev/null; then
     return 0
   fi
+  [[ "$(jq -r '.status' "$CURRENT")" == "open" ]] || exit 4
   jq -e '.applied == true and .reason == "stops_unconfirmed"' <<<"$receipt" >/dev/null || exit 4
   local updated repo key
   updated="$(jq -c '.confirmed = true | .reason = "paused"' <<<"$receipt")" || exit 5
@@ -702,6 +777,7 @@ do_confirm() {
   current="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"].background_tasks_stopped" 2>/dev/null || printf '[]')"
   updated="$(jq -c 'if type == "array" then map(.status = "stopped") else [] end' <<<"$current" 2>/dev/null || printf '[]')"
   ss --set ".repos[\"$repo\"].pauses[\"$key\"].background_tasks_stopped=$updated" >/dev/null || true
+  maybe_close_order "$generation"
 }
 
 do_pending() {
@@ -710,12 +786,32 @@ do_pending() {
   local generation
   generation="$(jq -r '.generation' "$CURRENT")"
   jq -e --arg s "$SESSION_ID" 'any(.targets[]; .session_id == $s)' "$CURRENT" >/dev/null || return 0
-  local receipt
-  if receipt="$(read_receipt "$generation" "$SESSION_ID" 2>/dev/null)" &&
-    jq -e '.confirmed == true or .resumed == true' <<<"$receipt" >/dev/null; then
-    return 0
+  local receipt="" repo key record
+  if receipt="$(read_receipt "$generation" "$SESSION_ID" 2>/dev/null)"; then
+    jq -e '.confirmed == true or .resumed == true' <<<"$receipt" >/dev/null && return 0
+    # /go-on and /pause-resume close the .pauses record and never touch this
+    # receipt. A record of this order already closed means the thread resumed:
+    # never tell it to pause again.
+    repo="$(jq -r '.repo // ""' <<<"$receipt")"
+    if jq -e '.applied == true' <<<"$receipt" >/dev/null && valid_repo "$repo"; then
+      key="$(sanitize "$SESSION_ID")"
+      record="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"]" 2>/dev/null || printf 'null')"
+      if jq -e --arg g "$generation" 'type == "object" and .active == false and .pause_all_generation == $g' \
+        <<<"$record" >/dev/null 2>&1; then
+        mark_resumed "$generation" "$SESSION_ID" "$receipt" "$(jq -r '.resumed_at // ""' <<<"$record")"
+        maybe_close_order "$generation"
+        return 0
+      fi
+    fi
   fi
   printf '%s\n' "$generation"
+}
+
+mark_resumed() {
+  local generation="$1" sid="$2" receipt="$3" at="${4:-}"
+  [[ -n "$at" ]] || at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  jq -e '.resumed == true' <<<"$receipt" >/dev/null 2>&1 && return 0
+  write_receipt "$generation" "$sid" "$(jq -c --arg now "$at" '.resumed = true | .resumed_at = $now' <<<"$receipt")"
 }
 
 do_list() {
@@ -774,6 +870,10 @@ do_resume() {
   key="$(sanitize "$SESSION_ID")"
   record_active="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"].active" 2>/dev/null || printf 'null')"
   if [[ "$record_active" == "false" ]]; then
+    # Already resumed through /go-on or /pause-resume: only the receipt is
+    # left to mark, so the hook stops asking. A second resume writes nothing.
+    mark_resumed "$best" "$SESSION_ID" "$best_receipt" || exit 5
+    maybe_close_order "$best"
     return 0
   fi
   "$EXECUTION_PAUSE_SH" --repo "$repo" --clear --session "$SESSION_ID" >/dev/null || exit 5
@@ -785,6 +885,7 @@ do_resume() {
   fi
   # A resumed session is no longer asked to confirm its stops.
   atomic_write "$best_receipt_file" "$(jq -c --arg now "$now" '.resumed = true | .resumed_at = $now' <<<"$best_receipt")" || exit 5
+  maybe_close_order "$best"
 }
 
 do_plain() {
