@@ -186,9 +186,11 @@ fi
 # section, emit body lines, and stop at the next `^## ` header. This avoids
 # the `sed '1d;$d'` trick that mis-trims when the section is at EOF or when
 # the body is only 1 line.
+# ENVIRON, not awk -v: -v interprets backslash escapes, so a title
+# "Notes\nkept" would be sought as a newline and missed.
 CONTENT="$(
-  awk -v target="$SECTION" '
-    BEGIN { inside = 0 }
+  PM_CONFIG_SECTION="$SECTION" awk '
+    BEGIN { target = ENVIRON["PM_CONFIG_SECTION"]; inside = 0 }
     /^## / {
       # Header line. Check if it matches the target exactly (ignore trailing
       # whitespace). If so, enter the section; if not, leave it.
@@ -211,7 +213,8 @@ CONTENT="$(
 # an empty-body section (`## Notes\n\n## Next`) should exit 1 per contract
 # ("section missing OR present-but-body-empty").
 HEADER_FOUND="$(
-  awk -v target="$SECTION" '
+  PM_CONFIG_SECTION="$SECTION" awk '
+    BEGIN { target = ENVIRON["PM_CONFIG_SECTION"] }
     /^## / {
       h = $0
       sub(/^## /, "", h)

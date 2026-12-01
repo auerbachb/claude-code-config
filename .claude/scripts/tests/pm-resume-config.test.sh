@@ -81,9 +81,46 @@ assert_result $'RESUME_CONFIG=unreadable\nLIST_RC=2' \
   "$(PATH="$tmp/bin:$PATH" read_resume_config "$parser")" 'mixed snapshot from an in-place rewrite is rejected'
 assert_result 'new prefix' "$("$parser" --section Project)" 'fixture actually rewrote the source while copying'
 
+export RACE_COUNT="$tmp/race-count"
+printf '0\n' > "$RACE_COUNT"
+cat > "$config" <<'CONFIG'
+# PM config
+## Project
+project body
+CONFIG
+cat > "$tmp/bin/cat" <<'RACE'
+#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = "$REAL_CONFIG_FIXTURE" ]; then
+  n=$(cat "$RACE_COUNT" 2>/dev/null || echo 0)
+  printf '%s\n' "$((n + 1))" > "$RACE_COUNT"
+  if [ "$n" -eq 0 ]; then
+    /bin/cat "$1"
+    replaced=$(mktemp "${TMPDIR:-/tmp}/pm-config-replace.XXXXXX")
+    printf '%s\n' '# PM config' '## Project' 'replaced project' > "$replaced"
+    mv -f "$replaced" "$1"
+    exit 0
+  fi
+fi
+exec /bin/cat "$@"
+RACE
+chmod +x "$tmp/bin/cat"
+assert_result $'RESUME_CONFIG=ready\nLIST_RC=0\n## Project\nreplaced project' \
+  "$(PATH="$tmp/bin:$PATH" read_resume_config "$parser")" \
+  'atomic replace between copy and compare keeps the new snapshot'
+assert_result '2' "$(cat "$RACE_COUNT")" 'atomic replace took the one retry'
+
 printf '%s\n' '# No sections' > "$config"
 assert_result $'RESUME_CONFIG=empty
 LIST_RC=1' "$(read_resume_config "$parser")" 'empty config has no section bodies'
+cat > "$config" <<'CONFIG'
+# PM config
+## Project
+first project
+## Project
+later project
+CONFIG
+assert_result $'RESUME_CONFIG=failed
+LIST_RC=4' "$(read_resume_config "$parser")" 'a repeated section name is not a ready config'
 mv "$config" "$tmp/no-sections"
 assert_result $'RESUME_CONFIG=missing
 LIST_RC=2' "$(read_resume_config "$parser")" 'missing config preserves the bootstrap status'

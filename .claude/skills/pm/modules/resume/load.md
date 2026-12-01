@@ -9,6 +9,7 @@ pm_resume_config() (
   umask 077
   local source_config=.claude/pm-config.md config_snapshot
   local list_rc=0 section_rc=0 section_names section_name section_body config_body=""
+  local config_ok=0 config_try=0
   if [ -z "${PM_CONFIG_GET:-}" ]; then
     printf '%s\n' 'RESUME_CONFIG=defaults' 'LIST_RC=1'
     return
@@ -23,12 +24,26 @@ pm_resume_config() (
   fi
   trap 'rm -f "$config_snapshot"' EXIT
   # A copy that spans an in-place edit can contain more than one version.
-  if ! cat "$source_config" > "$config_snapshot" || ! cmp -s "$source_config" "$config_snapshot"; then
+  # An atomic rename between the copy and the compare is a different complete
+  # file, so retry once and keep that file. Two mismatches stay unreadable.
+  while [ "$config_try" -lt 2 ]; do
+    if cat "$source_config" > "$config_snapshot" && cmp -s "$source_config" "$config_snapshot"; then
+      config_ok=1
+      break
+    fi
+    config_try=$((config_try + 1))
+  done
+  if [ "$config_ok" -eq 0 ]; then
     printf '%s\n' 'RESUME_CONFIG=unreadable' 'LIST_RC=2'
     return
   fi
 
   section_names=$("$PM_CONFIG_GET" --list --file "$config_snapshot" 2>/dev/null) || list_rc=$?
+  # --section returns only the first body of a repeated name. Rebuilding from
+  # --list would copy that body onto every later copy and drop the rest.
+  if [ "$list_rc" -eq 0 ] && printf '%s\n' "$section_names" | awk 'NF && seen[$0]++ { bad=1 } END { exit !bad }'; then
+    list_rc=4
+  fi
   if [ "$list_rc" -eq 0 ]; then
     while IFS= read -r section_name; do
       [ -n "$section_name" ] || continue
@@ -55,6 +70,8 @@ On `missing`, tell the user that `.claude/pm-config.md` does not exist yet (a co
 and finish this resume as config unavailable. On `unreadable` or `failed`,
 report the read failure and stop before using any section. The list and
 all section lookups use one private snapshot whose bytes matched a second read before parsing.
+One mismatch is retried, so an atomic replace between those reads is kept.
+Rank's **CONFIG_EXISTS** branch and its post-bootstrap re-read apply that same one-version rule through `pm-rank-load-config` in `rank/load.md`.
 
 ### 1A.2: Load in-flight state
 
