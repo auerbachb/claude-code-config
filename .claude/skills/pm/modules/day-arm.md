@@ -9,10 +9,15 @@ By the time this runs, 2D.1 has settled ownership and **Steps 1 and 2 have alrea
 
 <!-- test-anchor: pm-day-arm-prior-goal -->
 ```bash
-# 2D.1 sets this to the lane path when --lane is set. Do not put a lane
-# reservation back on the repo-wide day object.
+# 2D.1 sets this to the lane path when --lane is set. Derive it again when
+# this is a fresh shell, so a lane reservation is never read from, or put
+# back on, the repo-wide day object.
 if [ -z "${DAY_STATE_PATH:-}" ]; then
-  DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+  if [ -n "${PM_DAY_LANE:-}" ]; then
+    DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day_lanes[\"$PM_DAY_LANE\"]"
+  else
+    DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
+  fi
 fi
 PRIOR_GOAL_RC=0
 PRIOR_DAY_JSON=$("$SESSION_STATE_SH" --get-json "$DAY_STATE_PATH") || PRIOR_GOAL_RC=$?
@@ -80,12 +85,23 @@ if [ "$INIT_RC" -eq 0 ]; then
       goal:(if $new_goal == "" then $prior_goal else $new_goal end)}') || INIT_RC=$?
   # The init object replaces the reservation. Keep the lane scope on it or the
   # next ownership check reads an empty scope and treats the lane as owning
-  # every PR. Unscoped arms leave the object unchanged.
+  # every PR. The scope comes from the reservation this init just matched,
+  # not from claim-time shell variables: 2D.2 runs in a later Bash call.
+  # A lane whose flags name a scope refuses to publish an empty one.
+  # Unscoped arms leave the object unchanged.
   if [ "$INIT_RC" -eq 0 ] && [ -n "${PM_DAY_LANE:-}" ]; then
     DAY_JSON=$(jq -c --arg lane "$PM_DAY_LANE" \
-      --argjson paths "${PM_DAY_LANE_PATHS_JSON:-[]}" \
-      --argjson labels "${PM_DAY_LANE_LABELS_JSON:-[]}" \
-      '. + {lane:$lane, scope_paths:$paths, scope_labels:$labels}' <<<"$DAY_JSON") || INIT_RC=$?
+      --arg want_paths "${PM_DAY_LANE_PATHS:-}" --arg want_labels "${PM_DAY_LANE_LABELS:-}" \
+      --argjson prior "$PRIOR_DAY_JSON" '
+        def named($s): $s | split(",") | map(gsub("^\\s+|\\s+$"; "")) | any(length > 0);
+        if ($prior.lane != $lane)
+           or (($prior.scope_paths | type) != "array") or (($prior.scope_labels | type) != "array")
+        then error("reservation lacks this lane scope")
+        elif (named($want_paths) or named($want_labels))
+             and ($prior.scope_paths | length) == 0 and ($prior.scope_labels | length) == 0
+        then error("lane scope would publish empty")
+        else . + {lane:$lane, scope_paths:$prior.scope_paths, scope_labels:$prior.scope_labels} end
+      ' <<<"$DAY_JSON") || INIT_RC=4
   fi
 
   if [ "$INIT_RC" -eq 0 ]; then

@@ -48,10 +48,14 @@
 # park-stands — {now, day}. Prints `stands` when the shared day park would
 #   not take the normal arm route, else `clear`. Exit 4 unreadable.
 #
-# assign — {paths, labels, owners}. paths and labels are one PR's files and
-#   label names. owners is the array `owners` prints. Prints the single
-#   lane name, `repo` for the unscoped day, or `none`. Prints `conflict` and
-#   exits 8 when two holders match. Exit 4 unreadable.
+# assign — {paths, labels, owners, changed_files?}. paths and labels are one
+#   PR's files and label names. owners is the array `owners` prints. Prints
+#   the single lane name, `repo` for the unscoped day, or `none`. Prints
+#   `conflict` and exits 8 when two holders match. changed_files is the PR's
+#   own file count (`gh pr view --json files,changedFiles`); `files` stops at
+#   100, so when fewer paths than changed_files arrive and any holder scopes
+#   by path, the scope is unprovable and the answer is `conflict` (exit 8).
+#   Exit 4 unreadable.
 #
 # EXIT STATUS
 #   0  ok / hold / clear / stands / a single assign answer
@@ -272,6 +276,10 @@ case "$CMD" in
       | . as $in
       | if (all($in.paths[]; type == "string") and all($in.labels[]; type == "string")) | not
         then error("pr") else . end
+      | if ($in.changed_files != null)
+           and ((($in.changed_files | type) != "number") or $in.changed_files < 0)
+        then error("changed_files") else . end
+      | (($in.changed_files != null) and (($in.paths | length) < $in.changed_files)) as $truncated
       | [ $in.owners[] |
           if type != "object" or ((.lane | type) != "string") then error("owner") else . end
           | if (.lane != "" and (.lane | test("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$") | not))
@@ -285,7 +293,8 @@ case "$CMD" in
             )
           | .lane
         ] as $hits
-      | if ($hits | length) == 0 then "none"
+      | if $truncated and any($in.owners[]; ((.paths // []) | length) > 0) then "conflict"
+        elif ($hits | length) == 0 then "none"
         elif ($hits | length) == 1 then (if $hits[0] == "" then "repo" else $hits[0] end)
         else "conflict" end'
     if [[ "$JQ_OUT" == conflict ]]; then

@@ -68,10 +68,11 @@
 #     1. Open PRs you authored — `gh pr list --state open --author @me`.
 #        Author-scoped per #732/#733; a collaborator's PR is never counted.
 #        Held work does not fill the cap (issue #2588): a draft no live
-#        pipeline owns, and any PR whose title has the word HOLD or whose
-#        labels include HOLD. Those stay in the closing-issue subtraction
-#        and are reported as `held_prs`. A draft a live pipeline owns still
-#        counts. `open_prs` is the count that fills ACTIVE. A gh that cannot
+#        pipeline owns, a PR labelled HOLD, and a PR no live pipeline owns
+#        whose title carries an explicit, case-sensitive marker (`[HOLD]`,
+#        `HOLD:`, or a standalone uppercase HOLD). Those stay in the
+#        closing-issue subtraction and are reported as `held_prs`. A draft
+#        or a HOLD-titled PR a live pipeline owns still counts. `open_prs` is the count that fills ACTIVE. A gh that cannot
 #        show isDraft/title/labels keeps every open PR in the count and says
 #        so — over-counting, which is the safe direction.
 #     2. Live offered issue-maker work — the UNION of:
@@ -918,10 +919,13 @@ fetch_merged_prs() {
 }
 
 # Prints "<counting> <held>". Counting PRs fill ACTIVE. Held is the rest:
-# a draft no live pipeline owns, or a PR titled or labelled HOLD (issue #2588).
-# HOLD is a whole word in the title, or a label whose name is HOLD, ignoring
-# case. When the fetch could not see those fields, every open PR counts and
-# held is 0.
+# a draft no live pipeline owns, a PR labelled HOLD, or a PR no live pipeline
+# owns whose title carries an explicit HOLD marker (issue #2588). The title
+# marker is case-sensitive: `[HOLD]`, `HOLD:`, or HOLD as a standalone
+# uppercase token. "Hold PM windowed dispatch" is an imperative verb, not a
+# marker. A label named HOLD matches ignoring case and holds even an owned PR.
+# When the fetch could not see those fields, every open PR counts and held
+# is 0.
 classify_open_prs() {
   if [[ "$HELD_FIELDS_OK" != 1 ]]; then
     local n rc=0
@@ -934,17 +938,18 @@ classify_open_prs() {
   fi
   local pair rc=0
   pair="$(printf '%s' "$OPEN_PR_JSON" | jq -r --argjson owned "${_PIPELINE_OWNED_PRS_JSON:-[]}" '
-    def hold_token($s):
-      ($s | ascii_downcase | gsub("[^a-z0-9]+"; " ") | split(" ")) | index("hold") != null;
+    def hold_marker($s):
+      ($s | type) == "string" and ($s | test("(^|[^A-Za-z0-9])HOLD([^A-Za-z0-9]|$)"));
     def label_name:
       if type == "string" then .
       elif type == "object" then (.name // "")
       else "" end;
     def is_held:
       (.number) as $n
-      | (hold_token(.title // "")
-         or (([.labels // [] | .[] | label_name | ascii_downcase] | index("hold")) != null)
-         or ((.isDraft == true) and (any($owned[]; . == $n) | not)));
+      | any($owned[]; . == $n) as $is_owned
+      | ((([.labels // [] | .[] | label_name | ascii_downcase] | index("hold")) != null)
+         or ((hold_marker(.title // "")) and ($is_owned | not))
+         or ((.isDraft == true) and ($is_owned | not)));
     # Parentheses keep each count on the original array. A pipe inside
     # the brackets would count the first selection twice.
     (map(select(is_held)) | length) as $held

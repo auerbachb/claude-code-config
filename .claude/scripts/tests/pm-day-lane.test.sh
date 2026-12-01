@@ -122,6 +122,15 @@ check_eq "an empty-scope owner is the repo" "0 repo" \
 check_eq "two matching holders are a conflict" "8 conflict" \
   "$(run_json assign "$(jq -cn '{paths:["integrations/a.sh"], labels:["channels"], owners:[{lane:"PM-C", paths:["integrations"], labels:[]},{lane:"PM-B", paths:[], labels:["channels"]}]}')")"
 
+# files stops at 100: a shorter list than changed_files cannot prove a path
+# scope disjoint.
+check_eq "a truncated file list against a path lane is a conflict" "8 conflict" \
+  "$(run_json assign "$(jq -cn --argjson owners "$label_owners" '{paths:["docs/readme.md"], labels:[], changed_files:250, owners:$owners}')")"
+check_eq "a complete file list with changed_files assigns normally" "0 PM-C" \
+  "$(run_json assign "$(jq -cn --argjson owners "$label_owners" '{paths:["integrations/a.sh"], labels:[], changed_files:1, owners:$owners}')")"
+check_eq "a truncated list does not matter to label-only holders" "0 PM-B" \
+  "$(run_json assign "$(jq -cn '{paths:["x"], labels:["channels"], changed_files:250, owners:[{lane:"PM-B", paths:[], labels:["channels"]}]}')")"
+
 echo "== skill bash =="
 BLOCK_OWNER="$(extract_skill_bash "$REPO_ROOT/.claude/skills/pm/modules/day-preconditions.md" pm-day-start-ownership)" || exit 1
 BLOCK_GOAL="$(extract_skill_bash "$REPO_ROOT/.claude/skills/pm/modules/day-arm.md" pm-day-arm-prior-goal)" || exit 1
@@ -147,7 +156,7 @@ run_claim() {
   [[ "$snap_rc" -eq 0 ]] || return 4
   local -a env_lane=()
   if [[ -n "$lane" ]]; then env_lane=(PM_DAY_LANE="$lane"); fi
-  env "${env_lane[@]}" PM_DAY_LANE_PATHS="$paths" PM_DAY_LANE_LABELS="$labels" \
+  env ${env_lane[@]+"${env_lane[@]}"} PM_DAY_LANE_PATHS="$paths" PM_DAY_LANE_LABELS="$labels" \
     DAY_SNAPSHOT="$snap" DAY_SNAPSHOT_RC=0 PMM_EXPECTED=false DAY_CADENCE_MIN=5 \
     SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
     bash -u -c "$BLOCK_OWNER"$'\n''pm_day_claim_start'
@@ -220,6 +229,74 @@ check_eq "lane init completes" 0 "$init_rc"
 check_eq "init keeps the lane scope" '["PM-C",["integrations"],[]]' \
   "$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes[\"PM-C\"]" \
     | jq -c '[.lane, .scope_paths, .scope_labels]')"
+
+# 2D.2 runs in a later Bash call than the claim. Only the carried values
+# (generation, reservation, PMM_EXPECTED, the lane flags) reach it; the
+# claim-time *_JSON scope variables and DAY_STATE_PATH do not.
+reset_state
+CARRY="$(env PM_DAY_LANE=PM-C PM_DAY_LANE_PATHS=integrations PM_DAY_LANE_LABELS= \
+  DAY_SNAPSHOT=null DAY_SNAPSHOT_RC=0 PMM_EXPECTED=false DAY_CADENCE_MIN=5 \
+  SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
+  bash -u -c "$BLOCK_OWNER"$'\n''pm_day_claim_start >/dev/null || exit $?'$'\n''jq -cn --arg g "$DAY_ARM_GENERATION" --argjson r "$DAY_RESERVATION" "{g:\$g, r:\$r}"')"
+fresh_rc=0
+env PM_DAY_LANE=PM-C PM_DAY_LANE_PATHS=integrations PM_DAY_LANE_LABELS= \
+  DAY_ARM_GENERATION="$(jq -r .g <<<"$CARRY")" DAY_RESERVATION="$(jq -c .r <<<"$CARRY")" \
+  PMM_EXPECTED=false DAY_CADENCE_MIN=5 PRIOR_HITS=0 MAX_PIPELINE_FAILURES=3 NOW="$NOW_ISO" BUSINESS_GOAL= \
+  SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
+  bash -u -c "$BLOCK_GOAL"$'\n'"$BLOCK_INIT"$'\n''exit "$INIT_RC"' >/dev/null 2>&1 || fresh_rc=$?
+check_eq "lane init in a fresh shell completes" 0 "$fresh_rc"
+check_eq "a fresh-shell init keeps the reserved scope" '["PM-C",["integrations"],[]]' \
+  "$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes[\"PM-C\"]" \
+    | jq -c '[.lane, .scope_paths, .scope_labels]')"
+check_eq "a fresh-shell lane init leaves the repo day alone" null \
+  "$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day")"
+
+# A reservation that lost its scope must not publish an empty one when the
+# lane flags name a scope: an empty scope would own every PR.
+reset_state
+empty_res="$(jq -cn '{active:true, monitor_generation:"day-0123456789abcdef0123456789abcdef", monitor_task_id:null, last_tick_at:"x", cadence_effective_minutes:5, stop_requested:false, lane:"PM-C", scope_paths:[], scope_labels:[]}')"
+"$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].day_lanes={\"PM-C\":$empty_res}" >/dev/null
+empty_rc=0
+env PM_DAY_LANE=PM-C PM_DAY_LANE_PATHS=integrations PM_DAY_LANE_LABELS= \
+  DAY_ARM_GENERATION=day-0123456789abcdef0123456789abcdef DAY_RESERVATION="$empty_res" \
+  PMM_EXPECTED=false DAY_CADENCE_MIN=5 PRIOR_HITS=0 MAX_PIPELINE_FAILURES=3 NOW="$NOW_ISO" BUSINESS_GOAL= \
+  SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
+  bash -u -c "$BLOCK_GOAL"$'\n'"$BLOCK_INIT"$'\n''exit "$INIT_RC"' >/dev/null 2>&1 || empty_rc=$?
+check_eq "init refuses to publish an empty scope for a scoped lane" 4 "$empty_rc"
+check_eq "the refused init leaves the reservation as it was" "$empty_res" \
+  "$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes[\"PM-C\"]" | jq -c .)"
+
+# The tick gate and teardown act on the lane record, not .day.
+BLOCK_GATE="$(extract_skill_bash "$REPO_ROOT/.claude/skills/pm/modules/day-tick.md" pm-day-tick-gate)" || exit 1
+BLOCK_STOP="$(extract_skill_bash "$REPO_ROOT/.claude/skills/pm/modules/day-teardown.md" pm-day-teardown-stop)" || exit 1
+reset_state
+"$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].day={\"active\":true,\"monitor_generation\":\"repo-gen\",\"stop_requested\":false}" \
+  --set ".repos[\"$REPO_KEY\"].day_lanes={\"PM-C\":{\"active\":true,\"monitor_generation\":\"lane-gen\",\"monitor_task_id\":\"t\",\"stop_requested\":false}}" >/dev/null
+gate() {
+  env "$@" SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" bash -u -c "$BLOCK_GATE" 2>/dev/null
+}
+check_eq "a lane tick passes the gate on its own record" "DAY_TICK_GATE=accept" \
+  "$(gate PM_DAY_LANE=PM-C TICK_GENERATION=lane-gen)"
+check_eq "a lane tick is not judged by the repo day generation" "DAY_TICK_GATE=stale" \
+  "$(gate PM_DAY_LANE=PM-C TICK_GENERATION=repo-gen)"
+check_eq "an unscoped tick still reads .day" "DAY_TICK_GATE=accept" \
+  "$(gate TICK_GENERATION=repo-gen)"
+check_eq "a bad lane token is stale" "DAY_TICK_GATE=stale" \
+  "$(gate PM_DAY_LANE=../x TICK_GENERATION=lane-gen)"
+env PM_DAY_LANE=PM-C SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
+  bash -u -c "$BLOCK_STOP" >/dev/null 2>&1
+check_eq "a lane stop flags the lane record" true \
+  "$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes[\"PM-C\"].stop_requested")"
+check_eq "a lane stop leaves the repo day running" false \
+  "$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day.stop_requested")"
+check_eq "after the lane stop its next tick is stale" "DAY_TICK_GATE=stale" \
+  "$(gate PM_DAY_LANE=PM-C TICK_GENERATION=lane-gen)"
+teardown_doc="$(sed -n '/^### 2D.4/,$p' "$REPO_ROOT/.claude/skills/pm/modules/day-teardown.md")"
+case "$teardown_doc" in
+  *'.day.stop_requested'*|*'recorded `day.monitor_task_id`'*)
+    FAIL=$((FAIL + 1)); echo "FAIL — teardown still names the repo-wide day record" ;;
+  *) PASS=$((PASS + 1)); echo "ok   — teardown steps name \$DAY_STATE_PATH" ;;
+esac
 
 reset_state
 env DAY_SNAPSHOT=null DAY_SNAPSHOT_RC=0 PMM_EXPECTED=false DAY_CADENCE_MIN=5 \

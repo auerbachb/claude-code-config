@@ -395,7 +395,7 @@ on that shared object; lane records do not grow a second park.
 
 **One owner per PR.** Before a launch or a `/fixpr` / `/wrap` dispatch, run
 `pm-day-lane.sh owners` on the current day and lanes, then
-`pm-day-lane.sh assign` with that PR's files and labels. Dispatch only when
+`pm-day-lane.sh assign` with that PR's files, labels, and `changed_files`. Dispatch only when
 the answer is this lane, or `repo` for an unscoped day. `none` is outside
 this loop. `conflict` means two holders match: do not touch that PR, and say
 so in one line. A path-only lane launches an issue with no PR only when the
@@ -416,5 +416,7 @@ errors as unverified. The fleet still does its reciprocal read after its
 own claim.
 
 Carry `DAY_ARM_GENERATION`, `DAY_RESERVATION`, `DAY_STATE_PATH`,
-`PMM_EXPECTED`, and the release operation into 2D.2.
+`PMM_EXPECTED`, `PM_DAY_LANE` with its `--lane-paths` / `--lane-labels`
+values, and the release operation into 2D.2. 2D.2 takes the lane scope from
+the reservation it matches, not from `PM_DAY_LANE_PATHS_JSON`.
 

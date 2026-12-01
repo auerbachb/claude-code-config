@@ -107,6 +107,12 @@ echo "REFILL_PAUSED=${REFILL_PAUSED:-null} REFILL_RC=$REFILL_RC"
 DAY_RC=0
 DAY_STATE=$("$SESSION_STATE_SH" --get ".repos[\"$REPO_KEY\"].day") || DAY_RC=$?
 echo "DAY_STATE=${DAY_STATE:-null} DAY_RC=$DAY_RC"
+# Lane-scoped day loops (issue #2588) live beside .day, one record per lane.
+# Report each lane on its own, so `/pm day resume --lane NAME` can find it.
+DAY_LANES_RC=0
+DAY_LANES=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes") || DAY_LANES_RC=$?
+if [ "$DAY_LANES_RC" -eq 3 ]; then DAY_LANES=null; DAY_LANES_RC=0; fi
+echo "DAY_LANES=${DAY_LANES:-null} DAY_LANES_RC=$DAY_LANES_RC"
 
 ```
 

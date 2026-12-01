@@ -2080,9 +2080,10 @@ set_pipelines '[]'
 
 # --- 42. Held drafts and HOLD PRs do not fill the cap (issue #2588) ----------
 # A ready PR counts. A draft nobody owns is held. A draft whose number is
-# .pr on a live agent for this repo counts. HOLD in the title or an exact
-# HOLD label is held even when owned. "Threshold" and a label named on-hold
-# are not HOLD. A held draft still covers its closing issue, so the chip
+# .pr on a live agent for this repo counts. An exact HOLD label is held even
+# when owned; an explicit uppercase HOLD title marker is held only when no
+# live pipeline owns the PR. "Threshold", an imperative "Hold …" title, and a
+# label named on-hold are not HOLD. A held draft still covers its closing issue, so the chip
 # does not come back. An old gh that cannot show the fields counts every PR.
 rm -f "$CLAUDE_ACTIVE_WORK_HANDOFF_DIR"/*
 set_cap_config ""
@@ -2094,20 +2095,28 @@ export GH_FAKE_PRS='[
   {"number":1003,"title":"Threshold review","isDraft":false,"labels":[{"name":"on-hold"}],"closingIssuesReferences":[]},
   {"number":1004,"title":"Please HOLD this","isDraft":false,"labels":[],"closingIssuesReferences":[]},
   {"number":1005,"title":"Owned draft","isDraft":true,"labels":[],"closingIssuesReferences":[]},
-  {"number":1006,"title":"Owned but HOLD","isDraft":false,"labels":["HOLD"],"closingIssuesReferences":[]}
+  {"number":1006,"title":"Owned but HOLD","isDraft":false,"labels":["HOLD"],"closingIssuesReferences":[]},
+  {"number":1007,"title":"Hold PM windowed dispatch when the clock is unverified","isDraft":false,"labels":[],"closingIssuesReferences":[]},
+  {"number":1008,"title":"[HOLD] parked idea","isDraft":true,"labels":[],"closingIssuesReferences":[]},
+  {"number":1009,"title":"HOLD: still running","isDraft":false,"labels":[],"closingIssuesReferences":[]}
 ]'
-set_pipelines "[{\"id\":\"owner\",\"phase\":\"B\",\"pr\":1005,\"owner_repo\":\"$SLUG\"},{\"id\":\"other\",\"phase\":\"B\",\"pr\":1002,\"owner_repo\":\"other/repo\"}]"
+set_pipelines "[{\"id\":\"owner\",\"phase\":\"B\",\"pr\":1005,\"owner_repo\":\"$SLUG\"},{\"id\":\"verb\",\"phase\":\"B\",\"pr\":1007,\"owner_repo\":\"$SLUG\"},{\"id\":\"marked\",\"phase\":\"B\",\"pr\":1009,\"owner_repo\":\"$SLUG\"},{\"id\":\"other\",\"phase\":\"B\",\"pr\":1002,\"owner_repo\":\"other/repo\"}]"
 JSON=$(CLAUDE_CHIP_OFFER_REGISTRY_SH="" run --json) || fail "42: --json failed"
-printf '%s' "$JSON" | jq -e '.open_prs == 3 and .held_prs == 3 and .active == 3 and .live_chips == 0 and .inline_pipelines == 0' >/dev/null \
+# Counting: 1001 ready, 1003 (no marker, on-hold label is not HOLD), 1005
+# owned draft, 1007 imperative "Hold" with an owner, 1009 HOLD: title with an
+# owner (ownership wins over the title). Held: 1002 unowned draft, 1004
+# unowned uppercase HOLD, 1006 HOLD label, 1008 [HOLD] unowned draft.
+printf '%s' "$JSON" | jq -e '.open_prs == 5 and .held_prs == 4 and .active == 5 and .live_chips == 0 and .inline_pipelines == 0' >/dev/null \
   || fail "42: held drafts must leave the cap and still cover chips: $JSON"
 PLAIN=$(CLAUDE_CHIP_OFFER_REGISTRY_SH="" run) || fail "42: plain line failed"
-[[ "$PLAIN" == "CAP=6 ACTIVE=3 FREE=3" ]] || fail "42: plain line should stay CAP/ACTIVE/FREE, got '$PLAIN'"
+[[ "$PLAIN" == "CAP=6 ACTIVE=5 FREE=1" ]] || fail "42: plain line should stay CAP/ACTIVE/FREE, got '$PLAIN'"
+ok "an imperative Hold title with an owning pipeline counts; a [HOLD] draft without one does not"
 ok "held drafts and HOLD PRs are out of ACTIVE; an owned draft still counts"
 
 export GH_FAKE_NO_HELD_FIELDS=1
 ERR=$(CLAUDE_CHIP_OFFER_REGISTRY_SH="" run --json 2>&1 >/dev/null) || fail "42: missing draft fields should degrade, not fail"
 JSON=$(CLAUDE_CHIP_OFFER_REGISTRY_SH="" run --json 2>/dev/null) || fail "42: degraded --json failed"
-printf '%s' "$JSON" | jq -e '.open_prs == 6 and .held_prs == 0' >/dev/null \
+printf '%s' "$JSON" | jq -e '.open_prs == 9 and .held_prs == 0' >/dev/null \
   || fail "42: a gh without draft fields must count every PR: $JSON"
 [[ "$ERR" == *"DEGRADED"* ]] || fail "42: degrade must say so, got: $ERR"
 unset GH_FAKE_NO_HELD_FIELDS
