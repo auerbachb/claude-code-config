@@ -28,6 +28,10 @@ status_of() {
   "$REGISTRY" --repo "$REPO" --list --session "$1" \
     | jq -r --arg id "$2" '.[] | select(.task_id == $id) | .status'
 }
+status_in() {
+  "$REGISTRY" --repo "$1" --list --session "$2" \
+    | jq -r --arg id "$3" '.[] | select(.task_id == $id) | .status'
+}
 
 age_entry() {
   local session="$1" id="$2"
@@ -152,6 +156,38 @@ hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$running_note" \
   '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
 [[ "$(cat "$CLAUDE_SESSION_STATE_FILE")" == "$before" ]] || fail "a non-terminal prompt changed the registry"
 ok "task notifications close only the named terminal id"
+
+# A prompt that starts with the tag and then says something else is a person
+# typing, not a runtime notification. Neither block is applied.
+reg --session "$SID" --task-id bash-prose --type bash --name prose
+reg --session "$SID" --task-id bash-between --type bash --name between
+leading=$'<task-notification>\n<task-id>bash-prose</task-id>\n<status>completed</status>\n</task-notification>\nPlease keep going.'
+hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$leading" \
+  '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
+between=$'<task-notification>\n<task-id>bash-between</task-id>\n<status>completed</status>\n</task-notification>\nand\n<task-notification>\n<task-id>bash-prose</task-id>\n<status>completed</status>\n</task-notification>'
+hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$between" \
+  '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
+[[ "$(status_of "$SID" bash-prose)" == running ]] || fail "text after a notification block retired a live task"
+[[ "$(status_of "$SID" bash-between)" == running ]] || fail "text between notification blocks retired a live task"
+pair=$'<task-notification>\n<task-id>bash-prose</task-id>\n<status>completed</status>\n</task-notification>\n\n<task-notification>\n<task-id>bash-between</task-id>\n<status>failed</status>\n</task-notification>\n'
+hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$pair" \
+  '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
+[[ "$(status_of "$SID" bash-prose)" == done ]] || fail "a whitespace-only pair did not close the first task"
+[[ "$(status_of "$SID" bash-between)" == failed ]] || fail "a whitespace-only pair did not close the second task"
+ok "a notification prompt retires tasks only when it is nothing but those blocks"
+
+# The payload checkout is not the only bucket. The same id in another repo
+# must be transitioned too; an id the notification does not name stays running.
+"$REGISTRY" --repo other/repo --register --session "$SID" --task-id bash-cross --type bash --name cross >/dev/null
+reg --session "$SID" --task-id bash-cross --type bash --name cross-here
+"$REGISTRY" --repo other/repo --register --session "$SID" --task-id bash-cross-keep --type bash --name keep >/dev/null
+cross=$'<task-notification>\n<task-id>bash-cross</task-id>\n<status>completed</status>\n</task-notification>'
+hook "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" --arg prompt "$cross" \
+  '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:$prompt}')"
+[[ "$(status_of "$SID" bash-cross)" == done ]] || fail "notification missed the payload repo"
+[[ "$(status_in other/repo "$SID" bash-cross)" == done ]] || fail "notification left the other repo running"
+[[ "$(status_in other/repo "$SID" bash-cross-keep)" == running ]] || fail "notification closed an id it did not name in the other repo"
+ok "a notification transitions every repo that holds the named id"
 
 # stopping -> stopped, stop_failed -> abandoned, and only from a real list.
 reg --session "$SID" --task-id bash-stopping --type bash --name stopping

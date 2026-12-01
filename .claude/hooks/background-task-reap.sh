@@ -8,8 +8,10 @@
 #     non-empty list with no string ids changes nothing: an unreadable list
 #     is not an empty one. SubagentStop leaves the payload agent_id to
 #     background-task-complete.sh.
-#   UserPromptSubmit — a `<task-notification>` that names a task id and a
-#     terminal status closes that one id. Any other prompt changes nothing.
+#   UserPromptSubmit — closes the named ids only when the prompt is nothing
+#     but `<task-notification>` blocks and whitespace, and each block names a
+#     terminal status. Any other text retires nothing. The id is transitioned
+#     in every repo that holds it, not only the payload checkout.
 #   SessionStart — reap entries whose recorded task pid is confirmed gone, or
 #     whose output file ends in the runtime exit marker. No such proof, and
 #     no age, leaves the entry running. This is the crash, usage-limit, and
@@ -131,22 +133,74 @@ reap_stop_list() {
   return "$rc"
 }
 
+# 0 when every non-whitespace character sits inside a task-notification
+# block. A person-typed message that starts with the tag, or any other text
+# between or after blocks, is not a runtime notification.
+prompt_is_notifications_only() {
+  local rest="$1" before after_open after_close
+  while [[ "$rest" == *"<task-notification>"*"</task-notification>"* ]]; do
+    before="${rest%%<task-notification>*}"
+    after_open="${rest#*<task-notification>}"
+    after_close="${after_open#*</task-notification>}"
+    rest="${before}${after_close}"
+  done
+  [[ "$rest" != *[![:space:]]* ]]
+}
+
+# --transition is one repo. Search every bucket and transition each one that
+# holds this session's id. A miss in the payload repo is not success while
+# another repo still has the entry running. An id registered nowhere is not
+# a failure.
+transition_notified_task() {
+  local tid="$1" target="$2" state repos repo rc
+  state="${CLAUDE_SESSION_STATE_FILE:-${HOME:-}/.claude/session-state.json}"
+  repos=""
+  if [[ -f "$state" ]]; then
+    if ! repos="$(jq -r --arg sid "$SESSION_ID" --arg id "$tid" '
+        [.repos // {} | to_entries[]
+          | .key as $repo
+          | .value.background_tasks[]?
+          | select(.session_id == $sid and .task_id == $id)
+          | $repo] | unique | .[]
+      ' "$state" 2>/dev/null)"; then
+      record_failure notification-lookup "$tid" 4 || exit 1
+      return 0
+    fi
+  fi
+  [[ -n "$repos" ]] || return 0
+  if [[ ! -x "$REGISTRY_SH" ]]; then
+    record_failure missing_helper "$tid" 127 || exit 1
+    return 0
+  fi
+  while IFS= read -r repo; do
+    [[ -n "$repo" ]] || continue
+    rc=0
+    if [[ -n "$CWD" && -d "$CWD" ]]; then
+      (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
+        "$REGISTRY_SH" --repo "$repo" --transition --session "$SESSION_ID" \
+        --task-id "$tid" --status "$target") >/dev/null 2>&1 || rc=$?
+    else
+      CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
+        "$REGISTRY_SH" --repo "$repo" --transition --session "$SESSION_ID" \
+        --task-id "$tid" --status "$target" >/dev/null 2>&1 || rc=$?
+    fi
+    if (( rc != 0 )); then
+      record_failure notification-transition "$tid" "$rc" || exit 1
+    fi
+  done <<< "$repos"
+}
+
 reap_notification() {
   [[ -n "$SESSION_ID" ]] || return 0
-  local prompt block tid status target
+  local prompt tid status target
   prompt="$(field '.prompt')"
-  # Runtime notifications are the whole prompt. A later mention inside a
-  # person-typed message is not confirmation that a task ended.
-  local trimmed="${prompt#"${prompt%%[![:space:]]*}"}"
-  [[ "$trimmed" == "<task-notification>"* ]] || return 0
-  # One notification per block. A prompt that merely mentions the tag with no
-  # id and terminal status closes nothing.
+  # Runtime notifications are the whole prompt: only task-notification blocks
+  # and whitespace. Any other text means retire nothing.
+  prompt_is_notifications_only "$prompt" || return 0
   while IFS=$'\t' read -r tid status; do
     [[ -n "$tid" && -n "$status" ]] || continue
     target="$(notification_status "$status")" || continue
-    REPO_KEY="$(resolve_payload_repo)"
-    run_registry --repo "$REPO_KEY" --transition --session "$SESSION_ID" \
-      --task-id "$tid" --status "$target" || return $?
+    transition_notified_task "$tid" "$target"
   done < <(printf '%s\n' "$prompt" | awk '
     function flush() {
       if (in_block && id != "" && status != "") print id "\t" status
