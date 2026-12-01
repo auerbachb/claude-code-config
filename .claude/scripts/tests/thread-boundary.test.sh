@@ -397,8 +397,9 @@ jq -e '.last_merged_issue == 29 or .last_merged_issue == 30' "$THREAD_BOUNDARY_D
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" != "999999" ]] \
   || fail "competing dead-claim recovery left the stale lock"
 
-# The lock directory is vacant after it is moved aside and before the pid
-# check. A second acquire in that window must not create another owner.
+# The identity check exchanges the lock with a placeholder, so the path is
+# never empty. A contender that would pause after mkdir cannot create that
+# directory, and must not record a merge before or after the restore.
 sid="reclaim-aside-hold"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 mkdir -p "$lockdir"
@@ -409,23 +410,22 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
   [[ -f "$lockdir.aside-holding" ]] && break
   sleep 0.05
 done
-[[ -f "$lockdir.aside-holding" ]] || fail "reclaimer did not pause after moving the lock aside"
-aside=$(printf '%s\n' "$lockdir".aside.* | head -n 1)
-[[ -d "$aside" ]] || fail "moved lock was not kept aside"
-printf '%s\n' "$$" >"$aside/pid"
-"$SCRIPT" note-merge --session "$sid" --issue 32 >/dev/null &
+[[ -f "$lockdir.aside-holding" ]] || fail "reclaimer did not pause after exchanging the lock"
+[[ -d "$lockdir" ]] || fail "lock path was vacant during the identity check"
+held=$(printf '%s\n' "$lockdir".hold.* | head -n 1)
+[[ -d "$held" ]] || fail "original lock was not held aside"
+printf '%s\n' "$$" >"$held/pid"
+THREAD_BOUNDARY_ACQUIRE_AFTER_MKDIR_HOLD_SEC=5 "$SCRIPT" note-merge --session "$sid" --issue 32 >/dev/null &
 second=$!
 sleep 0.4
-if [[ -d "$lockdir" ]]; then
-  [[ -z "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" ]] \
-    || fail "a second acquire wrote a pid while the lock was aside"
-fi
+[[ ! -f "$lockdir.mkdir-holding" ]] || fail "contender created the lock while it was being checked"
 [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a second acquire recorded a merge while the lock was aside"
 sleep 2.2
 [[ -d "$lockdir" ]] || fail "live lock was not restored"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
   || fail "restored lock pid was not the owner that resumed"
-[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "aside window recorded a merge"
+sleep 3
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "contender recorded a merge after the restore window"
 kill "$first" "$second" 2>/dev/null || true
 wait "$first" 2>/dev/null || true
 wait "$second" 2>/dev/null || true

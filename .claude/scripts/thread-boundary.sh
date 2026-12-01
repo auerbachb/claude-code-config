@@ -269,28 +269,60 @@ _gate_blocks_acquire() {
   return 0
 }
 
-# Remove a directory only when the moved inode is still the snapshot we
-# checked. The path is vacant between the rename and the check; acquire
-# refuses a new lock while the reclaim gate is live, then this puts the
-# directory back.
+# Swap two directories. The lock path stays occupied the whole time, so a
+# contender cannot mkdir it while the pid is checked. Linux uses renameat2
+# RENAME_EXCHANGE. macOS uses renamex_np RENAME_SWAP.
+_exchange_dirs() {
+  local src="$1" dest="$2"
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -c 'import ctypes, os, sys
+src, dest = sys.argv[1], sys.argv[2]
+libc = ctypes.CDLL(None, use_errno=True)
+renameat2 = getattr(libc, "renameat2", None)
+if renameat2 is not None:
+    renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    if renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 2) == 0:
+        raise SystemExit(0)
+    raise SystemExit(1)
+renamex_np = getattr(libc, "renamex_np", None)
+if renamex_np is not None:
+    renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    if renamex_np(os.fsencode(src), os.fsencode(dest), 2) == 0:
+        raise SystemExit(0)
+raise SystemExit(1)
+' "$src" "$dest" 2>/dev/null
+}
+
+# Remove a directory only when its inode is still the snapshot we checked.
+# The path is exchanged with a placeholder, never left empty, and exchanged
+# back when the inode is no longer that snapshot.
 _retire_if_same() {
-  local dir="$1" snap="$2" aside now tries
-  aside="${dir}.aside.$$-$RANDOM"
-  if ! _rename_onto "$dir" "$aside"; then
+  local dir="$1" snap="$2" hold now tries
+  hold="${dir}.hold.$$-$RANDOM"
+  if ! mkdir "$hold" 2>/dev/null; then
     return 1
   fi
+  printf '%s\n' "$$" >"$hold/pid" 2>/dev/null || true
+  if ! _exchange_dirs "$hold" "$dir"; then
+    rm -rf "$hold" 2>/dev/null || true
+    return 1
+  fi
+  # The original directory now lives at $hold. $dir is the placeholder.
   _test_hold "${THREAD_BOUNDARY_LOCK_ASIDE_HOLD_SEC:-}" "${dir}.aside-holding"
-  now=$(cat "$aside/pid" 2>/dev/null || true)
-  if [[ "$now" == "$snap" ]] && lock_is_stale "$aside"; then
-    rm -rf "$aside" 2>/dev/null || true
+  now=$(cat "$hold/pid" 2>/dev/null || true)
+  if [[ "$now" == "$snap" ]] && lock_is_stale "$hold"; then
+    rm -rf "$hold" "$dir" 2>/dev/null || true
     return 0
   fi
   tries=0
-  while ! _rename_onto "$aside" "$dir"; do
+  while ! _exchange_dirs "$hold" "$dir"; do
     tries=$((tries + 1))
-    [[ "$tries" -gt 40 ]] && return 1
+    if [[ "$tries" -gt 40 ]]; then
+      return 1
+    fi
     sleep 0.05
   done
+  rm -rf "$hold" 2>/dev/null || true
   return 1
 }
 
@@ -415,6 +447,9 @@ acquire() {
   i=0
   while true; do
     if mkdir "$lock" 2>/dev/null; then
+      # A test may pause here, before the gate check. The lock path is not
+      # vacant during a live restore, so this mkdir does not succeed then.
+      _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_MKDIR_HOLD_SEC:-}" "${lock}.mkdir-holding"
       # The previous directory may be aside for its pid check. Keeping this
       # one would let two owners update the session.
       if _gate_blocks_acquire "$lock.reclaim"; then
