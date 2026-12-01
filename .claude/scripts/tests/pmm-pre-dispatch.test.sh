@@ -306,6 +306,10 @@ SH
 chmod +x "$RATE_BIN/gh" "$RATE_BIN/sleep"
 rate_first_sleep() {   # first long sleep the generated Monitor command asks for
   rm -rf "$LIVE_HOME/.claude/gh-rate-budget" "$TMP/rate-sleeps"
+  # Issue #2508: a recorded tick shortens this process's first sleep. These
+  # checks measure the rate-budget interval itself, so drop the tick the
+  # collector just wrote and let the loop sleep the full widened wait.
+  HOME="$LIVE_HOME" "$LIVE/session-state.sh" --set '.pmm_last_tick_at=null'
   HOME="$LIVE_HOME" PATH="$RATE_BIN:$BIN:$PATH" STUB_REAL_GH="$BIN/gh" RATE_SLEEPS="$TMP/rate-sleeps" \
     GH_RATE_NOW=1000000 RL_LINE="$1" RL_FAIL="${2:-0}" STUB_PULLS_JSON="$STUB_PULLS_JSON" STUB_GATE_JSON="$STUB_GATE_JSON" \
     STUB_BUNDLE_PATH="$TMP/bundle.json" bash -c "$MONITOR_COMMAND" >/dev/null 2>"$TMP/rate-err" || true
@@ -972,7 +976,9 @@ for cadence_base in (333333,333334,999999):
  cadence_completed=json.loads(step6_file.read_text());assert cadence_completed['pmm_cadence']==str(cadence_wide)+'m',cadence_completed
  cadence_before=step6_file.read_bytes();r=step6_call(step6_code,extra='PMM_CADENCE='+str(cadence_base)+'m\nPMM_SKIP_ACTIONS=true\n');assert r.returncode==0 and step6_file.read_bytes()==cadence_before,(cadence_base,r.stdout,r.stderr)
  # Real collector produces backoff, consumes it again without diagnosis, and
- # the exact saved Monitor command sleeps the full effective interval.
+ # the exact saved Monitor command sleeps that effective interval. Issue #2508
+ # shortens only this process's first sleep by the age of the tick just
+ # recorded, so the slept seconds sit a moment under the full widened wait.
  cadence_home=home('cadence-'+str(cadence_base));cadence_env=dict(env,HOME=str(cadence_home),FLEET_CALLS=str(countlog));cadence_args=argv+['--base-cadence-min',str(cadence_base)]
  r=run(cadence_args,e=cadence_env);assert r.returncode==0,(r.stdout,r.stderr)
  cadence_file=cadence_home/'.claude/session-state.json';cadence_data=json.loads(cadence_file.read_text());cadence_event=cadence_data['pmm_pre_dispatch']['pending_event']['event_id']
@@ -983,7 +989,8 @@ for cadence_base in (333333,333334,999999):
   assert json.loads(cadence_file.read_text())['pmm_cadence']==str(cadence_wide)+'m'
  cadence_command=run(cadence_args+['--monitor-command','--skill-args','--cadence '+str(cadence_base)+'m'],e=cadence_env);assert cadence_command.returncode==0,cadence_command.stderr
  r=subprocess.run(['bash','-c',cadence_command.stdout],env=dict(cadence_env,PATH=str(cadence_sleep_bin)+':'+env['PATH'],CADENCE_SLEEP_RECORD=str(cadence_sleep_record)),text=True,capture_output=True)
- assert r.returncode==0 and not r.stdout and cadence_sleep_record.read_text()==str(cadence_wide*60),(cadence_base,r.stdout,r.stderr,cadence_sleep_record.read_text())
+ slept=int(cadence_sleep_record.read_text())
+ assert r.returncode==0 and not r.stdout and cadence_wide*60-120 <= slept <= cadence_wide*60 and slept > cadence_base*60,(cadence_base,r.stdout,r.stderr,slept)
 # An out-of-domain persisted interval still diagnoses and cannot change the
 # comparison baseline. Main Step6 replay likewise rejects it without writing.
 cadence_data=json.loads(cadence_file.read_text());cadence_snapshot=cadence_data['pmm_pre_dispatch']['snapshot'];cadence_data['pmm_cadence']='2999998m';cadence_file.write_text(json.dumps(cadence_data))

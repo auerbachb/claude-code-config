@@ -150,6 +150,13 @@ cleanup_captures() { rm -f "$CAPTURE" "$CAPTURE_ERR"; }
 trap cleanup_captures EXIT
 trap 'exit 0' HUP INT TERM
 TIMEOUT_SECS="$(normalize_bound "${PMM_PRE_DISPATCH_TIMEOUT_SECS:-300}" 300)"
+# Issue #2508. The first sleep of this process is only the time left until the
+# next tick. A re-arm after the runtime's timeout_ms cap (30 minutes) must not
+# restart a full cadence the cap will kill again. Later sleeps stay the full
+# effective wait, so a tick that is already due cannot tight-loop before
+# .pmm_last_tick_at is recorded. An absent or unreadable tick keeps the full
+# wait, which is the first arm before any tick exists.
+PMM_FIRST_SLEEP=1
 while :; do
   cadence=$("$STATE_HELPER" --get '.pmm_cadence' 2>/dev/null) || cadence="${BASE}m"
   [[ "$cadence" =~ ^([1-9][0-9]{0,6})m$ && "${cadence%m}" -le 2999997 ]] || cadence="${BASE}m"
@@ -159,6 +166,20 @@ while :; do
     # failure or non-numeric answer keeps the normal cadence (issue #2445).
     wide=$("$RATE_SH" --interval "$delay" || true)
     if [[ "$wide" =~ ^[1-9][0-9]*$ ]]; then delay="$wide"; fi
+  fi
+  if [[ "$PMM_FIRST_SLEEP" == 1 ]]; then
+    PMM_FIRST_SLEEP=0
+    last=$("$STATE_HELPER" --get '.pmm_last_tick_at' 2>/dev/null) || last=""
+    if [[ "$last" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      last_epoch=$(TZ=UTC date -j -f '%Y-%m-%dT%H:%M:%SZ' "$last" '+%s' 2>/dev/null \
+        || date -u -d "$last" '+%s' 2>/dev/null || true)
+      now_epoch=$(date -u +%s 2>/dev/null || true)
+      if [[ "$last_epoch" =~ ^[0-9]+$ && "$now_epoch" =~ ^[0-9]+$ ]]; then
+        elapsed=$(( now_epoch - last_epoch ))
+        if (( elapsed < 0 )); then elapsed=0; fi
+        if (( elapsed >= delay )); then delay=0; else delay=$(( delay - elapsed )); fi
+      fi
+    fi
   fi
   sleep "$delay" || exit 0
   CAPTURE="$(mktemp "${TMPDIR:-/tmp}/pmm-pre-dispatch.XXXXXX")" || {

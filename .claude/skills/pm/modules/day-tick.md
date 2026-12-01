@@ -181,7 +181,7 @@ Persist `digest`, `digest_streak`, `failure_streak`, `tick_count`, and `last_tic
 
 1. Set `stop_requested=true`.
 2. `TaskStop` the exact recorded task. It must succeed — on failure keep the old identity, leave the cadence unchanged, and report a degraded re-arm rather than ending up with two Monitors on one repo.
-3. **Mint a fresh `DAY_GENERATION`** and arm the replacement with `sleep "$(( DAY_EFF_MIN * 60 ))"` — 2D.2's template otherwise, but `DAY_EFF_MIN` in place of `DAY_CADENCE_MIN`. Re-arming with the base value is the quiet way to make backoff do nothing: the streak widens, the state records a widened cadence, and the Monitor keeps firing at the old rate.
+3. **Mint a fresh `DAY_GENERATION`** and arm 2D.2's template with `DAY_EFF_MIN` in place of `DAY_CADENCE_MIN`. Keep the template's first-sleep remainder (issue #2508): a bare `sleep "$(( DAY_EFF_MIN * 60 ))"` restarts the full cadence, and a cadence of 30 minutes or more then expires before it ticks. Re-arming with the base value is the quiet way to make backoff do nothing: the streak widens, the state records a widened cadence, and the Monitor keeps firing at the old rate.
 4. Publish the new identity pair, `cadence_effective_minutes=$DAY_EFF_MIN`, and `stop_requested=false` in one write.
 
 The fresh generation is what makes step 3 safe: a tick already queued by the old Monitor would otherwise still match the recorded generation and pass D0, so the board would be worked at both cadences at once.
