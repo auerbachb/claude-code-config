@@ -1223,6 +1223,95 @@ check_eq "explicit end resume does not bypass a future weekly deadline" PARK_ROU
 check_eq "weekly park with missing deadline cannot be cleared by arming" PARK_ROUTE=manual:weekly \
   "$(park_route '{"limit_kind":"weekly"}' true)"
 
+# #2667: lane startup swaps DAY_SNAPSHOT to the lane record after the park fields
+# are copied. The weekly proof, retirement snapshot, and wake binding must stay
+# the shared .day read. Capture that read before the blocks run, then execute
+# snapshot, freshness, and the park route in one shell — the order arming uses.
+BLOCK_START_FRESH=$(extract_skill_bash "$REPO_ROOT/.claude/skills/pm/modules/day-preconditions.md" pm-day-start-freshness) || exit 1
+run_lane_startup() { # exact | missing | lane | replaced
+  local mode="$1" day lane shared lane_json proof
+  day=$(jq -nc '{
+    active:true,
+    last_tick_at:"2026-01-01T00:00:00Z",
+    cadence_effective_minutes:5,
+    monitor_task_id:"repo-monitor",
+    monitor_generation:"day-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    parked_until:"2025-12-31T23:59:59Z",
+    limit_kind:"weekly",
+    limit_cause:"reactive",
+    park_claim_token:null,
+    park_generation:"park-shared"
+  }')
+  lane=$(jq -nc '{active:false,lane:"PM-C",goal:"lane-only"}')
+  "$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].day=$day" \
+    --set ".repos[\"$REPO_KEY\"].day_lanes={\"PM-C\":$lane}" >/dev/null || return
+  shared=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day") || return
+  lane_json=$("$SESSION_STATE_SH" --get-json ".repos[\"$REPO_KEY\"].day_lanes[\"PM-C\"]") || return
+  case "$mode" in
+    exact) proof=$shared ;;
+    lane) proof=$lane_json ;;
+    replaced) proof=$(jq -c '.park_generation="park-replaced"' <<<"$shared") ;;
+    missing) proof= ;;
+    *) echo "bad mode $mode" >&2; return 2 ;;
+  esac
+  WEEKLY_PROOF_MODE="$mode" \
+  PM_DAY_WEEKLY_RESUMED_SNAPSHOT="$proof" \
+  WANT_PARK="$shared" \
+  WANT_DAY="$lane_json" \
+  PM_DAY_LANE=PM-C \
+  SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
+    bash -c "$BLOCK_REC_SNAPSHOT"$'\n''date() {
+      if [ "$#" -eq 2 ] && [ "$1" = -u ] && [ "$2" = +%s ]; then
+        printf "%s\n" 1767225600
+      else
+        command date "$@"
+      fi
+    }
+    if [ "$WEEKLY_PROOF_MODE" = missing ]; then unset PM_DAY_WEEKLY_RESUMED_SNAPSHOT; fi
+    '"$BLOCK_START_FRESH"$'\n'"$BLOCK_PARK_ROUTE"$'\n''printf "HELD_PARK=%s\n" "${PARK_SNAPSHOT-}"
+    printf "HELD_DAY=%s\n" "$DAY_SNAPSHOT"
+    printf "WANT_PARK=%s\n" "$WANT_PARK"
+    printf "WANT_DAY=%s\n" "$WANT_DAY"'
+}
+LANE_EXACT=$(run_lane_startup exact)
+check_eq "lane weekly resume: the lane record and the shared park differ" differ \
+  "$( [ "$(field "$LANE_EXACT" WANT_PARK)" != "$(field "$LANE_EXACT" WANT_DAY)" ] && echo differ || echo same )"
+check_eq "lane weekly resume: start route reads the inactive lane" inactive \
+  "$(field "$LANE_EXACT" DAY_START_ROUTE)"
+check_eq "lane weekly resume: exact shared proof arms" normal \
+  "$(field "$LANE_EXACT" PARK_ROUTE)"
+check_eq "lane weekly resume: park route keeps the shared snapshot" "$(field "$LANE_EXACT" WANT_PARK)" \
+  "$(field "$LANE_EXACT" HELD_PARK)"
+check_eq "lane weekly resume: claim input stays the lane record" "$(field "$LANE_EXACT" WANT_DAY)" \
+  "$(field "$LANE_EXACT" HELD_DAY)"
+check_eq "lane weekly resume: missing proof stays manual" manual:weekly \
+  "$(field "$(run_lane_startup missing)" PARK_ROUTE)"
+check_eq "lane weekly resume: the lane record is not weekly proof" manual:weekly \
+  "$(field "$(run_lane_startup lane)" PARK_ROUTE)"
+check_eq "lane weekly resume: proof of a replaced park stays manual" manual:weekly \
+  "$(field "$(run_lane_startup replaced)" PARK_ROUTE)"
+require_text "retirement passes the classified shared snapshot" \
+  "$REPO_ROOT/.claude/skills/pm/modules/day-preconditions.md" \
+  '--snapshot "\$PARK_SNAPSHOT"'
+refute_text "retirement does not pass the lane snapshot" \
+  "$REPO_ROOT/.claude/skills/pm/modules/day-preconditions.md" \
+  '--snapshot "\$DAY_SNAPSHOT"'
+require_text "a changed park slot still reroutes on exit 7" \
+  "$REPO_ROOT/.claude/skills/pm/modules/day-preconditions.md" \
+  'Exit 7: the slot changed since'
+require_text "wake recovery reuses the shared park snapshot" \
+  "$REPO_ROOT/.claude/reference/pm-day-wake-recovery.md" \
+  'original `PARK_SNAPSHOT`'
+refute_text "wake recovery does not bind the lane snapshot" \
+  "$REPO_ROOT/.claude/reference/pm-day-wake-recovery.md" \
+  'original `DAY_SNAPSHOT`'
+require_text "day recovery classifies the shared park" \
+  "$REPO_ROOT/.claude/skills/pm/modules/day-recovery.md" \
+  'against that `PARK_SNAPSHOT`'
+refute_text "day recovery does not classify the lane record as the park" \
+  "$REPO_ROOT/.claude/skills/pm/modules/day-recovery.md" \
+  'against the same `DAY_SNAPSHOT`'
+
 # P1: the cause CAS and the metadata write used to be two lock holds, so a
 # reactive kill landing between them could leave a record mixing both paths'
 # fields. Since #1445 they are ONE composed write, so the window is gone — but
@@ -1340,7 +1429,7 @@ recovery_read() {
 recovery_prepare() { # native session, optional original snapshot
   if [ "$#" -eq 2 ]; then
     SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" PM_WAKE_NATIVE_SESSION="$1" \
-      DAY_SNAPSHOT="$2" DAY_SNAPSHOT_RC=0 bash -c "$BLOCK_REC_PREP" 2>/dev/null
+      PARK_SNAPSHOT="$2" PARK_SNAPSHOT_RC=0 bash -c "$BLOCK_REC_PREP" 2>/dev/null
   else
     SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" PM_WAKE_NATIVE_SESSION="$1" \
       bash -c "$BLOCK_REC_SNAPSHOT"$'\n'"$BLOCK_REC_PREP" 2>/dev/null
@@ -1442,6 +1531,47 @@ for REC_KIND in '"weekly"' null '"unrecognized"' 42; do
   check_eq "future park kind $REC_KIND stays parked" "$REC_ORIGINAL" "$(recovery_read)"
 done
 
+# #2667: after lane freshness, wake preparation must bind the shared .day park,
+# not the lane record that replaced DAY_SNAPSHOT. The lane fixture is itself a
+# future reactive park so a swapped snapshot would publish a different generation.
+run_lane_wake() {
+  local day lane
+  day=$(jq -nc '{
+    active:false,
+    parked_until:"2099-01-01T00:00:00Z",
+    limit_kind:"rolling_window",
+    limit_cause:"reactive",
+    park_claim_token:null,
+    park_generation:"park-shared-wake",
+    limit_probe_fires_remaining:null,
+    limit_resume_task_id:null,
+    limit_resume_generation:null
+  }')
+  lane=$(jq -nc '{
+    active:false,
+    lane:"PM-C",
+    parked_until:"2099-01-01T00:00:00Z",
+    limit_kind:"rolling_window",
+    limit_cause:"reactive",
+    park_claim_token:null,
+    park_generation:"park-lane-wake",
+    limit_probe_fires_remaining:null,
+    limit_resume_task_id:null,
+    limit_resume_generation:null
+  }')
+  "$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].day=$day" \
+    --set ".repos[\"$REPO_KEY\"].day_lanes={\"PM-C\":$lane}" >/dev/null || return
+  PM_DAY_LANE=PM-C SESSION_STATE_SH="$SESSION_STATE_SH" REPO_KEY="$REPO_KEY" \
+    bash -c "$BLOCK_REC_SNAPSHOT"$'\n'"$BLOCK_START_FRESH"$'\n'"$BLOCK_PARK_ROUTE"$'\n'"$BLOCK_REC_PREP"
+}
+LANE_WAKE=$(run_lane_wake)
+check_eq "lane wake: startup selects the shared rolling park" recover:oneshot \
+  "$(field "$LANE_WAKE" PARK_ROUTE)"
+LANE_WAKE_JSON=$(printf '%s\n' "$LANE_WAKE" | sed -n '/^{/{p;q;}')
+check_eq "lane wake: empty slot needs no stop" empty \
+  "$(printf '%s\n' "$LANE_WAKE_JSON" | jq -r '.route')"
+check_eq "lane wake: binding is the shared park generation" park-shared-wake \
+  "$(printf '%s\n' "$LANE_WAKE_JSON" | jq -r '.binding.park_generation')"
 
 seed_recovery preemptive 2 null
 "$SESSION_STATE_SH" --set ".repos[\"$REPO_KEY\"].day.parked_until=\"2020-01-01T00:00:00Z\"" >/dev/null
