@@ -744,6 +744,38 @@ HOME="$TMP/home" python3 -c 'import json,os,pathlib; home=pathlib.Path(os.enviro
   || fail "a stop_failed row was recorded as a successful stop"
 ok "a dev-server sweep failure does not block the workspace sweep"
 
+# No locale in the environment: initdb and the server still get a valid one,
+# and the wrapped command's environment is left alone.
+LOCBIN="$TMP/locbin"
+mkdir -p "$LOCBIN"
+cat >"$LOCBIN/initdb" <<EOF
+#!/usr/bin/env bash
+printf 'initdb=%s\n' "\${LC_ALL-unset}" >>"$TMP/locale.log"
+exec "$TMP/bin/initdb" "\$@"
+EOF
+cat >"$LOCBIN/postgres" <<EOF
+#!/usr/bin/env bash
+printf 'postgres=%s\n' "\${LC_ALL-unset}" >>"$TMP/locale.log"
+exec "$TMP/bin/postgres" "\$@"
+EOF
+chmod +x "$LOCBIN/initdb" "$LOCBIN/postgres"
+SCRATCH="$TMP/pad-locale"
+mkdir -p "$SCRATCH"
+: >"$TMP/locale.log"
+env -u LC_ALL -u LANG THROWAWAY_PG_INITDB="$LOCBIN/initdb" THROWAWAY_PG_SERVER="$LOCBIN/postgres" \
+  bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-locale" -- \
+  bash -c 'printf "cmd=%s\n" "${LC_ALL-unset}"' >"$TMP/locale.out" 2>"$TMP/locale.err"
+rc=$?
+[[ $rc -eq 0 ]] || fail "wrapper failed with no locale set ($rc: $(cat "$TMP/locale.err"))"
+[[ $(grep -c '^initdb=C$' "$TMP/locale.log") -eq 1 ]] || fail "initdb did not get a locale when none was set: $(tr '\n' ' ' <"$TMP/locale.log")"
+[[ $(grep -c '^postgres=C$' "$TMP/locale.log") -eq 1 ]] || fail "the server did not get a locale when none was set: $(tr '\n' ' ' <"$TMP/locale.log")"
+[[ $(cat "$TMP/locale.out") == "cmd=unset" ]] || fail "the wrapped command's locale was changed: $(cat "$TMP/locale.out")"
+: >"$TMP/locale.log"
+env -u LANG LC_ALL=en_US.UTF-8 THROWAWAY_PG_INITDB="$LOCBIN/initdb" THROWAWAY_PG_SERVER="$LOCBIN/postgres" \
+  bash "$WRAP" --scratchpad "$SCRATCH" --session "sess-locale-b" -- true >/dev/null 2>"$TMP/locale.err"
+[[ $(grep -c '=en_US.UTF-8$' "$TMP/locale.log") -eq 2 ]] || fail "a locale that was set was not passed through: $(tr '\n' ' ' <"$TMP/locale.log")"
+ok "initdb and the server get a valid locale when the environment has none"
+
 if [[ $FAIL -ne 0 ]]; then
   printf 'throwaway-pg.test.sh: failed\n' >&2
   exit 1

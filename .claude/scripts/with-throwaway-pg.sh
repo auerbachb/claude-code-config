@@ -26,6 +26,10 @@ SERVER=${THROWAWAY_PG_SERVER:-postgres}
 ISREADY=${THROWAWAY_PG_ISREADY:-pg_isready}
 WATCH_INTERVAL=${THROWAWAY_PG_WATCH_INTERVAL:-0.2}
 READY_TRIES=${THROWAWAY_PG_READY_TRIES:-100}
+# With no locale in the environment (an agent shell), Postgres on macOS exits
+# at startup: "postmaster became multithreaded during startup". Give initdb and
+# the server a valid one. The wrapped command keeps its own environment.
+PG_LOCALE=${LC_ALL:-${LANG:-C}}
 
 SCRATCH=${SCRATCHPAD_DIR:-}
 SESSION=${CLAUDE_SESSION_ID:-}
@@ -427,7 +431,7 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(18))' >"$PWFILE" || exit
 [[ -s $PWFILE ]] || exit 1
 # TCP on loopback cannot rely on directory mode. A per-run password is the
 # credential, and trust authentication is not used for host connections.
-"$INITDB" -D "$PGDATA" --username=test --pwfile="$PWFILE" \
+LC_ALL="$PG_LOCALE" "$INITDB" -D "$PGDATA" --username=test --pwfile="$PWFILE" \
   --auth-host=scram-sha-256 --auth-local=reject --no-sync --encoding=UTF8 >/dev/null &
 INIT_PID=$!
 printf '%s\n' "$INIT_PID" >"$PIDFILE"
@@ -441,7 +445,7 @@ PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); p
 
 # TCP on loopback only. A scratchpad path is longer than the macOS Unix-socket
 # cap, so the socket must not live in $PGDATA.
-"$SERVER" -D "$PGDATA" -p "$PORT" \
+LC_ALL="$PG_LOCALE" "$SERVER" -D "$PGDATA" -p "$PORT" \
   -c listen_addresses=127.0.0.1 \
   -c unix_socket_directories= \
   >"$PGDATA/server.log" 2>&1 &
