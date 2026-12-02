@@ -113,7 +113,9 @@ BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 REPO_RE = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 def unsafe(tok):
-    return ("$" in tok) or ("`" in tok) or ("\n" in tok)
+    # chr(96) is the backtick character. A literal one in this heredoc sits
+    # inside $(...) and bash 3.2 parses it as command substitution.
+    return ("$" in tok) or (chr(96) in tok) or ("\n" in tok)
 
 repo = ""
 delete_branch = False
