@@ -16,368 +16,6 @@
 #     }
 #   }
 
-if [[ "${1:-}" == "--help" ]]; then
-  cat <<'EOF'
-Usage: post-merge-pull.sh
-
-PostToolUse hook. After a successful gh pr merge, pull main in the root
-repo and record the merged issue for the thread-boundary close hint.
-
-Reads the Claude Bash tool payload on stdin. Pass --help to print this
-text and exit 0.
-EOF
-  exit 0
-fi
-
-# The text of the first simple command that could be gh, after assignments,
-# reserved words, and earlier commands. Empty when nothing is left.
-# Spaces and tabs only. A newline separates commands, so it is not trimmed.
-_nopy_ltrim_blank() {
-  local c="$1"
-  while true; do
-    case "$c" in
-      " "*) c="${c# }" ;;
-      $'\t'*) c="${c#$'\t'}" ;;
-      *) break ;;
-    esac
-  done
-  printf '%s' "$c"
-}
-
-nopy_repo=""
-nopy_repo_skip=0
-
-# One shell token. Quotes stay part of the token, so a ';' inside them is
-# not a command separator. nopy_here is the text from this token forward.
-_nopy_take() {
-  local c="$1" i=0 n ch nxt tok="" in_s=0 in_d=0 j=0 digits=""
-  c=$(_nopy_ltrim_blank "$c")
-  nopy_here="$c"
-  nopy_literal=0
-  n=${#c}
-  if [[ "$n" -eq 0 ]]; then
-    nopy_tok=""
-    nopy_after=""
-    return 0
-  fi
-  case "$c" in
-    "||"*|"&&"*)
-      nopy_tok="${c:0:2}"
-      nopy_after="${c:2}"
-      return 0
-      ;;
-  esac
-  ch="${c:0:1}"
-  case "$ch" in
-    ";"|"|"|"&"|$'\n')
-      nopy_tok="$ch"
-      nopy_after="${c:1}"
-      return 0
-      ;;
-  esac
-  # A word-initial # comments out the rest of the line. The newline stays a
-  # command boundary so a later real command is still visible.
-  if [[ "$ch" == "#" ]]; then
-    while [[ "$j" -lt "$n" && "${c:j:1}" != $'\n' ]]; do
-      j=$((j + 1))
-    done
-    if [[ "$j" -ge "$n" ]]; then
-      nopy_tok=""
-      nopy_after=""
-      nopy_here=""
-      return 0
-    fi
-    nopy_tok=$'\n'
-    nopy_here="${c:j}"
-    nopy_after="${c:$((j + 1))}"
-    return 0
-  fi
-  while [[ "$i" -lt "$n" ]]; do
-    ch="${c:i:1}"
-    if [[ "$in_s" -eq 1 ]]; then
-      nopy_literal=1
-      tok+="$ch"
-      if [[ "$ch" == "'" ]]; then
-        in_s=0
-      fi
-      i=$((i + 1))
-      continue
-    fi
-    if [[ "$in_d" -eq 1 ]]; then
-      nopy_literal=1
-      if [[ "$ch" == "\\" ]] && [[ $((i + 1)) -lt "$n" ]]; then
-        nxt="${c:$((i + 1)):1}"
-        tok+="$ch$nxt"
-        i=$((i + 2))
-        continue
-      fi
-      tok+="$ch"
-      if [[ "$ch" == '"' ]]; then
-        in_d=0
-      fi
-      i=$((i + 1))
-      continue
-    fi
-    # <<'EOF' and <<EOF are an operator plus a delimiter, with no space.
-    if [[ -n "$tok" ]]; then
-      if [[ "$tok" == "<<" && "$ch" != "-" ]]; then
-        break
-      fi
-      if [[ "$tok" == "<<-" ]]; then
-        break
-      fi
-      digits="${tok%%<<}"
-      if [[ "$digits" =~ ^[0-9]+$ && "$tok" == "${digits}<<" && "$ch" != "-" ]]; then
-        break
-      fi
-      digits="${tok%%<<-}"
-      if [[ "$digits" =~ ^[0-9]+$ && "$tok" == "${digits}<<-" ]]; then
-        break
-      fi
-    fi
-    case "$ch" in
-      "'")
-        in_s=1
-        nopy_literal=1
-        tok+="$ch"
-        i=$((i + 1))
-        ;;
-      '"')
-        in_d=1
-        nopy_literal=1
-        tok+="$ch"
-        i=$((i + 1))
-        ;;
-      "\\")
-        nopy_literal=1
-        if [[ $((i + 1)) -lt "$n" ]]; then
-          nxt="${c:$((i + 1)):1}"
-          if [[ "$nxt" == $'\n' ]]; then
-            i=$((i + 2))
-          else
-            tok+="$nxt"
-            i=$((i + 2))
-          fi
-        else
-          tok+="$ch"
-          i=$((i + 1))
-        fi
-        ;;
-      " "|"	"|$'\n'|"|"|"&"|";")
-        break
-        ;;
-      *)
-        tok+="$ch"
-        i=$((i + 1))
-        ;;
-    esac
-  done
-  nopy_tok="$tok"
-  nopy_after="${c:i}"
-}
-
-_nopy_is_sep() {
-  # A quoted or escaped ';' is an argument. echo \; gh pr merge 77 does not merge.
-  [[ "${nopy_literal:-0}" == 1 ]] && return 1
-  case "$1" in
-    "||"|"&&"|";"|"|"|"&"|$'\n') return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-_nopy_is_heredoc() {
-  local digits
-  case "$1" in
-    "<<"|"<<-") return 0 ;;
-  esac
-  digits="${1%%<<-}"
-  if [[ "$digits" =~ ^[0-9]+$ && "$1" == "${digits}<<-" ]]; then
-    return 0
-  fi
-  digits="${1%%<<}"
-  if [[ "$digits" =~ ^[0-9]+$ && "$1" == "${digits}<<" ]]; then
-    return 0
-  fi
-  return 1
-}
-
-# Drop a here-document body. nopy_after then starts at the text after the
-# closing delimiter. An unreadable body records nothing.
-_nopy_skip_heredoc() {
-  local op="$1" delim rest line
-  _nopy_take "$nopy_after"
-  delim="$nopy_tok"
-  if [[ "$delim" == \'*\' && ${#delim} -ge 2 ]]; then
-    delim="${delim:1:$((${#delim} - 2))}"
-  elif [[ "$delim" == \"*\" && ${#delim} -ge 2 ]]; then
-    delim="${delim:1:$((${#delim} - 2))}"
-  fi
-  [[ -n "$delim" && "$delim" != *'$'* && "$delim" != *'`'* ]] || return 1
-  rest="$nopy_after"
-  [[ "$rest" == *$'\n'* ]] || return 1
-  rest="${rest#*$'\n'}"
-  while true; do
-    if [[ "$rest" == *$'\n'* ]]; then
-      line="${rest%%$'\n'*}"
-      rest="${rest#*$'\n'}"
-    else
-      line="$rest"
-      rest=""
-    fi
-    if [[ "$op" == *'<<-'* ]]; then
-      while [[ "$line" == $'\t'* ]]; do
-        line="${line#$'\t'}"
-      done
-    fi
-    if [[ "$line" == "$delim" ]]; then
-      # The line after the closing delimiter starts a new command.
-      nopy_after=$'\n'"$rest"
-      return 0
-    fi
-    [[ -n "$rest" ]] || return 1
-  done
-}
-
-# Remember a delimiter. Words after it on the same line are still arguments.
-# The body is consumed when the command's newline arrives.
-_nopy_queue_heredoc() {
-  local op="$1" delim
-  _nopy_take "$nopy_after"
-  delim="$nopy_tok"
-  if [[ "$delim" == \'*\' && ${#delim} -ge 2 ]]; then
-    delim="${delim:1:$((${#delim} - 2))}"
-  elif [[ "$delim" == \"*\" && ${#delim} -ge 2 ]]; then
-    delim="${delim:1:$((${#delim} - 2))}"
-  fi
-  [[ -n "$delim" && "$delim" != *'$'* && "$delim" != *'`'* ]] || return 1
-  nopy_heredoc_queue="${nopy_heredoc_queue}${delim}"$'\t'"${op}"$'\n'
-  return 0
-}
-
-# Consume every queued body, in order, from the text after the command line.
-_nopy_drain_heredocs() {
-  local rest="$1" entry delim op line
-  while [[ -n "$nopy_heredoc_queue" ]]; do
-    entry="${nopy_heredoc_queue%%$'\n'*}"
-    nopy_heredoc_queue="${nopy_heredoc_queue#*$'\n'}"
-    delim="${entry%%$'\t'*}"
-    op="${entry#*$'\t'}"
-    while true; do
-      if [[ "$rest" == *$'\n'* ]]; then
-        line="${rest%%$'\n'*}"
-        rest="${rest#*$'\n'}"
-      else
-        line="$rest"
-        rest=""
-      fi
-      if [[ "$op" == *'<<-'* ]]; then
-        while [[ "$line" == $'\t'* ]]; do
-          line="${line#$'\t'}"
-        done
-      fi
-      if [[ "$line" == "$delim" ]]; then
-        break
-      fi
-      [[ -n "$rest" ]] || return 1
-    done
-  done
-  nopy_after=$'\n'"$rest"
-  return 0
-}
-
-_nopy_command_start() {
-  local c="$1" name val
-  nopy_repo=""
-  nopy_repo_skip=0
-  nopy_cwd_uncertain=0
-  nopy_heredoc_queue=""
-  while [[ -n "$c" ]]; do
-    _nopy_take "$c"
-    [[ -n "$nopy_tok" ]] || break
-    c="$nopy_after"
-    if _nopy_is_sep "$nopy_tok"; then
-      # GH_REPO=other/repo true ; gh pr merge 77 — the assignment belongs to
-      # true, not to the merge.
-      nopy_repo=""
-      nopy_repo_skip=0
-      continue
-    fi
-    case "$nopy_tok" in
-      if|then|elif|else|while|until|do|time|"!")
-        continue
-        ;;
-    esac
-    if [[ "$nopy_tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-      name="${nopy_tok%%=*}"
-      val="${nopy_tok#*=}"
-      if [[ "$name" == "GH_REPO" ]]; then
-        if [[ "$val" == *'$'* || "$val" == *'`'* || "$val" == *"'"* || "$val" == *'"'* || ! "$val" =~ ^([A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-          nopy_repo=""
-          nopy_repo_skip=1
-        else
-          nopy_repo="$val"
-        fi
-      fi
-      continue
-    fi
-    if [[ "$nopy_tok" == "command" || "$nopy_tok" == "builtin" ]]; then
-      # `command cd` and `builtin cd` are still directory changes.
-      continue
-    fi
-    if [[ "$nopy_tok" == "cd" || "$nopy_tok" == "pushd" ]]; then
-      # The payload directory is not the directory gh will use.
-      nopy_cwd_uncertain=1
-    fi
-    if [[ "$nopy_tok" == "gh" || "$nopy_tok" == */gh ]]; then
-      printf 'skip=%s\trepo=%s\tcwd=%s\n%s\n' "$nopy_repo_skip" "$nopy_repo" "$nopy_cwd_uncertain" "$nopy_here"
-      return 0
-    fi
-    while [[ -n "$c" ]]; do
-      _nopy_take "$c"
-      if [[ -z "$nopy_tok" ]]; then
-        c="$nopy_here"
-        break
-      fi
-      if _nopy_is_sep "$nopy_tok"; then
-        if [[ "$nopy_tok" == $'\n' && -n "$nopy_heredoc_queue" ]]; then
-          if ! _nopy_drain_heredocs "$nopy_after"; then
-            printf 'skip=1\trepo=\tcwd=0\n\n'
-            return 0
-          fi
-          c="$nopy_after"
-          break
-        fi
-        c="$nopy_here"
-        break
-      fi
-      if _nopy_is_heredoc "$nopy_tok"; then
-        if ! _nopy_queue_heredoc "$nopy_tok"; then
-          printf 'skip=1\trepo=\tcwd=0\n\n'
-          return 0
-        fi
-        c="$nopy_after"
-        continue
-      fi
-      c="$nopy_after"
-    done
-  done
-  printf 'skip=%s\trepo=%s\tcwd=%s\n\n' "$nopy_repo_skip" "$nopy_repo" "$nopy_cwd_uncertain"
-}
-
-# Command substitution cannot publish GH_REPO, so the metadata line is copied
-# back into this shell before the caller reads it.
-_nopy_load() {
-  local out meta
-  out=$(_nopy_command_start "$1")
-  meta=${out%%$'\n'*}
-  nopy_merge=${out#*$'\n'}
-  nopy_repo_skip=${meta#skip=}
-  nopy_repo_skip=${nopy_repo_skip%%$'\t'*}
-  nopy_repo=${meta#*$'\trepo='}
-  nopy_repo=${nopy_repo%%$'\t'*}
-  nopy_cwd=${meta#*$'\tcwd='}
-}
-
 input=$(cat)
 
 command=$(echo "$input" | jq -r '.tool_input.command')
@@ -422,266 +60,30 @@ record_merged_issue() {
   # this hook runs, so that implicit path records nothing.
   if command -v python3 >/dev/null 2>&1; then
     parsed=$(python3 - "$command" 2>/dev/null <<'PY'
-import re, sys
+import re, shlex, sys
 
 command = sys.argv[1] if len(sys.argv) > 1 else ""
-
-def tokenize(text):
-    """Words plus whether each word was entirely quoted.
-
-    Adjacent quoted and unquoted fragments are one shell word, so
-    --body="Release notes" stays one option. A quoted '|' is an argument.
-    An unquoted | is a command boundary. A digit run glued to > is one
-    redirection, so 2>file is not a second selector.
-    """
-    out = []
-    i = 0
-    n = len(text)
-    buf = []
-    buf_quoted = None
-    buf_saw_quoted = False
-    pending = []
-
-    def flush():
-        nonlocal buf_quoted, buf_saw_quoted
-        if buf:
-            out.append(("".join(buf), buf_quoted is True))
-            del buf[:]
-            buf_quoted = None
-            buf_saw_quoted = False
-
-    def read_heredoc_delim():
-        """The delimiter word only. Later words on the line stay arguments."""
-        nonlocal i
-        while i < n and text[i] in " \t":
-            i += 1
-        if i >= n or text[i] == "\n" or text[i] in ";&|<>":
-            return None
-        delim = []
-        while i < n and text[i] not in " \t\n;&|<>":
-            c = text[i]
-            if c in ("'", '"'):
-                quote = c
-                i += 1
-                while i < n and text[i] != quote:
-                    if text[i] == "\\" and quote != "'" and i + 1 < n:
-                        delim.append(text[i + 1])
-                        i += 2
-                        continue
-                    delim.append(text[i])
-                    i += 1
-                if i >= n or text[i] != quote:
-                    return None
-                i += 1
-                continue
-            if c == "\\" and i + 1 < n:
-                delim.append(text[i + 1])
-                i += 2
-                continue
-            delim.append(c)
-            i += 1
-        word = "".join(delim)
-        if not word or "$" in word or "`" in word:
-            return None
-        return word
-
-    def consume_heredoc_body(word, strip_tabs):
-        """Skip one body. A second here-document is not shell text."""
-        nonlocal i
-        while i < n:
-            end = text.find("\n", i)
-            if end < 0:
-                line = text[i:]
-                i = n
-            else:
-                line = text[i:end]
-                i = end + 1
-            if strip_tabs:
-                line = line.lstrip("\t")
-            if line == word:
-                return True
-        return False
-
-    def drain_heredocs():
-        nonlocal pending
-        for word, strip_tabs in pending:
-            if not consume_heredoc_body(word, strip_tabs):
-                return False
-        pending = []
-        return True
-
-    def add(fragment, was_quoted):
-        nonlocal buf_quoted, buf_saw_quoted
-        buf.append(fragment)
-        if was_quoted:
-            buf_saw_quoted = True
-        if buf_quoted is None:
-            buf_quoted = was_quoted
-        elif not was_quoted:
-            buf_quoted = False
-
-    while i < n:
-        ch = text[i]
-        if ch in ("'", '"'):
-            quote = ch
-            i += 1
-            quoted_chars = []
-            while i < n:
-                c = text[i]
-                if c == quote:
-                    i += 1
-                    break
-                if c == "\\" and quote != "'" and i + 1 < n:
-                    quoted_chars.append(text[i + 1])
-                    i += 2
-                    continue
-                quoted_chars.append(c)
-                i += 1
-            add("".join(quoted_chars), True)
-            continue
-        if ch == "\\" and i + 1 < n and text[i + 1] == "\n":
-            i += 2
-            continue
-        if ch == "\n":
-            flush()
-            i += 1
-            if pending and not drain_heredocs():
-                raise RuntimeError("unsupported here-document")
-            out.append((";", False))
-            continue
-        if ch.isspace():
-            flush()
-            i += 1
-            continue
-        # A word-initial # comments out the rest of the line. Quoted # is
-        # handled above, and # glued to a word is not a comment.
-        if ch == "#" and not buf:
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if text.startswith("||", i) or text.startswith("&&", i):
-            flush()
-            out.append((text[i:i + 2], False))
-            i += 2
-            continue
-        redir = None
-        if text.startswith("<<-", i):
-            redir = "<<-"
-        elif text.startswith(">>", i) or text.startswith("<<", i) or text.startswith(">&", i) or text.startswith("<&", i) or text.startswith("&>", i):
-            redir = text[i:i + 2]
-        elif ch in "<>":
-            redir = ch
-        if redir is not None:
-            # A quoted digit is an argument, not an IO number. '77'>file and
-            # 7'7'>file both select 77. 2>&1 stays a redirection.
-            if buf and buf_quoted is False and not buf_saw_quoted and all(c.isdigit() for c in buf):
-                add(redir, False)
-                i += len(redir)
-                flush()
-            else:
-                flush()
-                out.append((redir, False))
-                i += len(redir)
-            if "<<" in redir:
-                word = read_heredoc_delim()
-                if word is None:
-                    raise RuntimeError("unsupported here-document")
-                strip_tabs = redir.lstrip("0123456789").startswith("<<-")
-                pending.append((word, strip_tabs))
-            continue
-        if ch in ";&|":
-            flush()
-            out.append((ch, False))
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            # An escaped separator is an argument. echo \; gh does not merge.
-            add(text[i + 1], True)
-            i += 2
-            continue
-        add(ch, False)
-        i += 1
-    flush()
-    if pending and not drain_heredocs():
-        raise RuntimeError("unsupported here-document")
-    return out
-
 try:
-    lexed = tokenize(command)
-except Exception:
+    tokens = shlex.split(command, posix=True)
+except ValueError:
     sys.stdout.write("status=skip\n")
     raise SystemExit(0)
-tokens = [item[0] for item in lexed]
-quoted = [item[1] for item in lexed]
 
 separators = {"&&", "||", ";", "|", "&"}
-# Words that begin a command, so `if gh pr merge` is still a merge.
-introducers = separators | {
-    "if", "then", "elif", "else", "while", "until", "do", "time", "!",
-    "{", "}", "(", ")",
-}
-redirect_re = re.compile(r"^(?:[0-9]*(?:>>|<<|>&|<&|[<>])|&[<>])$")
-duration_re = re.compile(r"^[0-9]+(?:\.[0-9]+)?[smhd]?$")
+redirect_re = re.compile(r"^[0-9]*[<>]")
 
-def is_stop(i):
-    if quoted[i]:
-        return False
-    return tokens[i] in separators
-
-def is_redirect(i):
-    if quoted[i]:
-        return False
-    return redirect_re.match(tokens[i]) is not None
-
-def unsafe_at(i):
-    if quoted[i]:
-        return False
-    return unsafe(tokens[i])
-
-def is_assignment(tok):
-    return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) is not None
-
-def is_gh(tok):
-    return tok == "gh" or tok.endswith("/gh")
-
-def command_boundary(i):
-    """True when token i is where a command word can start.
-
-    `if` and an assignment count only in that position, so `echo if gh pr
-    merge 77` does not see a merge. `if gh pr merge 77; then` still does.
-    """
-    at = True
-    reserved = {"if", "then", "elif", "else", "while", "until", "do", "time", "!", "{", "}", "(", ")"}
-    for k in range(i):
-        if not quoted[k] and tokens[k] in separators:
-            at = True
-            continue
-        if at and not quoted[k] and (tokens[k] in reserved or is_assignment(tokens[k])):
-            continue
-        at = False
-    return at
-
-def wrapper_command(i):
-    """True for `timeout 60 gh` and `timeout --foreground 60 gh`."""
-    j = i - 1
-    if j >= 0 and duration_re.match(tokens[j]):
-        j -= 1
-    while j >= 0 and tokens[j].startswith("-") and tokens[j] != "-":
-        j -= 1
-    return j >= 0 and tokens[j] == "timeout" and command_boundary(j)
+def is_stop(tok):
+    return tok in separators or redirect_re.match(tok) is not None
 
 start = None
-gh_at = None
 for i, tok in enumerate(tokens):
     if (
-        is_gh(tok)
-        and not quoted[i]
+        tok == "gh"
         and i + 2 < len(tokens)
         and tokens[i + 1] == "pr"
         and tokens[i + 2] == "merge"
-        and (command_boundary(i) or wrapper_command(i))
+        and (i == 0 or tokens[i - 1] in separators)
     ):
-        gh_at = i
         start = i + 3
         break
 if start is None:
@@ -707,37 +109,14 @@ BOOLS = {
 }
 NUMBER_RE = re.compile(r"^[1-9][0-9]*$")
 URL_RE = re.compile(r"^https://[^/\s]+/.+/pull/([1-9][0-9]*)(?:[/?#].*)?$")
-BRANCH_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9._+/-]*$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 REPO_RE = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 def unsafe(tok):
     return ("$" in tok) or ("`" in tok) or ("\n" in tok)
 
-# GH_REPO=other/repo gh pr merge 77 selects that repository. A value this
-# parser cannot trust (empty, expanded, or not a repo) skips the record.
-# Other assignments, such as GH_PROMPT_DISABLED=1, stay prefixes only.
-repo_from_env = ""
-k = gh_at - 1
-while k >= 0:
-    prev = tokens[k]
-    if is_assignment(prev) and not quoted[k]:
-        name, _, val = prev.partition("=")
-        if name == "GH_REPO":
-            if unsafe(val) or not REPO_RE.match(val or ""):
-                sys.stdout.write("status=skip\n")
-                raise SystemExit(0)
-            repo_from_env = val
-            break
-        k -= 1
-        continue
-    if prev == "timeout" or duration_re.match(prev) or (prev.startswith("-") and prev != "-"):
-        k -= 1
-        continue
-    break
-
 repo = ""
 delete_branch = False
-help_flag = False
 selector = ""
 kind = ""
 seen = False
@@ -761,107 +140,59 @@ def take_selector(tok):
         else:
             ambiguous = True
 
-def bool_value(attached):
-    if attached is None or attached == "" or attached.lower() in ("true", "1"):
-        return True
-    if attached.lower() in ("false", "0"):
-        return False
-    return None
-
-def apply_flag(name, attached, consume_next):
-    """Record one flag. consume_next is true when the value is the next word."""
-    global delete_branch, help_flag, repo, ambiguous, j
-    if name in ("--delete-branch", "-d"):
-        val = bool_value(attached)
-        if val is None:
-            ambiguous = True
-            return
-        delete_branch = val
-    if name in ("--help", "-h"):
-        val = True if attached is None else bool_value(attached)
-        if val is None:
-            ambiguous = True
-            return
-        help_flag = val
-    if name in TAKES:
-        if attached is None:
-            j += 1
-            if j >= len(tokens) or is_stop(j) or is_redirect(j):
-                ambiguous = True
-                return
-            attached = tokens[j]
-            if unsafe_at(j):
-                ambiguous = True
-                return
-            consume_next = True
-        if TAKES[name] == "repo":
-            if not REPO_RE.match(attached or ""):
-                ambiguous = True
-                return
-            repo = attached
-    elif name not in BOOLS and name not in ("--help", "-h", "--delete-branch", "-d"):
-        ambiguous = True
-    if consume_next:
-        return
-    return
-
 while j < len(tokens):
     tok = tokens[j]
-    if is_redirect(j):
-        # A here-document body was removed while tokenizing. It has no
-        # target word left in the token list.
-        if "<<" in tok:
-            j += 1
-            continue
-        j += 1
-        if j >= len(tokens) or is_stop(j) or is_redirect(j):
-            ambiguous = True
-            break
-        j += 1
-        continue
-    if is_stop(j) or unsafe_at(j):
-        if unsafe_at(j):
+    if is_stop(tok) or unsafe(tok):
+        if unsafe(tok):
             ambiguous = True
         break
-    if tok == "--" and not quoted[j]:
+    if tok == "--":
         j += 1
-        while j < len(tokens) and not is_stop(j):
-            if unsafe_at(j):
+        while j < len(tokens) and not is_stop(tokens[j]):
+            if unsafe(tokens[j]):
                 ambiguous = True
                 break
             take_selector(tokens[j])
             j += 1
         break
-    if tok.startswith("-") and tok != "-" and not quoted[j]:
+    if tok.startswith("-") and tok != "-":
         if tok.startswith("--"):
             name, eq, val = tok.partition("=")
             attached = val if eq else None
-            apply_flag(name, attached, False)
-            if ambiguous:
-                break
         else:
-            cluster = tok[1:]
-            while cluster and not ambiguous:
-                name = "-" + cluster[0]
-                cluster = cluster[1:]
-                attached = None
-                if cluster.startswith("="):
-                    attached = cluster[1:]
-                    cluster = ""
-                elif name in TAKES and cluster:
-                    attached = cluster
-                    cluster = ""
-                apply_flag(name, attached, False)
+            name = tok[:2]
+            rest = tok[2:]
+            if rest.startswith("="):
+                rest = rest[1:]
+            attached = rest if rest else None
+        if name in ("--delete-branch", "-d"):
+            delete_branch = True
+        if name in TAKES:
+            if attached is None:
+                j += 1
+                if j >= len(tokens) or is_stop(tokens[j]) or tokens[j].startswith("-"):
+                    ambiguous = True
+                    break
+                attached = tokens[j]
+                if unsafe(attached):
+                    ambiguous = True
+                    break
+            if TAKES[name] == "repo":
+                if not REPO_RE.match(attached or ""):
+                    ambiguous = True
+                    break
+                repo = attached
+        elif name not in BOOLS:
+            ambiguous = True
+            break
         j += 1
         continue
     take_selector(tok)
     j += 1
 
-if ambiguous or (seen and not kind) or help_flag:
+if ambiguous or (seen and not kind):
     sys.stdout.write("status=skip\n")
     raise SystemExit(0)
-if not repo and repo_from_env:
-    repo = repo_from_env
 
 if not seen:
     kind = "implicit"
@@ -873,27 +204,6 @@ elif kind == "url":
     expect = URL_RE.match(selector).group(1)
 else:
     expect = ""
-
-def cwd_uncertain():
-    """True when a cd or pushd before gh makes the payload directory wrong."""
-    at = True
-    reserved = {"if", "then", "elif", "else", "while", "until", "do", "time", "!", "{", "}", "(", ")"}
-    for k in range(gh_at):
-        if not quoted[k] and tokens[k] in separators:
-            at = True
-            continue
-        if at and not quoted[k] and tokens[k] in ("command", "builtin"):
-            continue
-        if at and not quoted[k] and tokens[k] in ("cd", "pushd"):
-            return True
-        if at and not quoted[k] and (tokens[k] in reserved or is_assignment(tokens[k])):
-            continue
-        at = False
-    return False
-
-if kind in ("number", "branch", "implicit") and not repo and cwd_uncertain():
-    sys.stdout.write("status=skip\n")
-    raise SystemExit(0)
 
 sys.stdout.write(
     "status=ok\nkind=%s\nselector=%s\nexpect=%s\nrepo=%s\ndelete_branch=%s\n"
@@ -911,31 +221,18 @@ PY
         delete_branch=*) delete_branch="${line#delete_branch=}" ;;
       esac
     done <<<"$parsed"
-  elif _nopy_load "$command" && [[ "$nopy_repo_skip" == 0 ]] && [[ "${nopy_cwd:-0}" != 1 ]] && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
-    # No Python: only a merge that starts a command. `echo gh pr merge 77`
-    # does not. A bare number, or one that ends the command (`77||true`),
-    # counts. `77-fix` is a branch. `77 --repo other/repo` belongs to that
-    # repository, which this fallback cannot name, so it records nothing.
-    # GH_REPO is forwarded when it is a plain owner/repo, and skipped when
-    # it is not, so a checkout pull request is not recorded in its place.
-    suffix="${BASH_REMATCH[3]}"
-    # Spaces and tabs only. A newline is the next command, not more arguments.
-    trimmed="${suffix#"${suffix%%[![:blank:]]*}"}"
-    case "$trimmed" in
-      ""|"||"*|"&&"*|";"*|"|"*|"&"*|$'\n'*)
-        parse_status="ok"
-        kind="number"
-        selector="${BASH_REMATCH[2]}"
-        expect="$selector"
-        repo_arg="$nopy_repo"
-        ;;
-    esac
-  elif _nopy_load "$command" && [[ "$nopy_repo_skip" == 0 ]] && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+(https://[^[:space:]]+/pull/([1-9][0-9]*))($|[[:space:]]) ]]; then
+  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*) ]]; then
+    # No Python: only the historical "number immediately after merge" form.
+    # Anything else is skipped rather than guessed from the cwd branch.
+    parse_status="ok"
+    kind="number"
+    selector="${BASH_REMATCH[1]}"
+    expect="$selector"
+  elif [[ "$command" =~ https://[^[:space:]]+/pull/([1-9][0-9]+) ]]; then
     parse_status="ok"
     kind="url"
-    selector="${BASH_REMATCH[2]}"
-    expect="${BASH_REMATCH[3]}"
-    repo_arg="$nopy_repo"
+    expect="${BASH_REMATCH[1]}"
+    selector="${BASH_REMATCH[0]}"
   fi
   [[ "$parse_status" == "ok" ]] || return 0
   if [[ "$kind" == "implicit" && "$delete_branch" == "1" ]]; then
