@@ -221,6 +221,11 @@
         "hooks": [
           {
             "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/standing-order-guard.sh",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/human-queue-capture.sh",
             "timeout": 15
           }
@@ -373,6 +378,15 @@
           {
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/dev-server-sweep-hook.sh --report",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/standing-order-due.sh",
             "timeout": 10
           }
         ]
