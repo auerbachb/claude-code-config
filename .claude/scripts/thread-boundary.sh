@@ -987,6 +987,33 @@ _drop_held_lock() {
   exec 8<&-
 }
 
+# Exchange the lock only while this process still owns the gate and the
+# public lock is still the dead pid we checked. A gate moved aside after
+# that check must not take the live owner off the public path.
+_exchange_lock_if_gate() {
+  local hold="$1" lock="$2" gate="$3" pid="$4"
+  [[ "$(lock_pid "$gate")" == "$$" ]] || return 1
+  [[ "$(lock_pid "$lock")" == "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null && return 1
+  _exchange_dirs "$hold" "$lock"
+}
+
+# Delete the aside only when it is still the dead directory. If a displaced
+# restorer swapped the live owner onto this path, put that owner back.
+_finish_dead_hold() {
+  local hold="$1" lock="$2" pid="$3"
+  if [[ "$(lock_pid "$hold")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+    rm -rf "$hold" 2>/dev/null || true
+    return 0
+  fi
+  if [[ "$(lock_pid "$lock")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+    _exchange_dirs "$hold" "$lock" || true
+    if [[ "$(lock_pid "$hold")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+      rm -rf "$hold" 2>/dev/null || true
+    fi
+  fi
+}
+
 # A reclaimer that dies after exchanging a lock leaves its pid on the public
 # path and the previous directory at $lock.hold.<pid>-*. If that directory is
 # still a live owner, put it back. A dead aside is left for normal reclaim.
@@ -1058,7 +1085,11 @@ _restore_abandoned_exchange() {
       _release_ours "$gate" "$gnonce"
       return 1
     fi
-    if ! _exchange_dirs "$hold" "$lock"; then
+    # After those checks, before the lock exchange. A gate release can
+    # move this gate aside during the pause. The exchange re-reads the
+    # gate and does not run when it is no longer ours.
+    _test_wait_release "${THREAD_BOUNDARY_RESTORE_COMMIT_WAIT:-}" "${lock}.restore-commit-holding.$$"
+    if ! _exchange_lock_if_gate "$hold" "$lock" "$gate" "$pid"; then
       _release_ours "$gate" "$gnonce"
       return 1
     fi
@@ -1072,7 +1103,10 @@ _restore_abandoned_exchange() {
     aside=$(lock_pid "$hold")
     pub=$(lock_pid "$lock")
     if [[ "$aside" == "$pid" && "$(lock_pid "$hold")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
-      rm -rf "$hold" 2>/dev/null || true
+      # After the decision to delete, before the delete. Another restorer
+      # can exchange the live owner onto this path during the pause.
+      _test_wait_release "${THREAD_BOUNDARY_RESTORE_DELETE_WAIT:-}" "${lock}.restore-delete-holding.$$"
+      _finish_dead_hold "$hold" "$lock" "$pid"
       _release_ours "$gate" "$gnonce"
       return 0
     fi

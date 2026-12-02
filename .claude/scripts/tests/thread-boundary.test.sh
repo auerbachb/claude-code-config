@@ -1552,6 +1552,114 @@ done
 kill "$restorer" 2>/dev/null || true
 wait "$restorer" 2>/dev/null || true
 
+# A third restorer creates the public gate and passes its lock checks.
+# The first restorer then exchanges that gate aside. The third restorer
+# must not exchange the lock, and the live aside must stay.
+sid="reclaim-restore-displace"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+printf '%s\n' keep >"$lockdir.hold.999999-1/owner-mark"
+THREAD_BOUNDARY_RESTORE_EXCHANGE_WAIT=1 THREAD_BOUNDARY_RELEASE_OURS_WAIT=1 \
+  THREAD_BOUNDARY_RELEASE_MV_WAIT=1 THREAD_BOUNDARY_RELEASE_RESTORE_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 105 >/dev/null &
+restorer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.restore-exchange-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-exchange-holding.$restorer" ]] || fail "displace restorer did not pause before the lock exchange"
+printf '%s\n' "$$" >"$lockdir/pid"
+: >"$lockdir.restore-exchange-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore.release-ours-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore.release-ours-holding.$restorer" ]] || fail "displace restorer did not reach gate release"
+: >"$lockdir.restore.release-ours-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore.release-mv-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore.release-mv-holding.$restorer" ]] || fail "displace restorer did not pause before the move"
+mkdir -p "$lockdir.sentinel"
+printf '%s\n' sentinel >"$lockdir.sentinel/pid"
+printf '%s\n' keep >"$lockdir.sentinel/keep"
+python3 -c 'import ctypes, os, sys
+src, dest = sys.argv[1:]
+libc = ctypes.CDLL(None, use_errno=True)
+fn = libc.renameat2
+fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+raise SystemExit(0 if fn(-100, os.fsencode(src), -100, os.fsencode(dest), 2) == 0 else 1)' \
+  "$lockdir.sentinel" "$lockdir.restore"
+: >"$lockdir.restore.release-mv-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore.release-restore-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore.release-restore-holding.$restorer" ]] || fail "displace restorer did not pause before restoration"
+printf '%s\n' 999999 >"$lockdir/pid"
+THREAD_BOUNDARY_RESTORE_COMMIT_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 106 >/dev/null &
+third=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.restore-commit-holding.$third" && "$(sed -n '1p' "$lockdir.restore/pid" 2>/dev/null || true)" == "$third" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-commit-holding.$third" ]] || fail "third restorer did not pause after its lock checks"
+[[ "$(sed -n '1p' "$lockdir.restore/pid" 2>/dev/null || true)" == "$third" ]] \
+  || fail "third restorer did not own the gate after its lock checks"
+: >"$lockdir.restore.release-restore-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore/keep" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore/keep" ]] || fail "displaced gate was not put back on the public path"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "third restorer exchanged the lock while its gate was still public"
+: >"$lockdir.restore-commit-holding.$third.release"
+sleep 0.3
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "displaced restorer exchanged the lock: $(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)"
+[[ -f "$lockdir.hold.999999-1/owner-mark" ]] || fail "displaced restorer deleted the live aside"
+kill "$restorer" "$third" 2>/dev/null || true
+wait "$restorer" 2>/dev/null || true
+wait "$third" 2>/dev/null || true
+
+# After the delete decision, another restorer can swap the live owner onto
+# the aside path. Cleanup must put that owner back and must not delete it.
+sid="reclaim-restore-delete"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+printf '%s\n' keep >"$lockdir.hold.999999-1/owner-mark"
+THREAD_BOUNDARY_RESTORE_DELETE_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 107 >/dev/null &
+restorer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.restore-delete-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-delete-holding.$restorer" ]] || fail "restorer did not pause before deleting the aside"
+[[ -f "$lockdir/owner-mark" ]] || fail "restorer did not put the live owner on the public path before the delete"
+python3 -c 'import ctypes, os, sys
+src, dest = sys.argv[1:]
+libc = ctypes.CDLL(None, use_errno=True)
+fn = libc.renameat2
+fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+raise SystemExit(0 if fn(-100, os.fsencode(src), -100, os.fsencode(dest), 2) == 0 else 1)' \
+  "$lockdir" "$lockdir.hold.999999-1"
+: >"$lockdir.restore-delete-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir/owner-mark" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir/owner-mark" ]] || fail "cleanup deleted the live owner after it was swapped onto the aside"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "cleanup left the live owner off the public path"
+kill "$restorer" 2>/dev/null || true
+wait "$restorer" 2>/dev/null || true
+
 # A test wait that nobody releases must fail the process. acquire's command
 # substitution would otherwise turn that exit into success.
 sid="wait-timeout"
