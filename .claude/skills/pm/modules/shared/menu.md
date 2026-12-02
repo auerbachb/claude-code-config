@@ -7,7 +7,7 @@ Route `shared:menu`. Walk the operator through `/pm`'s options as menus, print t
 
 **Never entered by:** a day tick, a probe wake, resume recovery, or any internal `--tick`, `--probe-wake` or `--day-generation` form; or a `menu` that is not the exact first token (`/pm improve the menu rendering` is a goal). SKILL.md's gate enforces this before loading the module.
 
-**Guard (every menu call).** Open a menu only when `AskUserQuestion` is available and `unattended.sh is-active` (installed-first, via Step 0's `resolve_script`) exits non-zero. A missing question tool, an active unattended mode, or a guard that cannot be established prints the cheat sheet below and stops: start nothing, apply no defaults, take no partial answers. If a hook denies a menu and records the question, print its human-queue receipt exactly and stop. Do not reopen the guide from a queue wake.
+**Guard (every menu call).** Open a menu only when `AskUserQuestion` is available and `unattended.sh is-active` (installed-first, via Step 0's `resolve_script`) exits 1 with empty stderr (any other exit, or any stderr such as a missing `jq`, leaves the away state unknown, never inactive). A missing question tool, an active unattended mode, or a guard that cannot be established prints the cheat sheet below and stops: start nothing, apply no defaults, take no partial answers. If a hook denies a menu and records the question, print its human-queue receipt exactly and stop. Do not reopen the guide from a queue wake.
 
 **Cheat sheet** (one line per option, exact spelling):
 
@@ -33,7 +33,7 @@ refresh config            whole remainder: refresh the PM config (cold start onl
 Ask both in one call. Then, knowing the run type, ask extras in a second call so a combination the parser rejects is never offered:
 
 3. Extras, multi-select: `Skip cleanup`, `Run mode`, and `Lane` only when the run type is Day. A skipped group wins over any other pick in it.
-4. Goal, single-select: `None (Recommended)`, `Business goal`, and `Refresh config` only when the run type is Rank once. Refresh and a goal are mutually exclusive (refresh is the whole remainder), and refresh is cold-start only, so Resume, Epic and Day are never offered it.
+4. Goal, single-select: `None (Recommended)`, `Business goal`, and `Refresh config` only when the run type is Rank once and the time shape is None (Away declares unattended mode before a refresh could be confirmed). Refresh and a goal are mutually exclusive (refresh is the whole remainder), and refresh is cold-start only, so Resume, Epic and Day are never offered it.
 
 **Round two.** Ask only for values the chosen options need, using the menu's built-in Other field for text:
 
