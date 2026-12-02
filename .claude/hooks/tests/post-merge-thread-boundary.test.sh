@@ -259,6 +259,9 @@ grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "redirect hid --repo: $
 merge_case newline-later $'echo ready\ngh pr merge 77' 2700 77
 merge_case newline-after $'gh pr merge 77\necho done' 2700 77
 merge_case cd-relative $'cd /tmp && gh pr merge 77' "" ""
+merge_case cd-command $'command cd /tmp && gh pr merge 77' "" ""
+merge_case cd-builtin $'builtin cd /tmp && gh pr merge 77' "" ""
+merge_case cd-command-repo $'command cd /tmp && gh pr merge -R other/repo 77' 2700 77
 : >"$GH_CALLS"
 merge_case cd-explicit $'cd /tmp && gh pr merge -R other/repo 77' 2700 77
 grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "cd hid an explicit repo: $(cat "$GH_CALLS")"
@@ -365,6 +368,8 @@ merge_case nopy-heredoc-multi $'cat <<\'FIRST\' <<\'SECOND\'\nfirst body\nFIRST\
 merge_case nopy-heredoc-multi-then $'cat <<\'FIRST\' <<\'SECOND\'\nfirst body\nFIRST\ngh pr merge 77\nSECOND\ngh pr merge 61' 6100 61
 merge_case nopy-newline-after $'gh pr merge 77\necho done' 2700 77
 merge_case nopy-cd $'cd /tmp && gh pr merge 77' "" ""
+merge_case nopy-command-cd $'command cd /tmp && gh pr merge 77' "" ""
+merge_case nopy-builtin-cd $'builtin cd /tmp && gh pr merge 77' "" ""
 PATH="$saved_path"
 
 printf '%s\n' "ok   — post-merge thread boundary"

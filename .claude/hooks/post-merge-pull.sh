@@ -320,6 +320,10 @@ _nopy_command_start() {
       fi
       continue
     fi
+    if [[ "$nopy_tok" == "command" || "$nopy_tok" == "builtin" ]]; then
+      # `command cd` and `builtin cd` are still directory changes.
+      continue
+    fi
     if [[ "$nopy_tok" == "cd" || "$nopy_tok" == "pushd" ]]; then
       # The payload directory is not the directory gh will use.
       nopy_cwd_uncertain=1
@@ -877,6 +881,8 @@ def cwd_uncertain():
     for k in range(gh_at):
         if not quoted[k] and tokens[k] in separators:
             at = True
+            continue
+        if at and not quoted[k] and tokens[k] in ("command", "builtin"):
             continue
         if at and not quoted[k] and tokens[k] in ("cd", "pushd"):
             return True

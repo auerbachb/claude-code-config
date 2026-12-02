@@ -703,6 +703,35 @@ kill -0 "$waiter" 2>/dev/null || fail "restored lock was taken after the reclaim
 kill "$waiter" 2>/dev/null || true
 wait "$waiter" 2>/dev/null || true
 
+# Two waiters see the same dead placeholder and the same live aside. The
+# second must not exchange the restored lock away while the first is paused.
+sid="reclaim-restore-race"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+THREAD_BOUNDARY_RESTORE_GATE_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 55 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore-gate-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-gate-holding" ]] || fail "first restorer did not take the restore gate"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "restore exchanged before the second waiter could arrive"
+"$SCRIPT" note-merge --session "$sid" --issue 56 >/dev/null &
+second=$!
+sleep 1
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "second restorer changed the lock while the gate was held"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a restorer recorded a merge over the live owner"
+wait "$first" || fail "first restorer failed"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "cleanup deleted the restored owner"
+kill "$second" 2>/dev/null || true
+wait "$second" 2>/dev/null || true
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "second restorer recorded a merge"
+
 # Publish failed, and the fd and nonce checks have passed. A replacement
 # installed before the exchange must keep its pid.
 sid="reclaim-drop-after"
@@ -716,21 +745,17 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
 done
 [[ -f "$lockdir.drop-after-holding" ]] || fail "failed acquire did not pause after its checks"
 python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
-THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=10 "$SCRIPT" note-merge --session "$sid" --issue 50 >/dev/null &
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=20 "$SCRIPT" note-merge --session "$sid" --issue 50 >/dev/null &
 reclaimer=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
   [[ -f "$lockdir.held-holding" ]] && break
   sleep 0.05
 done
 [[ -f "$lockdir.held-holding" ]] || fail "reclaimer did not hold the lock during cleanup"
-[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
-  || fail "cleanup exchanged away the replacement before the owner resumed"
-sleep 4
+wait "$owner" || fail "cleanup owner did not finish"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
   || fail "cleanup removed the replacement lock"
 [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "cleanup owner recorded a merge"
-kill "$owner" 2>/dev/null || true
-wait "$owner" 2>/dev/null || true
 wait "$reclaimer" || fail "replacement holder after cleanup failed"
 jq -e '.last_merged_issue == 50' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "cleanup replacement recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
@@ -770,18 +795,16 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
 done
 [[ -f "$lockdir.drop-exchanged-holding" ]] || fail "cleanup did not pause after the exchange"
 python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
-THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=15 "$SCRIPT" note-merge --session "$sid" --issue 53 >/dev/null &
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=20 "$SCRIPT" note-merge --session "$sid" --issue 53 >/dev/null &
 reclaimer=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
   [[ -f "$lockdir.held-holding" ]] && break
   sleep 0.05
 done
 [[ -f "$lockdir.held-holding" ]] || fail "reclaimer did not take the placeholder"
-sleep 2
+wait "$owner" || fail "exchange-pause owner did not finish"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
   || fail "cleanup deleted the lock published during the exchange pause"
-kill "$owner" 2>/dev/null || true
-wait "$owner" 2>/dev/null || true
 wait "$reclaimer" || fail "replacement holder after the exchange pause failed"
 jq -e '.last_merged_issue == 53' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "exchange-pause replacement recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"

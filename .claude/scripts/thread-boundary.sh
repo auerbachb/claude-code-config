@@ -572,11 +572,23 @@ _retire_if_same() {
 }
 
 # Swap a placeholder back, then delete it only when it is still ours.
-# A directory acquired after the first exchange stays on the public path.
+# Exchange only while the public path is still that placeholder. Two live
+# directories are not swapped, so a lock acquired on the public path stays there.
 _rollback_placeholder() {
-  local hold="$1" dir="$2" mark="$3" now tries
+  local hold="$1" dir="$2" mark="$3" now pub tries
   tries=0
   while true; do
+    now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
+    now=${now//$'\r'/}
+    pub=$(sed -n '1p' "$dir/pid" 2>/dev/null || true)
+    pub=${pub//$'\r'/}
+    if [[ "$now" == "$mark" ]]; then
+      rm -rf "$hold" 2>/dev/null || true
+      return 0
+    fi
+    if [[ "$pub" != "$mark" ]]; then
+      return 1
+    fi
     if ! _exchange_dirs "$hold" "$dir"; then
       tries=$((tries + 1))
       if [[ "$tries" -gt 40 ]]; then
@@ -585,17 +597,10 @@ _rollback_placeholder() {
       sleep 0.05
       continue
     fi
-    now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
-    now=${now//$'\r'/}
-    if [[ "$now" == "$mark" ]]; then
-      rm -rf "$hold" 2>/dev/null || true
-      return 0
-    fi
     tries=$((tries + 1))
     if [[ "$tries" -gt 40 ]]; then
       return 1
     fi
-    sleep 0.05
   done
 }
 
@@ -814,18 +819,48 @@ _drop_held_lock() {
 # path and the previous directory at $lock.hold.<pid>-*. If that directory is
 # still a live owner, put it back. A dead aside is left for normal reclaim.
 _restore_abandoned_exchange() {
-  local lock="$1" pid hold
+  local lock="$1" pid hold gate aside pub
   pid=$(lock_pid "$lock")
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   kill -0 "$pid" 2>/dev/null && return 1
+  # One restorer exchanges and deletes. A second exchange would put the live
+  # lock aside again, and the first cleanup could then delete it.
+  gate="${lock}.restore"
+  if ! mkdir "$gate" 2>/dev/null; then
+    return 1
+  fi
+  printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
+  _test_hold "${THREAD_BOUNDARY_RESTORE_GATE_HOLD_SEC:-}" "${lock}.restore-gate-holding"
+  if [[ "$(lock_pid "$lock")" != "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
+    rm -rf "$gate" 2>/dev/null || true
+    return 1
+  fi
   for hold in "$lock".hold."$pid"-*; do
     [[ -d "$hold" ]] || continue
-    if ! lock_is_stale "$hold"; then
-      _exchange_dirs "$hold" "$lock" || return 1
+    if lock_is_stale "$hold"; then
+      continue
+    fi
+    if ! _exchange_dirs "$hold" "$lock"; then
+      rm -rf "$gate" 2>/dev/null || true
+      return 1
+    fi
+    _test_hold "${THREAD_BOUNDARY_RESTORE_HOLD_SEC:-}" "${lock}.restore-holding"
+    aside=$(lock_pid "$hold")
+    pub=$(lock_pid "$lock")
+    if [[ "$aside" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
       rm -rf "$hold" 2>/dev/null || true
+      rm -rf "$gate" 2>/dev/null || true
       return 0
     fi
+    # The aside is not the dead placeholder. Put a live directory back when
+    # the public path is still that placeholder.
+    if [[ "$pub" == "$pid" ]]; then
+      _exchange_dirs "$hold" "$lock" || true
+    fi
+    rm -rf "$gate" 2>/dev/null || true
+    return 1
   done
+  rm -rf "$gate" 2>/dev/null || true
   return 1
 }
 
@@ -881,6 +916,8 @@ acquire() {
         rm -rf "$stage" 2>/dev/null || true
       fi
     elif _restore_abandoned_exchange "$lock"; then
+      :
+    elif [[ -d "$lock.restore" ]] && ! lock_is_stale "$lock.restore"; then
       :
     elif lock_is_stale "$lock"; then
       reclaim_stale "$lock" || true
