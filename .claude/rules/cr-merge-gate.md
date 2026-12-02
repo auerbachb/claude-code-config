@@ -63,7 +63,7 @@ Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses
 
 ## Step 2 — Verify every Test Plan checkbox (MANDATORY — do NOT skip)
 
-After Steps 1b–1d pass, verify AC before merge. Fetch the PR body (`gh pr view N --json body`), parse **every** checkbox in the **Test plan** section, read the relevant source, and check off only items the code meets (`- [ ]` → `- [x]`). If any item fails, fix the code first — do NOT merge with unchecked boxes. Proceed to Step 3 only after **ALL** boxes are checked. Re-run after every review round — verification reflects code **at merge time**. Skipping this step is a **blocking failure**.
+After Steps 1b–1d pass, verify AC before merge. Fetch the PR body (`gh pr view N --json body`), parse **every** **Test plan** and **Acceptance Criteria** checkbox, read the relevant source, and check off only items the code meets (`- [ ]` → `- [x]`). If any item fails, fix the code first — do NOT merge with unchecked boxes. Proceed to Step 3 only after **ALL** boxes are checked. Re-run after every review round — verification reflects code **at merge time**. Skipping this step is a **blocking failure**.
 
 CI backstop: the `ac-gate` workflow (`ac-gate.sh`) enforces this independently (`.claude/reference/ac-gate.md`).
 
