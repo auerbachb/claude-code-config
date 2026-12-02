@@ -1202,22 +1202,40 @@ acquire() {
 
 _publish_owned_state() {
   local root="$1" sid="$2" lock="$3" py
-  # Part of the copy, not a separate pause. A caller that lost the lock
-  # after the last check returns without writing the shared file.
+  # The pause is after this check and before the copy. The copy itself
+  # writes only while directory fd 9 is still the public lock, so a
+  # release that lands during the pause is left in place.
   _commit_owns "$lock" || return 0
-  if [[ -f /proc/self/fd/9/state ]]; then
-    cp /proc/self/fd/9/state "$root/$sid.json" 2>/dev/null || true
-    chmod 600 "$root/$sid.json" 2>/dev/null || true
+  _test_wait_release "${THREAD_BOUNDARY_RELEASE_AFTER_WAIT:-}" "$lock.release-after-holding"
+  py=$(_python3 2>/dev/null || true)
+  if [[ -n "$py" ]]; then
+    "$py" -c 'import os, sys
+dest, lock, owner = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    mine = os.fstat(9)
+    public = os.stat(lock)
+except OSError:
+    sys.exit(0)
+if (mine.st_ino, mine.st_dev) != (public.st_ino, public.st_dev):
+    sys.exit(0)
+try:
+    pid = open(os.path.join(lock, "pid"), "r").readline().strip()
+except OSError:
+    sys.exit(0)
+if pid != owner:
+    sys.exit(0)
+data = os.read(os.open("state", os.O_RDONLY, dir_fd=9), 1 << 20)
+fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, data)
+os.close(fd)
+os.chmod(dest, 0o600)
+' "$root/$sid.json" "$lock" "$$" 2>/dev/null || true
     return 0
   fi
-  if { true <&9; } 2>/dev/null; then
-    py=$(_python3 2>/dev/null || true)
-    if [[ -n "$py" ]]; then
-      "$py" -c 'import os, sys
-data = os.read(os.open("state", os.O_RDONLY, dir_fd=9), 1 << 20)
-open(sys.argv[1], "w").write(data.decode())' "$root/$sid.json" 2>/dev/null || true
-      chmod 600 "$root/$sid.json" 2>/dev/null || true
-    fi
+  if [[ -f /proc/self/fd/9/state ]]; then
+    [[ "$(dir_inode /proc/self/fd/9/)" == "$(dir_inode "$lock")" && "$(lock_pid "$lock")" == "$$" ]] || return 0
+    cp /proc/self/fd/9/state "$root/$sid.json" 2>/dev/null || true
+    chmod 600 "$root/$sid.json" 2>/dev/null || true
   fi
 }
 
@@ -1235,10 +1253,6 @@ release_lock() {
       # then no public state file to restore, so the copy must not run.
       _test_wait_release "${THREAD_BOUNDARY_RELEASE_PUBLISH_WAIT:-}" "$lock.release-publish-holding"
       if _commit_owns "$lock"; then
-        # After the final ownership check, before publication. The next
-        # owner can commit and release during this pause. Publication
-        # writes only if this process still owns the lock.
-        _test_wait_release "${THREAD_BOUNDARY_RELEASE_AFTER_WAIT:-}" "$lock.release-after-holding"
         _publish_owned_state "$root" "$sid" "$lock"
       fi
     fi

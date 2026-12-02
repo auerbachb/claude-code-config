@@ -1323,8 +1323,9 @@ jq -e '.last_merged_issue == 100' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
 : >"$lockdir.rollback-holding.release"
 wait "$owner" || fail "release-publish cleanup owner failed"
 
-# A has passed the final ownership check. The pause is before publication.
-# B commits and releases before A resumes. Publication must not write.
+# Publication has checked ownership. The pause is inside that function,
+# before the copy. B commits and releases before A resumes. The copy
+# must not write.
 sid="reclaim-release-after"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 THREAD_BOUNDARY_ROLLBACK_WAIT=1 \
