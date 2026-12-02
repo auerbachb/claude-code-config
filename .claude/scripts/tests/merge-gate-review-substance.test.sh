@@ -1249,13 +1249,15 @@ FAKE_PR_COMMENTS='[]'
 echo "=== (#2680) author-license refusal is not CodeAnt participation ==="
 FAKE_REVIEWS="$(approval "coderabbitai[bot]" "Actionable comments posted: 0. Reviewed 3 files; behaviour preserved.")"
 FAKE_PR_COMMENTS='[]'
-LICENSE_NOTICE=$(cat <<EOF
-**CodeAnt couldn't review this PR because the latest commit's author email, \`cursoragent@cursor.com\`, doesn't have an assigned AI Code Review license.**
+# Bash 3.2 cannot parse a heredoc inside $(); the apostrophes in this notice
+# abort the file. A quoted heredoc does not expand HEAD_SHA, so fill it in after.
+cat > "$TMP/license-notice.txt" <<'EOF'
+**CodeAnt couldn't review this PR because the latest commit's author email, `cursoragent@cursor.com`, doesn't have an assigned AI Code Review license.**
 
 To check the email for this commit, run:
-git show -s --format='%ae' ${HEAD_SHA}
+git show -s --format='%ae' @@HEAD_SHA@@
 EOF
-)
+LICENSE_NOTICE=$(sed "s/@@HEAD_SHA@@/${HEAD_SHA}/" "$TMP/license-notice.txt")
 FAKE_ISSUE_COMMENTS="$(convo "codeant-ai[bot]" "$LICENSE_NOTICE" "2026-07-31T10:05:00Z")"
 OUT="$(run_gate)"
 check_eq "true" "$(echo "$OUT" | jq -r '.met')" "(#2680) license refusal does not block a substantive CodeRabbit approval"
