@@ -689,11 +689,43 @@ _rollback_placeholder() {
   done
 }
 
-# Delete a gate or claim only when this process still owns that path.
+# Drop a gate this process marked. A check then rm of the public path deletes
+# a successor that exchanged in after the check. Move the public directory
+# aside and delete it only when it still carries this nonce. Otherwise put
+# that directory back and delete only the placeholder.
 _release_ours() {
-  local dir="$1"
-  if _gate_is_ours "$dir"; then
-    rm -rf "$dir" 2>/dev/null || true
+  local dir="$1" nonce="$2" aside mark
+  [[ -n "$nonce" ]] || return 0
+  [[ "$(sed -n '1p' "$dir/release-nonce" 2>/dev/null || true)" == "$nonce" ]] || return 0
+  _test_wait_release "${THREAD_BOUNDARY_RELEASE_OURS_WAIT:-}" "${dir}.release-ours-holding.$$"
+  aside="${dir}.rel.$$-$RANDOM"
+  if ! mkdir "$aside" 2>/dev/null; then
+    return 0
+  fi
+  mark="gone-$$-$RANDOM"
+  printf '%s\n' "999999" >"$aside/pid" 2>/dev/null || { rm -rf "$aside" 2>/dev/null || true; return 0; }
+  printf '%s\n' "$mark" >"$aside/release-nonce" 2>/dev/null || { rm -rf "$aside" 2>/dev/null || true; return 0; }
+  if ! _exchange_dirs "$aside" "$dir"; then
+    rm -rf "$aside" 2>/dev/null || true
+    return 0
+  fi
+  if [[ "$(sed -n '1p' "$aside/release-nonce" 2>/dev/null || true)" == "$nonce" ]]; then
+    rm -rf "$aside" 2>/dev/null || true
+    # The public path is the placeholder just published. Remove it only while
+    # it still carries that marker, so a different directory is left in place.
+    if [[ "$(sed -n '1p' "$dir/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
+      trash="${dir}.trash.$$-$RANDOM"
+      if mv "$dir" "$trash" 2>/dev/null; then
+        rm -rf "$trash" 2>/dev/null || true
+      fi
+    fi
+    return 0
+  fi
+  if [[ "$(sed -n '1p' "$dir/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
+    _exchange_dirs "$aside" "$dir" || true
+  fi
+  if [[ "$(sed -n '1p' "$aside/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
+    rm -rf "$aside" 2>/dev/null || true
   fi
 }
 
@@ -730,9 +762,12 @@ _test_wait_release() {
 # A dead claim is retired only when the moved directory is still that claim.
 # The pid is written before return.
 _take_closed() {
-  local closed="$1" snap
+  local closed="$1" snap nonce
+  nonce="claim-$$-$RANDOM"
   if mkdir "$closed" 2>/dev/null; then
     _write_owner_pid "$closed"
+    printf '%s\n' "$nonce" >"$closed/release-nonce" 2>/dev/null || true
+    printf '%s\n' "$nonce" >"${closed}.owner-nonce.$$" 2>/dev/null || true
     return 0
   fi
   if ! lock_is_stale "$closed"; then
@@ -749,6 +784,8 @@ _take_closed() {
     return 1
   fi
   _write_owner_pid "$closed"
+  printf '%s\n' "$nonce" >"$closed/release-nonce" 2>/dev/null || true
+  printf '%s\n' "$nonce" >"${closed}.owner-nonce.$$" 2>/dev/null || true
   _test_hold "${THREAD_BOUNDARY_CLAIM_HELD_HOLD_SEC:-}" "${closed}.published-holding"
   return 0
 }
@@ -757,7 +794,7 @@ _take_closed() {
 # The rename runs only when the moved gate is still the snapshot from the
 # last check, so an owner that appears during the pause keeps the gate.
 _drop_stale_gate() {
-  local gate="$1" claim="${1}.closed" hold snap now
+  local gate="$1" claim="${1}.closed" hold snap now cnonce
   [[ -d "$gate" ]] || return 1
   if ! lock_is_stale "$gate"; then
     return 1
@@ -766,7 +803,8 @@ _drop_stale_gate() {
     return 1
   fi
   if ! lock_is_stale "$gate"; then
-    _release_ours "$claim"
+    cnonce=$(sed -n '1p' "${claim}.owner-nonce.$$" 2>/dev/null || true)
+    _release_ours "$claim" "$cnonce"
     return 1
   fi
   snap=$(cat "$gate/pid" 2>/dev/null || true)
@@ -776,24 +814,28 @@ _drop_stale_gate() {
   fi
   now=$(cat "$gate/pid" 2>/dev/null || true)
   if [[ "$now" != "$snap" ]] || ! lock_is_stale "$gate"; then
-    _release_ours "$claim"
+    cnonce=$(sed -n '1p' "${claim}.owner-nonce.$$" 2>/dev/null || true)
+    _release_ours "$claim" "$cnonce"
     return 1
   fi
   _test_hold "${THREAD_BOUNDARY_GATE_DROP_RENAME_HOLD_SEC:-}" "${gate}.renaming"
   _retire_if_same "$gate" "$snap" || true
-  _release_ours "$claim"
+  cnonce=$(sed -n '1p' "${claim}.owner-nonce.$$" 2>/dev/null || true)
+  _release_ours "$claim" "$cnonce"
   return 1
 }
 
 reclaim_stale() {
-  local lock="$1" gate="${1}.reclaim" stage start hold snap now
+  local lock="$1" gate="${1}.reclaim" stage start hold snap now gnonce
   # Publish the gate with its pid already inside. A mkdir that is visible
   # before the pid write is a pidless gate, and a waiter can remove it.
   stage="${gate}.staging.$$-$RANDOM"
   if ! mkdir "$stage" 2>/dev/null; then
     return 1
   fi
+  gnonce="gate-$$-$RANDOM"
   _write_owner_pid "$stage"
+  printf '%s\n' "$gnonce" >"$stage/release-nonce" 2>/dev/null || true
   if ! _rename_onto "$stage" "$gate"; then
     rm -rf "$stage" 2>/dev/null || true
     _drop_stale_gate "$gate" || true
@@ -813,7 +855,7 @@ reclaim_stale() {
       _retire_if_same "$lock" "$snap" || true
     fi
   fi
-  _release_ours "$gate"
+  _release_ours "$gate" "$gnonce"
 }
 
 # Write into the directory held on fd 8, not into whatever path is there now.
@@ -930,7 +972,7 @@ _drop_held_lock() {
 # path and the previous directory at $lock.hold.<pid>-*. If that directory is
 # still a live owner, put it back. A dead aside is left for normal reclaim.
 _restore_abandoned_exchange() {
-  local lock="$1" pid hold gate aside pub ph
+  local lock="$1" pid hold gate aside pub ph gnonce
   pid=$(lock_pid "$lock")
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   kill -0 "$pid" 2>/dev/null && return 1
@@ -938,7 +980,9 @@ _restore_abandoned_exchange() {
   # lock aside again, and the first cleanup could then delete it.
   gate="${lock}.restore"
   if mkdir "$gate" 2>/dev/null; then
+    gnonce="gate-$$-$RANDOM"
     printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
+    printf '%s\n' "$gnonce" >"$gate/release-nonce" 2>/dev/null || true
   else
     # A restorer that died before the exchange leaves this gate. Take it
     # only when that restorer is gone, then put the live aside back.
@@ -953,7 +997,9 @@ _restore_abandoned_exchange() {
     if ! mkdir "$ph" 2>/dev/null; then
       return 1
     fi
+    gnonce="gate-$$-$RANDOM"
     printf '%s\n' "$$" >"$ph/pid" 2>/dev/null || true
+    printf '%s\n' "$gnonce" >"$ph/release-nonce" 2>/dev/null || true
     if ! _exchange_dirs "$ph" "$gate"; then
       rm -rf "$ph" 2>/dev/null || true
       return 1
@@ -974,7 +1020,7 @@ _restore_abandoned_exchange() {
     return 1
   fi
   if [[ "$(lock_pid "$lock")" != "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
-    _release_ours "$gate"
+    _release_ours "$gate" "$gnonce"
     return 1
   fi
   for hold in "$lock".hold."$pid"-*; do
@@ -990,11 +1036,11 @@ _restore_abandoned_exchange() {
       return 1
     fi
     if [[ "$(lock_pid "$lock")" != "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
-      _release_ours "$gate"
+      _release_ours "$gate" "$gnonce"
       return 1
     fi
     if ! _exchange_dirs "$hold" "$lock"; then
-      _release_ours "$gate"
+      _release_ours "$gate" "$gnonce"
       return 1
     fi
     _test_hold "${THREAD_BOUNDARY_RESTORE_HOLD_SEC:-}" "${lock}.restore-holding"
@@ -1008,17 +1054,17 @@ _restore_abandoned_exchange() {
     pub=$(lock_pid "$lock")
     if [[ "$aside" == "$pid" && "$(lock_pid "$hold")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
       rm -rf "$hold" 2>/dev/null || true
-      _release_ours "$gate"
+      _release_ours "$gate" "$gnonce"
       return 0
     fi
     pub=$(lock_pid "$lock")
     if [[ "$pub" == "$pid" && "$(lock_pid "$gate")" == "$$" ]]; then
       _exchange_dirs "$hold" "$lock" || true
     fi
-    _release_ours "$gate"
+    _release_ours "$gate" "$gnonce"
     return 1
   done
-  _release_ours "$gate"
+  _release_ours "$gate" "$gnonce"
   return 1
 }
 
