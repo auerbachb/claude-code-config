@@ -589,6 +589,17 @@ _retire_if_same() {
   return 1
 }
 
+# The directory this process published. State is written only while that
+# directory is still the public lock. A swap during cleanup does not leave
+# this process allowed to update the session.
+_commit_owns() {
+  local lock="$1" now want
+  want=$(sed -n '1p' "$ROOT/$SESSION.acquired-ino.$$" 2>/dev/null || true)
+  want=${want//$'\r'/}
+  now=$(dir_inode "$lock" || true)
+  [[ -n "$want" && "$now" == "$want" && "$(lock_pid "$lock")" == "$$" ]]
+}
+
 # A live lock that this cleanup moved aside goes back on the public path.
 # Its owner is the one release_lock may delete. The other directory stays.
 _restore_live_aside() {
@@ -1038,9 +1049,11 @@ acquire() {
     sleep 0.05
   done
   _test_hold "${THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC:-}" "${lock}.held-holding"
-  if [[ "$(lock_pid "$lock")" != "$$" ]]; then
+  now_ino=$(dir_inode "$lock" || true)
+  if [[ "$(lock_pid "$lock")" != "$$" || "$now_ino" != "$born" ]]; then
     return 1
   fi
+  printf '%s\n' "$born" >"$root/$sid.acquired-ino.$$" || return 1
   printf '%s\n' "$root/$sid.json"
 }
 
@@ -1060,11 +1073,34 @@ read_state() {
 }
 
 write_state() {
-  local path="$1" json="$2" tmp
+  local path="$1" json="$2" tmp prior lock
+  lock="$ROOT/.lock-$SESSION"
+  _commit_owns "$lock" || return 1
   tmp="$path.tmp.$$"
   printf '%s\n' "$json" >"$tmp" || return 1
   chmod 600 "$tmp" 2>/dev/null || true
-  mv "$tmp" "$path"
+  if ! _commit_owns "$lock"; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  prior="$path.prior.$$"
+  if [[ -f "$path" ]]; then
+    cp "$path" "$prior" 2>/dev/null || true
+  fi
+  if ! mv "$tmp" "$path"; then
+    rm -f "$tmp" "$prior" 2>/dev/null || true
+    return 1
+  fi
+  if ! _commit_owns "$lock"; then
+    if [[ -f "$prior" ]]; then
+      mv "$prior" "$path" 2>/dev/null || true
+    else
+      rm -f "$path" 2>/dev/null || true
+    fi
+    rm -f "$prior" 2>/dev/null || true
+    return 1
+  fi
+  rm -f "$prior" 2>/dev/null || true
 }
 
 SESSION=""
@@ -1157,6 +1193,12 @@ require_jq || exit 0
 
 ROOT="$(state_root)" || exit 0
 PATH_OUT="$(acquire "$ROOT" "$SESSION")" || exit 0
+# After the pid check. Cleanup may move this directory aside before the
+# state update. The update runs only if this process still owns that directory.
+_test_wait_release "${THREAD_BOUNDARY_COMMIT_WAIT:-}" "$ROOT/.lock-$SESSION.commit-holding.$$"
+if ! _commit_owns "$ROOT/.lock-$SESSION"; then
+  exit 0
+fi
 trap 'release_lock "$ROOT" "$SESSION"' EXIT
 
 CURRENT="$(read_state "$PATH_OUT")"
@@ -1167,11 +1209,11 @@ case "$COMMAND" in
       .last_merged_issue = $issue
       | .last_merged_pr = (if $pr == "" then .last_merged_pr else ($pr | tonumber) end)
     ' <<<"$CURRENT")"
-    write_state "$PATH_OUT" "$UPDATED"
+    write_state "$PATH_OUT" "$UPDATED" || exit 0
     ;;
   note-orchestration)
     UPDATED="$(jq -c '.orchestration = true' <<<"$CURRENT")"
-    write_state "$PATH_OUT" "$UPDATED"
+    write_state "$PATH_OUT" "$UPDATED" || exit 0
     ;;
   close-hint)
     DECISION="$(jq -c --argjson inflight "$IN_FLIGHT" --arg line "$CLOSE_LINE" '
@@ -1180,7 +1222,7 @@ case "$COMMAND" in
       else {emit: true, state: (.close_hint_emitted = true), line: $line}
       end
     ' <<<"$CURRENT")"
-    write_state "$PATH_OUT" "$(jq -c '.state' <<<"$DECISION")"
+    write_state "$PATH_OUT" "$(jq -c '.state' <<<"$DECISION")" || exit 0
     if [[ "$(jq -r '.emit' <<<"$DECISION")" == "true" ]]; then
       printf '%s\n' "$(jq -r '.line' <<<"$DECISION")"
     fi
@@ -1193,7 +1235,7 @@ case "$COMMAND" in
       else {emit: true, state: (.advisory_emitted = true), issue: .last_merged_issue}
       end
     ' <<<"$CURRENT")"
-    write_state "$PATH_OUT" "$(jq -c '.state' <<<"$DECISION")"
+    write_state "$PATH_OUT" "$(jq -c '.state' <<<"$DECISION")" || exit 0
     if [[ "$(jq -r '.emit' <<<"$DECISION")" == "true" ]]; then
       printf 'A fresh thread would be cheaper — issue #%s already merged. Continuing here.\n' \
         "$(jq -r '.issue' <<<"$DECISION")"

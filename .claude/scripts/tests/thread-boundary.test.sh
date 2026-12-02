@@ -991,4 +991,59 @@ wait "$first" || fail "first replacement failed"
 jq -e '.last_merged_issue == 71' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "first replacement recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
+# Both callers are past the pid check. Cleanup moves the first aside and the
+# second takes the public path. After the swap, only the restored owner writes.
+sid="reclaim-commit-race"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 THREAD_BOUNDARY_ROLLBACK_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 78 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-after-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-after-holding" ]] || fail "commit-race cleanup did not pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_COMMIT_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 76 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.commit-holding.$first" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.commit-holding.$first" ]] || fail "first caller did not pause after the pid check"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] \
+  || fail "first caller paused before it owned the lock"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "first caller wrote state before it was released"
+: >"$lockdir.drop-after-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.rollback-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.rollback-holding" ]] || fail "commit-race rollback did not pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_COMMIT_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 77 >/dev/null &
+second=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.commit-holding.$second" ]] && [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.commit-holding.$second" ]] || fail "second caller did not pause after the pid check"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] \
+  || fail "second caller did not own the public path while the first was aside"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a caller wrote state while both were past the check"
+: >"$lockdir.rollback-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] && break
+  sleep 0.05
+done
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] \
+  || fail "rollback did not put the first caller back before either wrote"
+: >"$lockdir.commit-holding.$first.release"
+: >"$lockdir.commit-holding.$second.release"
+wait "$first" || fail "first caller past the pid check failed"
+wait "$second" || fail "second caller past the pid check failed"
+wait "$owner" || fail "commit-race cleanup owner failed"
+jq -e '.last_merged_issue == 76' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "the caller left aside recorded state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
 printf '%s\n' "ok   — thread-boundary.sh"
