@@ -1147,21 +1147,36 @@ acquire() {
   printf '%s\n' "$root/$sid.json"
 }
 
-release_lock() {
-  local root="$1" sid="$2" lock py
-  lock="$root/.lock-$sid"
-  # The session file lives in this process's directory. Copy it out only
-  # while that directory is still the public lock, then close the fd.
-  if [[ "$(lock_pid "$lock")" == "$$" ]]; then
-    if [[ -f /proc/self/fd/9/state ]]; then
-      cp /proc/self/fd/9/state "$root/$sid.json" 2>/dev/null || true
-      chmod 600 "$root/$sid.json" 2>/dev/null || true
-    elif { true <&9; } 2>/dev/null; then
-      py=$(_python3 2>/dev/null || true)
-      if [[ -n "$py" ]]; then
-        "$py" -c 'import os, sys
+_publish_owned_state() {
+  local root="$1" sid="$2" lock="$3" py
+  if [[ -f /proc/self/fd/9/state ]]; then
+    cp /proc/self/fd/9/state "$root/$sid.json" 2>/dev/null || true
+    chmod 600 "$root/$sid.json" 2>/dev/null || true
+    return 0
+  fi
+  if { true <&9; } 2>/dev/null; then
+    py=$(_python3 2>/dev/null || true)
+    if [[ -n "$py" ]]; then
+      "$py" -c 'import os, sys
 data = os.read(os.open("state", os.O_RDONLY, dir_fd=9), 1 << 20)
 open(sys.argv[1], "w").write(data.decode())' "$root/$sid.json" 2>/dev/null || true
+      chmod 600 "$root/$sid.json" 2>/dev/null || true
+    fi
+  fi
+}
+
+release_lock() {
+  local root="$1" sid="$2" lock
+  lock="$root/.lock-$sid"
+  # The session file lives in this process's directory. Copy it out only
+  # while that directory is still the public lock. The pause is after the
+  # ownership check; a commit that lands during the pause stays.
+  if _commit_owns "$lock"; then
+    _test_wait_release "${THREAD_BOUNDARY_RELEASE_COPY_WAIT:-}" "$lock.release-copy-holding"
+    if _commit_owns "$lock"; then
+      _publish_owned_state "$root" "$sid" "$lock"
+      if ! _commit_owns "$lock" && [[ -f "$lock/state" ]]; then
+        cp "$lock/state" "$root/$sid.json" 2>/dev/null || true
         chmod 600 "$root/$sid.json" 2>/dev/null || true
       fi
     fi

@@ -1232,6 +1232,52 @@ jq -e '.last_merged_issue == 87' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
 : >"$lockdir.rollback-holding.release"
 wait "$owner" || fail "write-race cleanup owner failed"
 
+# A is past the release ownership check, before the shared-file copy.
+# B commits during that pause. A's resume must leave B's update in place.
+sid="reclaim-release-copy"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 THREAD_BOUNDARY_ROLLBACK_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 94 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-after-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-after-holding" ]] || fail "release-copy cleanup did not pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_RELEASE_COPY_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 95 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.release-copy-holding" && "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.release-copy-holding" ]] || fail "first caller did not pause after the release check"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] \
+  || fail "first caller did not own the lock at the release check"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "first caller published before the release pause ended"
+: >"$lockdir.drop-after-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.rollback-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.rollback-holding" ]] || fail "release-copy rollback did not pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+"$SCRIPT" note-merge --session "$sid" --issue 96 >/dev/null &
+second=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] && break
+  sleep 0.05
+done
+jq -e '.last_merged_issue == 96' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "second caller did not commit during the release pause: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+: >"$lockdir.release-copy-holding.release"
+wait "$first" || fail "first caller resumed from the release pause failed"
+wait "$second" || fail "second caller failed"
+jq -e '.last_merged_issue == 96' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "first caller erased the state committed during the release pause: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+: >"$lockdir.rollback-holding.release"
+wait "$owner" || fail "release-copy cleanup owner failed"
+
 # After the exchange, a second restorer swaps the live lock back aside.
 # Cleanup must re-read before it deletes or exchanges, and put the live
 # owner back.
