@@ -1323,9 +1323,8 @@ jq -e '.last_merged_issue == 100' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
 : >"$lockdir.rollback-holding.release"
 wait "$owner" || fail "release-publish cleanup owner failed"
 
-# A has passed the final ownership check and published. B commits and
-# releases during the pause after that check. A's resume must not publish
-# again.
+# A has passed the final ownership check. The pause is before publication.
+# B commits and releases before A resumes. Publication must not write.
 sid="reclaim-release-after"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 THREAD_BOUNDARY_ROLLBACK_WAIT=1 \
@@ -1343,9 +1342,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
   [[ -f "$lockdir.release-after-holding" && "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] && break
   sleep 0.05
 done
-[[ -f "$lockdir.release-after-holding" ]] || fail "first caller did not pause after the final ownership check"
+[[ -f "$lockdir.release-after-holding" ]] || fail "first caller did not pause between the final check and publication"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] \
   || fail "first caller did not own the lock after the final check"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "first caller published before the pause ended"
 : >"$lockdir.drop-after-holding.release"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
   [[ -f "$lockdir.rollback-holding" ]] && break
@@ -1361,7 +1361,7 @@ jq -e '.last_merged_issue == 104' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
 : >"$lockdir.release-after-holding.release"
 wait "$first" || fail "first caller resumed from the final-check pause failed"
 jq -e '.last_merged_issue == 104' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
-  || fail "first caller published again over the released owner: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+  || fail "first caller published over the released owner: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 : >"$lockdir.rollback-holding.release"
 wait "$owner" || fail "release-after cleanup owner failed"
 

@@ -1168,6 +1168,9 @@ acquire() {
 
 _publish_owned_state() {
   local root="$1" sid="$2" lock="$3" py
+  # Part of the copy, not a separate pause. A caller that lost the lock
+  # after the last check returns without writing the shared file.
+  _commit_owns "$lock" || return 0
   if [[ -f /proc/self/fd/9/state ]]; then
     cp /proc/self/fd/9/state "$root/$sid.json" 2>/dev/null || true
     chmod 600 "$root/$sid.json" 2>/dev/null || true
@@ -1198,18 +1201,14 @@ release_lock() {
       # then no public state file to restore, so the copy must not run.
       _test_wait_release "${THREAD_BOUNDARY_RELEASE_PUBLISH_WAIT:-}" "$lock.release-publish-holding"
       if _commit_owns "$lock"; then
+        # After the final ownership check, before publication. The next
+        # owner can commit and release during this pause. Publication
+        # writes only if this process still owns the lock.
+        _test_wait_release "${THREAD_BOUNDARY_RELEASE_AFTER_WAIT:-}" "$lock.release-after-holding"
         _publish_owned_state "$root" "$sid" "$lock"
-        if ! _commit_owns "$lock" && [[ -f "$lock/state" ]]; then
-          cp "$lock/state" "$root/$sid.json" 2>/dev/null || true
-          chmod 600 "$root/$sid.json" 2>/dev/null || true
-        fi
       fi
     fi
   fi
-  # After the only canonical write. A pause here is after the final check.
-  # Resuming must not publish again: the next owner may already have
-  # released and left no public state file to restore.
-  _test_wait_release "${THREAD_BOUNDARY_RELEASE_AFTER_WAIT:-}" "$lock.release-after-holding"
   exec 9<&- 2>/dev/null || true
   [[ "$(lock_pid "$lock")" == "$$" ]] || return 0
   rm -rf "$lock" 2>/dev/null || true
