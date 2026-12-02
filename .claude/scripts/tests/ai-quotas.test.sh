@@ -142,10 +142,10 @@ case "${1:-}" in
     # killed the suite at its 240s budget with zero assertion failures: the
     # slowest groups were still passing checks (browser-resume 13/54,
     # claude-browser 25/76). Capping at the CPU count keeps that budget honest
-    # instead of stretching it. Linux finishes under its 180s budget only when
-    # every group runs at once, so the cap stays off there. bash 4.3+ has
-    # `wait -n`; older bash keeps the unbounded launch (the Bash 3.2 budget is
-    # a separate, shorter ceiling).
+    # instead of stretching it. A 4-wide cap on Linux was slower than launching
+    # every group at once (71s versus 62s, idle, 4 cores), so the cap stays off
+    # there. bash 4.3+ has `wait -n`; older bash keeps the uncapped launch
+    # (the Bash 3.2 budget is a separate, shorter ceiling).
     GROUP_JOBS=0
     if [[ "${RUNNER_OS:-}" == macOS ]] && (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
       GROUP_JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
@@ -191,10 +191,15 @@ source "$SUITE_BOUND_LIB" || exit 1
 SUITE_TMP=$(mktemp -d) || exit 1
 CAPTURE="$SUITE_TMP/stdout"; CAPTURE_ERR="$SUITE_TMP/stderr"
 trap 'rm -rf -- "$SUITE_TMP"' EXIT
-# Preserve the sub-minute limit on native Bash 3.x. GitHub-hosted macOS
-# current Bash exhausted 180s with four groups still active (issue #2137).
-# Give that runner bounded headroom without dropping any fixtures.
-SUITE_BUDGET=180
+# Bash 3 keeps a sub-minute ceiling. GitHub-hosted macOS exhausted 180s with
+# groups still active (issue #2137) and keeps 240. The Linux default is 300
+# (issue #2524). Run 46767883536 attempt 1 killed a passing batch at 180s:
+# zero assertion failures, with last-known, browser-resume, and claude-browser
+# still in their last checks. The same commit's rerun finished in 120s. A
+# 1-core run on a 4-core Linux host passed in 239s, so 180 sits inside a real
+# completion. 300 is that pass plus headroom. Every group exits; the slowest
+# idle group was 63s, and the batch has no unbounded wait.
+SUITE_BUDGET=300
 if (( BASH_VERSINFO[0] <= 3 )); then
   SUITE_BUDGET=52
 elif [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == macOS ]]; then
