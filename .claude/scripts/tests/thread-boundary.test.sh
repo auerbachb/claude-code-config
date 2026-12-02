@@ -1125,12 +1125,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
 done
 [[ -f "$lockdir.rollback-take-holding" ]] || fail "nest rollback did not pause before the exchange"
 python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
-THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=25 "$SCRIPT" note-merge --session "$sid" --issue 82 >/dev/null &
+THREAD_BOUNDARY_COMMIT_WRITE_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 82 >/dev/null &
 second=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
-  [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] && break
+  [[ -f "$lockdir.commit-write-holding" && "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] && break
   sleep 0.05
 done
+[[ -f "$lockdir.commit-write-holding" ]] || fail "second caller did not pause after the pre-write check"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] \
   || fail "second caller did not acquire before restoration"
 : >"$lockdir.rollback-take-holding.release"
@@ -1148,6 +1149,20 @@ sleep 0.3
   || fail "restoration replaced the new lock: $(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)"
 kill "$owner" 2>/dev/null || true
 wait "$owner" 2>/dev/null || true
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+"$SCRIPT" note-merge --session "$sid" --issue 90 >/dev/null &
+third=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] && break
+  sleep 0.05
+done
+jq -e '.last_merged_issue == 90' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "new owner did not commit while the displaced lock was aside: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+: >"$lockdir.commit-write-holding.release"
+wait "$second" || fail "displaced caller failed"
+jq -e '.last_merged_issue == 90' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "displaced caller erased the new owner's update: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+wait "$third" || fail "new owner failed"
 kept=0
 for d in "$lockdir".hold.*; do
   [[ -d "$d" && "$(sed -n '1p' "$d/pid" 2>/dev/null || true)" == "$second" ]] || continue
@@ -1156,9 +1171,8 @@ for d in "$lockdir".hold.*; do
   [[ ! -d "$lockdir/$base" ]] || fail "restoration moved the live lock inside the new directory"
 done
 [[ "$kept" == 1 ]] || fail "the acquired lock disappeared during restoration"
-kill "$first" "$second" 2>/dev/null || true
+kill "$first" 2>/dev/null || true
 wait "$first" 2>/dev/null || true
-wait "$second" 2>/dev/null || true
 
 # A is past the pre-write check. B commits after the swap. A's resume must
 # leave B's update in place.
@@ -1203,6 +1217,38 @@ jq -e '.last_merged_issue == 87' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "first caller erased the restored owner's update: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 : >"$lockdir.rollback-holding.release"
 wait "$owner" || fail "write-race cleanup owner failed"
+
+# After the exchange, a second restorer swaps the live lock back aside.
+# Cleanup must re-read before it deletes or exchanges, and put the live
+# owner back.
+sid="reclaim-restore-cleanup"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+THREAD_BOUNDARY_RESTORE_CLEANUP_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 88 >/dev/null &
+restorer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.restore-cleanup-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-cleanup-holding.$restorer" ]] || fail "restorer did not pause before cleanup"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "restorer did not put the live owner back before cleanup"
+python3 -c 'import ctypes, os, sys
+src, dest = sys.argv[1:]
+libc = ctypes.CDLL(None, use_errno=True)
+fn = libc.renameat2
+fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+raise SystemExit(0 if fn(-100, os.fsencode(src), -100, os.fsencode(dest), 2) == 0 else 1)' \
+  "$lockdir" "$lockdir.hold.999999-1"
+[[ "$(sed -n '1p' "$lockdir.hold.999999-1/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "cleanup test did not move the live owner aside"
+: >"$lockdir.restore-cleanup-holding.$restorer.release"
+wait "$restorer" || fail "restorer failed after the directories were swapped"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "cleanup deleted or left the live owner aside: $(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "cleanup restorer recorded a merge"
 
 # A test wait that nobody releases must fail the process. acquire's command
 # substitution would otherwise turn that exit into success.

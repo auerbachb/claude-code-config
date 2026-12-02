@@ -940,7 +940,7 @@ _restore_abandoned_exchange() {
     return 1
   fi
   if [[ "$(lock_pid "$lock")" != "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
-    rm -rf "$gate" 2>/dev/null || true
+    _release_ours "$gate"
     return 1
   fi
   for hold in "$lock".hold."$pid"-*; do
@@ -956,32 +956,35 @@ _restore_abandoned_exchange() {
       return 1
     fi
     if [[ "$(lock_pid "$lock")" != "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
-      [[ "$(lock_pid "$gate")" == "$$" ]] && rm -rf "$gate" 2>/dev/null || true
+      _release_ours "$gate"
       return 1
     fi
     if ! _exchange_dirs "$hold" "$lock"; then
-      [[ "$(lock_pid "$gate")" == "$$" ]] && rm -rf "$gate" 2>/dev/null || true
+      _release_ours "$gate"
       return 1
     fi
     _test_hold "${THREAD_BOUNDARY_RESTORE_HOLD_SEC:-}" "${lock}.restore-holding"
+    _test_wait_release "${THREAD_BOUNDARY_RESTORE_CLEANUP_WAIT:-}" "${lock}.restore-cleanup-holding.$$"
+    # Decide from the directories as they are now. A pid read from before
+    # this wait must not choose the exchange or the delete.
+    if [[ "$(lock_pid "$gate")" != "$$" ]]; then
+      return 1
+    fi
     aside=$(lock_pid "$hold")
     pub=$(lock_pid "$lock")
-    # Read the aside again at the delete. A second restorer can swap a live
-    # lock into $hold after the first read.
-    if [[ "$(lock_pid "$gate")" == "$$" && "$aside" == "$pid" && "$(lock_pid "$hold")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+    if [[ "$aside" == "$pid" && "$(lock_pid "$hold")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
       rm -rf "$hold" 2>/dev/null || true
-      rm -rf "$gate" 2>/dev/null || true
+      _release_ours "$gate"
       return 0
     fi
-    # The aside is not the dead placeholder. Put a live directory back when
-    # the public path is still that placeholder.
-    if [[ "$pub" == "$pid" ]]; then
+    pub=$(lock_pid "$lock")
+    if [[ "$pub" == "$pid" && "$(lock_pid "$gate")" == "$$" ]]; then
       _exchange_dirs "$hold" "$lock" || true
     fi
-    rm -rf "$gate" 2>/dev/null || true
+    _release_ours "$gate"
     return 1
   done
-  rm -rf "$gate" 2>/dev/null || true
+  _release_ours "$gate"
   return 1
 }
 
