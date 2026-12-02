@@ -593,6 +593,12 @@ _rollback_placeholder() {
     if [[ "$pub" != "$mark" ]]; then
       return 1
     fi
+    _test_wait_release "${THREAD_BOUNDARY_ROLLBACK_WAIT:-}" "${dir}.rollback-holding"
+    pub=$(sed -n '1p' "$dir/pid" 2>/dev/null || true)
+    pub=${pub//$'\r'/}
+    if [[ "$pub" != "$mark" ]]; then
+      return 1
+    fi
     if ! _exchange_dirs "$hold" "$dir"; then
       tries=$((tries + 1))
       if [[ "$tries" -gt 40 ]]; then
@@ -600,6 +606,12 @@ _rollback_placeholder() {
       fi
       sleep 0.05
       continue
+    fi
+    now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
+    now=${now//$'\r'/}
+    if [[ "$now" != "$mark" ]]; then
+      _exchange_dirs "$hold" "$dir" || true
+      return 1
     fi
     tries=$((tries + 1))
     if [[ "$tries" -gt 40 ]]; then
@@ -622,6 +634,22 @@ _test_hold() {
     : >"$marker" 2>/dev/null || true
     sleep "$hold"
   fi
+}
+
+# Test-only. Wait until the test writes marker.release, so cleanup cannot
+# finish before the replacement the test is installing is held.
+_test_wait_release() {
+  local flag="$1" marker="$2" i
+  [[ "$flag" == 1 ]] || return 0
+  : >"$marker" 2>/dev/null || true
+  i=0
+  while [[ ! -f "${marker}.release" ]]; do
+    i=$((i + 1))
+    if [[ "$i" -gt 200 ]]; then
+      return 0
+    fi
+    sleep 0.05
+  done
 }
 
 # Take the sibling claim directory. It is not inside the gate: creating it
@@ -818,6 +846,7 @@ _drop_held_lock() {
     # After both checks, before the exchange. A replacement installed here
     # must survive cleanup.
     _test_hold "${THREAD_BOUNDARY_DROP_AFTER_HOLD_SEC:-}" "${lock}.drop-after-holding"
+    _test_wait_release "${THREAD_BOUNDARY_DROP_AFTER_WAIT:-}" "${lock}.drop-after-holding"
     _drop_if_content "$lock" "$nonce" || true
   fi
   exec 8<&-
@@ -835,7 +864,13 @@ _restore_abandoned_exchange() {
   # lock aside again, and the first cleanup could then delete it.
   gate="${lock}.restore"
   if ! mkdir "$gate" 2>/dev/null; then
-    return 1
+    # A restorer that died before the exchange leaves this gate. Take it
+    # only when that restorer is gone, then put the live aside back.
+    if ! lock_is_stale "$gate"; then
+      return 1
+    fi
+    rm -rf "$gate" 2>/dev/null || true
+    mkdir "$gate" 2>/dev/null || return 1
   fi
   printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
   _test_hold "${THREAD_BOUNDARY_RESTORE_GATE_HOLD_SEC:-}" "${lock}.restore-gate-holding"

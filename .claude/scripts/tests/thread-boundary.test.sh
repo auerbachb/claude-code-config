@@ -742,11 +742,31 @@ kill "$second" 2>/dev/null || true
 wait "$second" 2>/dev/null || true
 [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "second restorer recorded a merge"
 
+# The restorer died after creating the gate and before the exchange. The
+# next waiter must take that gate and put the live owner back.
+sid="reclaim-restore-died"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1" "$lockdir.restore"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+printf '%s\n' 999998 >"$lockdir.restore/pid"
+"$SCRIPT" note-merge --session "$sid" --issue 62 >/dev/null &
+waiter=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] && break
+  sleep 0.05
+done
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "a dead restorer's gate left the live owner aside"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a waiter recorded a merge over the restored owner"
+kill "$waiter" 2>/dev/null || true
+wait "$waiter" 2>/dev/null || true
+
 # Publish failed, and the fd and nonce checks have passed. A replacement
 # installed before the exchange must keep its pid.
 sid="reclaim-drop-after"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
-THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_HOLD_SEC=3 \
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 \
   "$SCRIPT" note-merge --session "$sid" --issue 49 >/dev/null &
 owner=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
@@ -762,6 +782,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
   sleep 0.05
 done
 [[ -f "$lockdir.held-holding" ]] || fail "reclaimer did not hold the lock during cleanup"
+: >"$lockdir.drop-after-holding.release"
 wait "$owner" || fail "cleanup owner did not finish"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
   || fail "cleanup removed the replacement lock"
