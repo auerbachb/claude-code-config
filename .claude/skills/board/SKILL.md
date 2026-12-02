@@ -80,6 +80,7 @@ ESTIMATE_RESOLVE_SH=$(resolve_script estimate-resolve.sh || true)
 OVERRUN_CHECK_SH=$(resolve_script overrun-check.sh || true)
 TABLE_FRESHNESS_SH=$(resolve_script table-freshness.sh || true)
 ROUND_MEMBERSHIP_SH=$(resolve_script round-membership.sh || true)
+BOARD_META_CACHE_SH=$(resolve_script board-meta-cache.sh || true)
 HANDOFF_STATE_SH=$(resolve_script handoff-state.sh || true)
 RUN_MODE_SH=$(resolve_script run-mode.sh || true)
 ```
@@ -96,6 +97,7 @@ silently.**
 - `RUN_MODE_SH` empty → **optional**. Print nothing extra; the `Mode:` label reads `default`, the fail-open value, and the board renders unchanged.
 - `HANDOFF_STATE_SH` empty → **optional**. Print `DEGRADED: handoff-state.sh not found (checked all three paths) — PR-backed rows render the Model cell as —; pre-PR rows read the session routing record` and continue.
 - `TABLE_FRESHNESS_SH` empty → **optional**. Print `DEGRADED: table-freshness.sh not found (checked all three paths) — this render is not recorded against the hourly table-freshness floor` and continue. The board is still correct; only the clock in Step 5 is lost.
+- `BOARD_META_CACHE_SH` empty → **optional**. Look titles and estimates up live. The cache is an optimization, not a source of truth, so its absence is not a degraded board.
 
 ---
 
@@ -609,6 +611,10 @@ qualified line when **any** repo that reached this path lacked a record.
 
 ### The board
 
+**No row cap (issue #2396).** Render every selected running, merged, and queued row. A round of 15 or more is normal. Do not drop rows to shorten the table.
+
+**One source line per row.** Each row is exactly one physical Markdown line. Before the 40-character Scope truncation, collapse CR, LF, and tab in the title to single spaces, then escape `\` and `|`. A terminal may still wrap that source line visually; the wrap is not a second row.
+
 Print the ET render timestamp, then one line `Mode: <mode>` (the repo's PM run mode,
 read with `run-mode.sh get --repo "$repo"`; a missing helper or failed read shows
 `default`, per `.claude/reference/run-modes.md`), then the canonical table — the same
@@ -660,25 +666,74 @@ Per row:
   other lookup here — `--repo`-qualified, or a shared issue number answers from the
   working directory's repo.
 
+  <!-- test-anchor: board-row-title -->
+
   ```bash
-  ISSUE_SCOPE=$(gh issue view "$ROW_ISSUE" --repo "$ROW_REPO" \
-    --json title --jq .title 2>/dev/null) || ISSUE_SCOPE=""
+  ISSUE_SCOPE=""
+  TITLE_FROM_CACHE=false
+  if [[ "${ROUND_SCOPE:-}" == own && -n "${BOARD_META_CACHE_SH:-}" && -n "${ROUND_SESSION:-}" && -n "${ROUND_DISPATCHED_AT:-}" ]]; then
+    ISSUE_SCOPE=$("$BOARD_META_CACHE_SH" get "$ROW_REPO" --session "$ROUND_SESSION" --dispatched-at "$ROUND_DISPATCHED_AT" --issue "$ROW_ISSUE" --field title 2>/dev/null) || ISSUE_SCOPE=""
+    [[ -n "$ISSUE_SCOPE" ]] && TITLE_FROM_CACHE=true
+  fi
+  if [[ "$TITLE_FROM_CACHE" != true ]]; then
+    ISSUE_SCOPE=$(gh issue view "$ROW_ISSUE" --repo "$ROW_REPO" \
+      --json title --jq .title 2>/dev/null) || ISSUE_SCOPE=""
+    if [[ -n "$ISSUE_SCOPE" && "${ROUND_SCOPE:-}" == own && -n "${BOARD_META_CACHE_SH:-}" && -n "${ROUND_SESSION:-}" && -n "${ROUND_DISPATCHED_AT:-}" ]]; then
+      "$BOARD_META_CACHE_SH" put "$ROW_REPO" --session "$ROUND_SESSION" --dispatched-at "$ROUND_DISPATCHED_AT" --issue "$ROW_ISSUE" --title "$ISSUE_SCOPE" >/dev/null 2>&1 || true
+    fi
+  fi
+  # Collapse CR, LF, and tab before the 40-character cut, then escape.
   # Truncate the RAW title first, then escape — never the reverse. A title carrying
   # `|` would otherwise open a phantom column and shift every cell after it, and
   # cutting an already-escaped string can sever a `\|` pair, leaving a trailing `\`
   # that escapes the column delimiter itself. Backslash is escaped before pipe, or
   # the escape gets escaped. The escaped result may exceed 40 characters; only the
   # visible title is bounded, which is what keeps the row on one line.
-  CELL_SCOPE=$(printf '%s' "${ISSUE_SCOPE:-—}" | cut -c1-40 \
+  ISSUE_SCOPE=$(printf '%s' "${ISSUE_SCOPE:-—}" | tr '\r\n\t' '   ')
+  CELL_SCOPE=$(printf '%s' "$ISSUE_SCOPE" | cut -c1-40 \
     | sed -e 's/\\/\\\\/g' -e 's/|/\\|/g')
   ```
 
   A failed lookup renders `—`, never a blank cell and never the invoking repo's
   answer for that number.
 - **Est** — `estimate-resolve.sh <N> --repo "<that pipeline's key>"`; `unestimated`
-  when it exits 2. `--repo` for the same reason the `gh` calls carry it: the helper
+  when it exits 2. Exits 3 and 4 are not `unestimated` and are not cached; the cell
+  stays `—` and the next render looks them up again. A rendering session with its
+  own recorded round reads `board-meta-cache.sh` first and stores a successful
+  exit 0, 1, or 2. An observer with no own round always looks the estimate up live.
+  `--repo` for the same reason the `gh` calls carry it: the helper
   reads the issue body through `gh`, so an unqualified call reads issue `N` in the
   working directory's repo.
+
+  <!-- test-anchor: board-row-estimate -->
+
+  ```bash
+  EST_EXIT=4
+  EST_STR=""
+  EST_CACHED=""
+  if [[ "${ROUND_SCOPE:-}" == own && -n "${BOARD_META_CACHE_SH:-}" && -n "${ROUND_SESSION:-}" && -n "${ROUND_DISPATCHED_AT:-}" ]]; then
+    EST_CACHED=$("$BOARD_META_CACHE_SH" get "$ROW_REPO" --session "$ROUND_SESSION" --dispatched-at "$ROUND_DISPATCHED_AT" --issue "$ROW_ISSUE" --field estimate 2>/dev/null) || EST_CACHED=""
+  fi
+  if [[ "$EST_CACHED" == *$'\t'* ]]; then
+    EST_EXIT=${EST_CACHED%%$'\t'*}
+    EST_STR=${EST_CACHED#*$'\t'}
+  elif [[ -n "${ESTIMATE_RESOLVE_SH:-}" ]]; then
+    EST_EXIT=0
+    EST_STR=$("$ESTIMATE_RESOLVE_SH" "$ROW_ISSUE" --repo "$ROW_REPO" 2>/dev/null) || EST_EXIT=$?
+    case "$EST_EXIT" in
+      0|1|2)
+        if [[ -n "$EST_STR" && "${ROUND_SCOPE:-}" == own && -n "${BOARD_META_CACHE_SH:-}" && -n "${ROUND_SESSION:-}" && -n "${ROUND_DISPATCHED_AT:-}" ]]; then
+          "$BOARD_META_CACHE_SH" put "$ROW_REPO" --session "$ROUND_SESSION" --dispatched-at "$ROUND_DISPATCHED_AT" --issue "$ROW_ISSUE" --estimate-text "$EST_STR" --estimate-exit "$EST_EXIT" >/dev/null 2>&1 || true
+        fi
+        ;;
+    esac
+  fi
+  case "$EST_EXIT" in
+    2) EST_CELL=unestimated ;;
+    0|1) EST_CELL=$EST_STR ;;
+    *) EST_CELL="—" ;;
+  esac
+  ```
 - **Clock columns, started rows** — `overrun-check.sh --readout-cells --bound-min M
   --started-at ISO`, using the start read in Step 2. Never re-implement the time math.
   An **unestimated** started row has no `M`, so it gets no projection — but it keeps
@@ -709,11 +764,16 @@ taken, is the conversion. Compute
 `STARTED_AT_ET` for **every** row, not only merged ones; the branches below decide
 which of them use it:
 
+<!-- test-anchor: board-row-et-clock -->
+
 ```bash
 et_clock() {  # ISO-8601 -> "12:18 PM", or empty if it will not parse
   [[ -n "$OVERRUN_CHECK_SH" && -n "$1" ]] || return 0
-  "$OVERRUN_CHECK_SH" --readout-cells --bound-min 1 --started-at "$1" 2>/dev/null \
-    | cut -f1
+  if [[ -n "${BOARD_NOW:-}" ]]; then
+    "$OVERRUN_CHECK_SH" --readout-cells --bound-min 1 --started-at "$1" --now "$BOARD_NOW" 2>/dev/null | cut -f1
+  else
+    "$OVERRUN_CHECK_SH" --readout-cells --bound-min 1 --started-at "$1" 2>/dev/null | cut -f1
+  fi
 }
 STARTED_AT_ET=$(et_clock "$STARTED_AT")
 MERGED_AT_ET=$(et_clock "$MERGED_AT")
@@ -728,6 +788,8 @@ and falls back to an explicitly labelled UTC string; that guard is the reason th
 two cells route through it rather than around it. It prints nothing when a timestamp
 will not parse, which is exactly the empty the guards below already handle.
 
+<!-- test-anchor: board-row-clock -->
+
 ```bash
 BOUND_MIN=$(printf '%s' "$EST_STR" | sed 's/.*plan on \([0-9]*\).*/\1/' | grep -E '^[0-9]+$' || true)
 # EST_STR is the row's Est cell source: the estimate-resolve.sh output. Empty or
@@ -736,8 +798,13 @@ CELLS=""
 if [[ "$ROW_STATUS" != merged && -n "$OVERRUN_CHECK_SH" && -n "$BOUND_MIN" && -n "$STARTED_AT" ]]; then
   # --pr is optional in cell mode and omitted here: a Phase A row has a start but no
   # PR yet, and the computation needs neither.
-  CELLS=$("$OVERRUN_CHECK_SH" --readout-cells \
-    --bound-min "$BOUND_MIN" --started-at "$STARTED_AT" 2>/dev/null) || CELLS=""
+  if [[ -n "${BOARD_NOW:-}" ]]; then
+    CELLS=$("$OVERRUN_CHECK_SH" --readout-cells \
+      --bound-min "$BOUND_MIN" --started-at "$STARTED_AT" --now "$BOARD_NOW" 2>/dev/null) || CELLS=""
+  else
+    CELLS=$("$OVERRUN_CHECK_SH" --readout-cells \
+      --bound-min "$BOUND_MIN" --started-at "$STARTED_AT" 2>/dev/null) || CELLS=""
+  fi
 fi
 CELL_START="—"; CELL_END="—"; CELL_REMAINING="—"
 # Three cells, ALWAYS non-empty when CELLS is non-empty. Use cut -f, never
@@ -782,6 +849,8 @@ duration is computed. It calls `overrun-check.sh --actual-cell`, so the minute
 arithmetic is the same as every other clock here, and it measures from the **recorded
 launch** (`RECORDED_START`, Step 2; a `createdAt` fallback never qualifies) to `MERGED_AT` (Step 3's live `mergedAt`). The rule is
 the same as the clock cells: an empty result renders `—`, never a guess.
+
+<!-- test-anchor: board-row-actual-cell -->
 
 ```bash
 actual_cell() {  # actual_cell <bound-min> <started-at> <merged-at> -> "74 min vs plan 90", "+22 min over plan", or —

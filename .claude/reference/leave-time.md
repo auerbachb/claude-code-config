@@ -239,6 +239,27 @@ already in flight; they keep `phase-protocols.md`'s existing launch-gate behavio
 pause-point comparison and any recorded decision, and they never ask. The question is about
 *starting* new work.
 
+## One declaration, a watch per session (issue #2349)
+
+The deadline stays one repo-scoped record. The wind-down does not. The session that heard
+the live user message arms the Monitor in Step 6 and copies the token into
+`declaration_generation`. Every other session in that repo reads `leave-relay.sh` and arms
+its own Monitor. The check-in runs `/pause` for that session's work only. It does not clear
+`.leave` or `.window`; the declaring session's Step 8.6 still retires the declaration when
+its own pause completes.
+
+Step 8.5 nulls `winddown_generation` so a duplicate `--checkin` in the declaring session
+cannot start a second pause. It leaves `declaration_generation` in place, which is what a
+relay proves against during that pause. A cancel or a re-declaration nulls the copy before
+it stops the old Monitor, so a relay of the old token proves nothing. A token for another
+repo proves nothing. An elicited deadline (`winddown_scheduled: false`) is not a wind-down
+and is not relayed.
+
+A session that starts later runs `leave-relay.sh recover`. `declarer` is the only answer
+that may mint a new generation (Step 11). Any other answer arms or fires that session's
+own watch and leaves the shared token alone. `none`, `done`, and `watching` print nothing
+to the user. A session with nothing running still records the watch and stays quiet.
+
 ## Open
 
 - **Lead time vs fleet size.** The 30-minute default comes from the motivating example, not from
