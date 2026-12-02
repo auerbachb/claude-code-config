@@ -12,6 +12,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 <!-- catalog:rows:begin -->
 | [backlog-health.sh](../backlog-health.sh) | Aggregate backlog health metrics wrapping `backlog-staleness.sh` |
 | [backlog-staleness.sh](../backlog-staleness.sh) | Detect stale backlog issues (solved by merged PR, inactive, superseded, potential duplicate) |
+| [board-meta-cache.sh](../board-meta-cache.sh) | Round-scoped title and estimate cache for /board (`~/.claude/board-meta/<owner>-<repo>.json`): one round per file, keyed by session and dispatched_at; failed lookups and live PR status are never stored |
 | [candidate-ownership.sh](../candidate-ownership.sh) | Read-only pre-dispatch sweep — does another thread already own this candidate, is it live or dead, and how is it resumed |
 | [chip-offer-registry.sh](../chip-offer-registry.sh) | Repo-scoped, lifecycle-aware registry of chip offers across all emitters, with an atomic reservation at the creation boundary |
 | [churn-hotspot-wrap-plan.sh](../churn-hotspot-wrap-plan.sh) | Classify churn detector JSON into `/wrap` action and suppression sets using recorded decision baselines |

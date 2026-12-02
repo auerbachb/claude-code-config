@@ -41,8 +41,10 @@ opt-in of issue #1544.
 | [behaviour-test.test.sh](../tests/behaviour-test.test.sh) | Offline tests for the behaviour-test runner, grader, and spend cap (no Claude API call) |
 | [bgwork-ceiling.test.sh](../tests/bgwork-ceiling.test.sh) | Tests for `bgwork-ceiling.sh` |
 | [board-actual-vs-plan.test.sh](../tests/board-actual-vs-plan.test.sh) | Fixture tests for the /board actual-against-plan cell and round roll-up: overrun-check.sh --actual-cell arithmetic, em dash for an unreadable start or bound, and the roll-up partition (under + over + unreadable = delivered) |
+| [board-meta-cache.test.sh](../tests/board-meta-cache.test.sh) | Tests for board-meta-cache.sh and the board title fence: round scope, refused failures, a corrupt miss, a warm hit with no gh call, and an observer that stays live |
 | [board-model-cell.test.sh](../tests/board-model-cell.test.sh) | Fixture tests for the /board Model cell extracted from board/SKILL.md: malformed records stop the merged walk at an em dash, a PR-backed row never falls back to session state, and each row and retry reads its own routed model |
 | [board-round-membership.test.sh](../tests/board-round-membership.test.sh) | Tests real per-session round dispatch/teardown, observer/legacy reads and board queue derivation |
+| [board-round-render.test.sh](../tests/board-round-render.test.sh) | 15-row board fixture: refill keeps merged members, one source line per row, cold and warm lookup counts |
 | [bounded-run.test.sh](../tests/bounded-run.test.sh) | Tests `lib/bounded-run.sh` — real exit status on the healthy path, 124 at the bound, the process-group kill, a late finisher's own status (failures included) rather than a false timeout, `normalize_bound` fallbacks, the source-only guard, and `kill_child`'s `ps`/`tr` guards keeping a missing helper off a caller's stderr contract |
 | [bugbot-invitation-process.test.sh](../tests/bugbot-invitation-process.test.sh) | Verify real BugBot invitation process cleanup and direct-child-only negative controls |
 | [bugbot-tier-excluded.test.sh](../tests/bugbot-tier-excluded.test.sh) | Tests the gate-to-exit-code contract of `bugbot-tier-excluded.sh` |
@@ -118,6 +120,7 @@ opt-in of issue #1544.
 | [issue-file.test.sh](../tests/issue-file.test.sh) | Exercises issue-file.sh's section, footer, title, and label checks against a stubbed gh, and the /issue-maker create block that calls it |
 | [issue-maker-log-scoping.test.sh](../tests/issue-maker-log-scoping.test.sh) | Regression tests for the `/issue-maker` session log colliding across concurrent conversations |
 | [lean-orchestrator-lists.test.sh](../tests/lean-orchestrator-lists.test.sh) | Parent-permitted list, /pm and /subagent parent-run steps and the monitor-mode pointer agree, and no step is both parent-run and handed off |
+| [leave-relay.test.sh](../tests/leave-relay.test.sh) | Proves a leave-time relay: one declaration, a per-session watch, and rejection of a stale or foreign generation |
 | [leave-time-elicitation.test.sh](../tests/leave-time-elicitation.test.sh) | Runs the real skill-embedded bash for `/subagent` Step 7's leave-time elicitation gate and overrun decision, and `/leave-by`'s "no deadline today" marker and launch-anyway `parks` override (issue #1679), plus the cross-file contracts those four blocks depend on |
 | [leave-time.test.sh](../tests/leave-time.test.sh) | Runs the real skill-embedded bash for `/leave-by`'s lead-time cascade and `/subagent` Step 7's deadline decline (issue #1525), plus the cross-file contracts: one deadline source, Monitor wake, and teardown on both sides of a pause |
 | [local-review.test.sh](../tests/local-review.test.sh) | Tests for `local-review.sh`; every CLI is a stub, so no network and no dependence on which CLIs are installed |
