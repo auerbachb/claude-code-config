@@ -1323,6 +1323,48 @@ jq -e '.last_merged_issue == 100' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
 : >"$lockdir.rollback-holding.release"
 wait "$owner" || fail "release-publish cleanup owner failed"
 
+# A has passed the final ownership check and published. B commits and
+# releases during the pause after that check. A's resume must not publish
+# again.
+sid="reclaim-release-after"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 THREAD_BOUNDARY_ROLLBACK_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 102 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-after-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-after-holding" ]] || fail "release-after cleanup did not pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_RELEASE_AFTER_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 103 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.release-after-holding" && "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.release-after-holding" ]] || fail "first caller did not pause after the final ownership check"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] \
+  || fail "first caller did not own the lock after the final check"
+: >"$lockdir.drop-after-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.rollback-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.rollback-holding" ]] || fail "release-after rollback did not pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+"$SCRIPT" note-merge --session "$sid" --issue 104 >/dev/null &
+second=$!
+wait "$second" || fail "second caller did not release after the final check"
+jq -e '.last_merged_issue == 104' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "second caller did not commit after the final check: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+: >"$lockdir.release-after-holding.release"
+wait "$first" || fail "first caller resumed from the final-check pause failed"
+jq -e '.last_merged_issue == 104' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "first caller published again over the released owner: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+: >"$lockdir.rollback-holding.release"
+wait "$owner" || fail "release-after cleanup owner failed"
+
 # After the exchange, a second restorer swaps the live lock back aside.
 # Cleanup must re-read before it deletes or exchanges, and put the live
 # owner back.
@@ -1443,13 +1485,70 @@ raise SystemExit(0 if fn(-100, os.fsencode(src), -100, os.fsencode(dest), 2) == 
   "$lockdir.sentinel" "$lockdir.restore"
 : >"$lockdir.restore.release-trash-holding.$restorer.release"
 sleep 0.3
-kept=0
-[[ -f "$lockdir.restore/keep" ]] && kept=1
-for d in "$lockdir.restore".rel.* "$lockdir.restore".trash.*; do
-  [[ -f "$d/keep" ]] && kept=1
-done
-[[ "$kept" == 1 ]] || fail "placeholder removal deleted the successor"
+[[ -f "$lockdir.restore/keep" ]] || fail "placeholder removal deleted the successor"
 [[ -f "$lockdir.hold.999999-1/owner-mark" ]] || fail "placeholder removal deleted the live aside"
+kill "$restorer" 2>/dev/null || true
+wait "$restorer" 2>/dev/null || true
+
+# The nonce check has passed. mv carries a successor away, and a new gate
+# appears on the public path before that successor is put back. The
+# successor must end on the public path, not left in trash.
+sid="reclaim-release-restore"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+printf '%s\n' keep >"$lockdir.hold.999999-1/owner-mark"
+THREAD_BOUNDARY_RESTORE_EXCHANGE_WAIT=1 THREAD_BOUNDARY_RELEASE_OURS_WAIT=1 \
+  THREAD_BOUNDARY_RELEASE_MV_WAIT=1 THREAD_BOUNDARY_RELEASE_RESTORE_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 101 >/dev/null &
+restorer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.restore-exchange-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-exchange-holding.$restorer" ]] || fail "restore restorer did not pause before the lock exchange"
+printf '%s\n' "$$" >"$lockdir/pid"
+: >"$lockdir.restore-exchange-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore.release-ours-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore.release-ours-holding.$restorer" ]] || fail "restore restorer did not pause after the gate check"
+: >"$lockdir.restore.release-ours-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore.release-mv-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore.release-mv-holding.$restorer" ]] || fail "restorer did not pause after the nonce check"
+mkdir -p "$lockdir.sentinel"
+printf '%s\n' sentinel >"$lockdir.sentinel/pid"
+printf '%s\n' keep >"$lockdir.sentinel/keep"
+python3 -c 'import ctypes, os, sys
+src, dest = sys.argv[1:]
+libc = ctypes.CDLL(None, use_errno=True)
+fn = libc.renameat2
+fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+raise SystemExit(0 if fn(-100, os.fsencode(src), -100, os.fsencode(dest), 2) == 0 else 1)' \
+  "$lockdir.sentinel" "$lockdir.restore"
+: >"$lockdir.restore.release-mv-holding.$restorer.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore.release-restore-holding.$restorer" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore.release-restore-holding.$restorer" ]] || fail "restorer did not pause before putting the moved gate back"
+mkdir -p "$lockdir.restore"
+printf '%s\n' third >"$lockdir.restore/third"
+: >"$lockdir.restore.release-restore-holding.$restorer.release"
+sleep 0.3
+[[ -f "$lockdir.restore/keep" ]] || fail "moved successor was left off the public gate"
+third_kept=0
+[[ -f "$lockdir.restore/third" ]] && third_kept=1
+for d in "$lockdir.restore".trash.*; do
+  [[ -f "$d/third" ]] && third_kept=1
+done
+[[ "$third_kept" == 1 ]] || fail "placeholder restoration deleted the new gate"
+[[ -f "$lockdir.hold.999999-1/owner-mark" ]] || fail "placeholder restoration deleted the live aside"
 kill "$restorer" 2>/dev/null || true
 wait "$restorer" 2>/dev/null || true
 

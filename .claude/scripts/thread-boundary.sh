@@ -718,12 +718,22 @@ _release_ours() {
     if [[ "$(sed -n '1p' "$dir/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
       _test_wait_release "${THREAD_BOUNDARY_RELEASE_TRASH_WAIT:-}" "${dir}.release-trash-holding.$$"
       if [[ "$(sed -n '1p' "$dir/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
+        # After the nonce check, before the move. A successor exchanged in
+        # here is what mv carries away.
+        _test_wait_release "${THREAD_BOUNDARY_RELEASE_MV_WAIT:-}" "${dir}.release-mv-holding.$$"
         trash="${dir}.trash.$$-$RANDOM"
         if mv "$dir" "$trash" 2>/dev/null; then
+          # After the move, before putting a foreign directory back. A new
+          # gate can appear on the public path in this gap.
+          _test_wait_release "${THREAD_BOUNDARY_RELEASE_RESTORE_WAIT:-}" "${dir}.release-restore-holding.$$"
           if [[ "$(sed -n '1p' "$trash/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
             rm -rf "$trash" 2>/dev/null || true
           elif [[ ! -e "$dir" && ! -L "$dir" ]]; then
             mv "$trash" "$dir" 2>/dev/null || true
+          else
+            # The public path was recreated. Exchange so the directory we
+            # moved is public again, and leave the new one aside.
+            _exchange_dirs "$trash" "$dir" || true
           fi
         fi
       fi
@@ -1196,6 +1206,10 @@ release_lock() {
       fi
     fi
   fi
+  # After the only canonical write. A pause here is after the final check.
+  # Resuming must not publish again: the next owner may already have
+  # released and left no public state file to restore.
+  _test_wait_release "${THREAD_BOUNDARY_RELEASE_AFTER_WAIT:-}" "$lock.release-after-holding"
   exec 9<&- 2>/dev/null || true
   [[ "$(lock_pid "$lock")" == "$$" ]] || return 0
   rm -rf "$lock" 2>/dev/null || true
