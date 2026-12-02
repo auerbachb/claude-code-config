@@ -635,7 +635,11 @@ _rollback_placeholder() {
     now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
     now=${now//$'\r'/}
     if [[ "$now" != "$mark" ]]; then
-      _exchange_dirs "$hold" "$dir" || true
+      if ! _exchange_dirs "$hold" "$dir"; then
+        if [[ ! -e "$dir" && -d "$hold" ]]; then
+          mv "$hold" "$dir" 2>/dev/null || true
+        fi
+      fi
       return 1
     fi
     tries=$((tries + 1))
@@ -671,7 +675,8 @@ _test_wait_release() {
   while [[ ! -f "${marker}.release" ]]; do
     i=$((i + 1))
     if [[ "$i" -gt 200 ]]; then
-      return 0
+      echo "thread-boundary: test wait timed out: $marker" >&2
+      exit 1
     fi
     sleep 0.05
   done
@@ -692,6 +697,7 @@ _take_closed() {
   fi
   snap=$(cat "$closed/pid" 2>/dev/null || true)
   _test_hold "${THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC:-}" "${closed}.renaming.$$"
+  _test_wait_release "${THREAD_BOUNDARY_CLAIM_RENAME_WAIT:-}" "${closed}.renaming.$$"
   if ! _retire_if_same "$closed" "$snap"; then
     : >"${closed}.rename-done.$$" 2>/dev/null || true
     return 1
@@ -881,24 +887,49 @@ _drop_held_lock() {
 # path and the previous directory at $lock.hold.<pid>-*. If that directory is
 # still a live owner, put it back. A dead aside is left for normal reclaim.
 _restore_abandoned_exchange() {
-  local lock="$1" pid hold gate aside pub
+  local lock="$1" pid hold gate aside pub ph
   pid=$(lock_pid "$lock")
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   kill -0 "$pid" 2>/dev/null && return 1
   # One restorer exchanges and deletes. A second exchange would put the live
   # lock aside again, and the first cleanup could then delete it.
   gate="${lock}.restore"
-  if ! mkdir "$gate" 2>/dev/null; then
+  if mkdir "$gate" 2>/dev/null; then
+    printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
+  else
     # A restorer that died before the exchange leaves this gate. Take it
     # only when that restorer is gone, then put the live aside back.
     if ! lock_is_stale "$gate"; then
       return 1
     fi
-    rm -rf "$gate" 2>/dev/null || true
-    mkdir "$gate" 2>/dev/null || return 1
+    _test_hold "${THREAD_BOUNDARY_RESTORE_STALE_HOLD_SEC:-}" "${lock}.restore-stale-holding.$$"
+    _test_wait_release "${THREAD_BOUNDARY_RESTORE_STALE_WAIT:-}" "${lock}.restore-stale-holding.$$"
+    # Exchange our placeholder in. Do not rm the gate by name: another
+    # waiter may have published a new one after the stale check.
+    ph="${gate}.ph.$$-$RANDOM"
+    if ! mkdir "$ph" 2>/dev/null; then
+      return 1
+    fi
+    printf '%s\n' "$$" >"$ph/pid" 2>/dev/null || true
+    if ! _exchange_dirs "$ph" "$gate"; then
+      rm -rf "$ph" 2>/dev/null || true
+      return 1
+    fi
+    # The name is ours only while it still carries this pid. A live
+    # directory left aside belongs to a waiter that will see the loss
+    # and stop. Swapping it back would restore a waiter that already left.
+    if [[ "$(lock_pid "$gate")" != "$$" ]]; then
+      if lock_is_stale "$ph"; then
+        rm -rf "$ph" 2>/dev/null || true
+      fi
+      return 1
+    fi
+    rm -rf "$ph" 2>/dev/null || true
   fi
-  printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
   _test_hold "${THREAD_BOUNDARY_RESTORE_GATE_HOLD_SEC:-}" "${lock}.restore-gate-holding"
+  if [[ "$(lock_pid "$gate")" != "$$" ]]; then
+    return 1
+  fi
   if [[ "$(lock_pid "$lock")" != "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
     rm -rf "$gate" 2>/dev/null || true
     return 1
@@ -907,6 +938,9 @@ _restore_abandoned_exchange() {
     [[ -d "$hold" ]] || continue
     if lock_is_stale "$hold"; then
       continue
+    fi
+    if [[ "$(lock_pid "$gate")" != "$$" ]]; then
+      return 1
     fi
     if ! _exchange_dirs "$hold" "$lock"; then
       rm -rf "$gate" 2>/dev/null || true

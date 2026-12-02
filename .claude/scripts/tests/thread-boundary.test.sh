@@ -418,7 +418,7 @@ printf '%s\n' 999999 >"$lockdir.reclaim/pid"
 printf '%s\n' 999999 >"$lockdir.reclaim.closed/pid"
 python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
 claim="$lockdir.reclaim.closed"
-THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC=3 "$SCRIPT" note-merge --session "$sid" --issue 30 >/dev/null &
+THREAD_BOUNDARY_CLAIM_RENAME_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 30 >/dev/null &
 second=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
   [[ -f "$claim.renaming.$second" ]] && break
@@ -432,8 +432,9 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
   sleep 0.05
 done
 [[ -f "$claim.published-holding" ]] || fail "first waiter did not publish a replacement claim while the second was paused"
-[[ -f "$claim.renaming.$second" ]] || fail "second waiter resumed before the replacement claim was published"
+[[ ! -f "$claim.rename-done.$second" ]] || fail "second waiter retired the claim before it was released"
 published=$(sed -n '1p' "$claim/pid" 2>/dev/null || true)
+: >"$claim.renaming.$second.release"
 [[ -n "$published" && "$published" != "999999" ]] || fail "published claim pid was not replaced"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
   [[ -f "$claim.rename-done.$second" ]] && break
@@ -761,6 +762,38 @@ done
 [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a waiter recorded a merge over the restored owner"
 kill "$waiter" 2>/dev/null || true
 wait "$waiter" 2>/dev/null || true
+
+# Two waiters both see the dead gate before either exchanges it. Neither
+# deletes the other's gate by path, and the live aside is restored.
+sid="reclaim-restore-stale-race"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1" "$lockdir.restore"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+printf '%s\n' 999998 >"$lockdir.restore/pid"
+THREAD_BOUNDARY_RESTORE_STALE_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 74 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore-stale-holding.$first" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-stale-holding.$first" ]] || fail "first restorer did not pause on the stale gate"
+THREAD_BOUNDARY_RESTORE_STALE_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 75 >/dev/null &
+second=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore-stale-holding.$second" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-stale-holding.$second" ]] || fail "second restorer did not pause on the stale gate"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "999999" ]] \
+  || fail "a restorer exchanged the lock while both still saw the stale gate"
+: >"$lockdir.restore-stale-holding.$first.release"
+: >"$lockdir.restore-stale-holding.$second.release"
+wait "$first" || fail "first stale-gate restorer failed"
+wait "$second" || fail "second stale-gate restorer failed"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "two stale-gate restorers deleted the live owner"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a stale-gate restorer recorded a merge"
 
 # Publish failed, and the fd and nonce checks have passed. A replacement
 # installed before the exchange must keep its pid.
