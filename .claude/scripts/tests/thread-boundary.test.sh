@@ -889,4 +889,73 @@ THREAD_BOUNDARY_NO_PYTHON=1 "$SCRIPT" note-merge --session "$sid" --issue 61 >/d
 jq -e '.last_merged_issue == 61' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "perl no-replace publish did not record the merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
+# The lock is created while the publisher is paused immediately before the
+# rename. Publication must leave that directory in place.
+sid="rename-before"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_BEFORE_RENAME_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 73 >/dev/null &
+publisher=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.before-rename-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.before-rename-holding" ]] || fail "publisher did not pause before the rename"
+[[ ! -e "$lockdir" ]] || fail "lock path existed before the pause"
+mkdir -p "$lockdir"
+printf '%s\n' "$$" >"$lockdir/pid"
+: >"$lockdir.before-rename-holding.release"
+sleep 0.4
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "publication replaced a directory created before the rename"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "publication recorded a merge over a directory created before the rename"
+kill "$publisher" 2>/dev/null || true
+wait "$publisher" 2>/dev/null || true
+
+# The exchange moves a live replacement aside. A second caller takes the
+# placeholder before rollback. The first replacement must come back, and the
+# second caller must not record the merge.
+sid="reclaim-rollback-live"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 THREAD_BOUNDARY_ROLLBACK_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 70 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-after-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-after-holding" ]] || fail "cleanup did not pause before the exchange"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=25 "$SCRIPT" note-merge --session "$sid" --issue 71 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.held-holding" ]] || fail "first replacement did not take the lock"
+: >"$lockdir.drop-after-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.rollback-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.rollback-holding" ]] || fail "rollback did not pause before exchanging back"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=20 "$SCRIPT" note-merge --session "$sid" --issue 72 >/dev/null &
+second=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] && break
+  sleep 0.05
+done
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] \
+  || fail "second caller did not take the placeholder"
+: >"$lockdir.rollback-holding.release"
+wait "$owner" || fail "rollback owner did not finish"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$first" ]] \
+  || fail "rollback left the first replacement aside"
+wait "$second" || fail "second caller failed"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" || "$(jq -r '.last_merged_issue' "$THREAD_BOUNDARY_DIR/$sid.json")" != "72" ]] \
+  || fail "second caller recorded the merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+wait "$first" || fail "first replacement failed"
+jq -e '.last_merged_issue == 71' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "first replacement recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
 printf '%s\n' "ok   — thread-boundary.sh"

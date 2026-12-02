@@ -471,22 +471,36 @@ raise SystemExit(1)
 ' "$src" "$dest" 2>/dev/null && return 0
     return 1
   fi
-  # No python. Linux renameat2 with RENAME_NOREPLACE does not replace a
-  # directory created after a existence check. Anywhere else, fail closed.
-  # mv is not used: a replacing rename would steal an empty lock.
-  [[ "$os" == Linux ]] || return 1
-  command -v perl >/dev/null 2>&1 || return 1
-  case "$(uname -m 2>/dev/null || true)" in
-    x86_64|amd64) base=316 ;;
-    aarch64|arm64|riscv64) base=276 ;;
-    i386|i686) base=353 ;;
-    arm*) base=382 ;;
-    ppc64*) base=357 ;;
-    s390x) base=347 ;;
-    *) return 1 ;;
-  esac
-  perl -e 'syscall($ARGV[0], -100, $ARGV[1], -100, $ARGV[2], 1) == 0 or exit 1' \
-    "$base" "$src" "$dest" 2>/dev/null
+  # No python. Linux uses renameat2 RENAME_NOREPLACE and does not fall
+  # through. Elsewhere a free lock is published with mv. A directory that
+  # already exists is left alone.
+  if [[ "$os" == Linux ]]; then
+    command -v perl >/dev/null 2>&1 || return 1
+    case "$(uname -m 2>/dev/null || true)" in
+      x86_64|amd64) base=316 ;;
+      aarch64|arm64|riscv64) base=276 ;;
+      i386|i686) base=353 ;;
+      arm*) base=382 ;;
+      ppc64*) base=357 ;;
+      s390x) base=347 ;;
+      *) return 1 ;;
+    esac
+    perl -e 'syscall($ARGV[0], -100, $ARGV[1], -100, $ARGV[2], 1) == 0 or exit 1' \
+      "$base" "$src" "$dest" 2>/dev/null
+    return
+  fi
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    return 1
+  fi
+  if ! mv "$src" "$dest" 2>/dev/null; then
+    return 1
+  fi
+  base=$(basename "$src")
+  if [[ -d "$dest/$base" ]]; then
+    mv "$dest/$base" "$src" 2>/dev/null || rm -rf "$dest/$base" 2>/dev/null || true
+    return 1
+  fi
+  return 0
 }
 
 # A live reclaim gate means the lock path may be empty only while its directory
@@ -575,6 +589,15 @@ _retire_if_same() {
   return 1
 }
 
+# A live lock that this cleanup moved aside goes back on the public path.
+# Its owner is the one release_lock may delete. The other directory stays.
+_restore_live_aside() {
+  local hold="$1" dir="$2" now="$3"
+  if [[ "$now" =~ ^[1-9][0-9]*$ ]] && kill -0 "$now" 2>/dev/null; then
+    _exchange_dirs "$hold" "$dir" || true
+  fi
+}
+
 # Swap a placeholder back, then delete it only when it is still ours.
 # Exchange only while the public path is still that placeholder. Two live
 # directories are not swapped, so a lock acquired on the public path stays there.
@@ -591,12 +614,14 @@ _rollback_placeholder() {
       return 0
     fi
     if [[ "$pub" != "$mark" ]]; then
+      _restore_live_aside "$hold" "$dir" "$now"
       return 1
     fi
     _test_wait_release "${THREAD_BOUNDARY_ROLLBACK_WAIT:-}" "${dir}.rollback-holding"
     pub=$(sed -n '1p' "$dir/pid" 2>/dev/null || true)
     pub=${pub//$'\r'/}
     if [[ "$pub" != "$mark" ]]; then
+      _restore_live_aside "$hold" "$dir" "$now"
       return 1
     fi
     if ! _exchange_dirs "$hold" "$dir"; then
@@ -928,6 +953,7 @@ acquire() {
       _test_hold "${THREAD_BOUNDARY_ACQUIRE_BEFORE_OPEN_HOLD_SEC:-}" "${lock}.before-open-holding"
       if exec 8<"$stage"; then
         born=$(dir_inode "$stage" || true)
+        _test_wait_release "${THREAD_BOUNDARY_BEFORE_RENAME_WAIT:-}" "${lock}.before-rename-holding"
         if _rename_onto "$stage" "$lock"; then
           # A test may pause here, before the gate check. The lock path is not
           # vacant during a live restore, so this rename does not succeed then.
@@ -978,12 +1004,17 @@ acquire() {
     sleep 0.05
   done
   _test_hold "${THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC:-}" "${lock}.held-holding"
+  if [[ "$(lock_pid "$lock")" != "$$" ]]; then
+    return 1
+  fi
   printf '%s\n' "$root/$sid.json"
 }
 
 release_lock() {
-  local root="$1" sid="$2"
-  rm -rf "$root/.lock-$sid" 2>/dev/null || true
+  local root="$1" sid="$2" lock
+  lock="$root/.lock-$sid"
+  [[ "$(lock_pid "$lock")" == "$$" ]] || return 0
+  rm -rf "$lock" 2>/dev/null || true
 }
 
 read_state() {
