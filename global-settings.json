@@ -367,6 +367,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/dev-server-sweep-hook.sh --report",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -381,6 +390,15 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/pause-all-relay.sh",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/dev-server-sweep-hook.sh --stop",
+            "timeout": 10
           }
         ]
       }
@@ -470,6 +488,15 @@
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/spend-subagent-tracker.sh",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/dev-server-sweep-hook.sh --stop",
+            "timeout": 10
           }
         ]
       }

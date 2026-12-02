@@ -266,6 +266,7 @@ opt-in of issue #1544.
 | [table-freshness.test.sh](../tests/table-freshness.test.sh) | Tests for `table-freshness.sh` — the four `--check` verdicts, the tick's firing case with a negative control on each silent one, durability across a simulated compaction, and per-session clock isolation |
 | [task-packet-design.test.sh](../tests/task-packet-design.test.sh) | Offline task-packet design walkthrough: overlap, resume, source drift, unknown evidence and context bounds |
 | [thread-boundary.test.sh](../tests/thread-boundary.test.sh) | Tests for `thread-boundary.sh`: one close hint, one advisory, orchestration silence |
+| [throwaway-pg.test.sh](../tests/throwaway-pg.test.sh) | Throwaway Postgres is tied to its command, and the stray sweep stops only an ownerless test database (issue #2278) |
 | [tick-digest-gate.test.sh](../tests/tick-digest-gate.test.sh) | Unchanged tick prints nothing, changed tick prints one bounded line, first tick stays silent, huge input stays bounded |
 | [ts-normalizer-parity.test.sh](../tests/ts-normalizer-parity.test.sh) | Drift guard that `merge-gate.sh` and `escalate-review.sh` order the same timestamps identically |
 | [unset-home-contract.test.sh](../tests/unset-home-contract.test.sh) | Shared unset-`HOME` contract for `reviewer-of.sh`, `session-state.sh`, `silence-watchdog.sh`, and `script-usage-report.sh` — `--help` answers, load-bearing runs exit 8 named, no fabricated `/.claude/...` paths (issue #1434) |
