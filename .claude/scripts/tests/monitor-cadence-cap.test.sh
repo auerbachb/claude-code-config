@@ -34,11 +34,17 @@ exec /bin/date "$@"
 EOF
 chmod +x "$TMP/bin/date"
 
-# First sleep is recorded. A zero delay is the due tick and returns success
-# once; every later sleep, including the full cadence after that tick, stops
-# the loop. A tight loop of zeroes would increment ZERO_COUNT past 1.
+# Cadence sleeps are recorded. Zero is the due tick and succeeds once; any
+# later cadence sleep stops the loop. A tight loop of zeroes increments
+# ZERO_COUNT past 1. A 0.05s poll from bounded-run or state-lock is not a
+# cadence: it succeeds and is not recorded. On a loaded runner the due path
+# polls once before its child exits, and recording that poll fails the
+# full-cadence assertion.
 cat > "$TMP/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == 0.05 ]]; then
+  exit 0
+fi
 printf '%s\n' "$1" >> "$SLEEP_LOG"
 if [[ "$1" == 0 ]]; then
   n=0
