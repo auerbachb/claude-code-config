@@ -545,4 +545,35 @@ wait "$reclaimer" || fail "replacement holder after a failed acquire failed"
 jq -e '.last_merged_issue == 39' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "replacement after a failed acquire recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
+# The owner has created its private directory and is paused before opening
+# it. The lock path is not published yet. A second caller may take that path.
+# The paused owner must open its own directory, fail the rename, and leave
+# the published pid alone.
+sid="reclaim-before-open"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_BEFORE_OPEN_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 42 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.before-open-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.before-open-holding" ]] || fail "owner did not pause before opening its directory"
+[[ ! -e "$lockdir" ]] || fail "lock path was published before the directory was opened"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=10 "$SCRIPT" note-merge --session "$sid" --issue 43 >/dev/null &
+reclaimer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.held-holding" ]] || fail "second caller did not hold the lock path"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "paused owner opened the published lock"
+wait "$owner" || fail "paused owner failed"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "paused owner replaced the published pid after opening its directory"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "paused owner recorded a merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+wait "$reclaimer" || fail "published lock holder failed"
+jq -e '.last_merged_issue == 43' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "published lock recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
 printf '%s\n' "ok   — thread-boundary.sh"

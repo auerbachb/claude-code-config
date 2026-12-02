@@ -759,6 +759,9 @@ acquire() {
     # cannot replace that directory before this fd refers to it.
     stage="${lock}.born.$$-$RANDOM"
     if [[ ! -e "$lock" ]] && mkdir "$stage" 2>/dev/null; then
+      # The pause is before the fd open. The lock path does not exist yet,
+      # so a waiter cannot hand this caller a replacement directory to open.
+      _test_hold "${THREAD_BOUNDARY_ACQUIRE_BEFORE_OPEN_HOLD_SEC:-}" "${lock}.before-open-holding"
       if exec 8<"$stage"; then
         born=$(dir_inode "$stage" || true)
         if _rename_onto "$stage" "$lock"; then
