@@ -613,7 +613,7 @@ _restore_live_aside() {
 # Exchange only while the public path is still that placeholder. Two live
 # directories are not swapped, so a lock acquired on the public path stays there.
 _rollback_placeholder() {
-  local hold="$1" dir="$2" mark="$3" now pub tries
+  local hold="$1" dir="$2" mark="$3" now pub tries nonce
   tries=0
   while true; do
     now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
@@ -635,6 +635,7 @@ _rollback_placeholder() {
       _restore_live_aside "$hold" "$dir" "$now"
       return 1
     fi
+    _test_wait_release "${THREAD_BOUNDARY_ROLLBACK_TAKE_WAIT:-}" "${dir}.rollback-take-holding"
     if ! _exchange_dirs "$hold" "$dir"; then
       tries=$((tries + 1))
       if [[ "$tries" -gt 40 ]]; then
@@ -646,10 +647,15 @@ _rollback_placeholder() {
     now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
     now=${now//$'\r'/}
     if [[ "$now" != "$mark" ]]; then
-      if ! _exchange_dirs "$hold" "$dir"; then
-        if [[ ! -e "$dir" && -d "$hold" ]]; then
-          mv "$hold" "$dir" 2>/dev/null || true
-        fi
+      nonce="swap-$$-$RANDOM"
+      printf '%s\n' "$nonce" >"$dir/swap-nonce" 2>/dev/null || true
+      _test_wait_release "${THREAD_BOUNDARY_ROLLBACK_SWAP_WAIT:-}" "${dir}.rollback-swap-holding"
+      if [[ "$(sed -n '1p' "$dir/swap-nonce" 2>/dev/null || true)" == "$nonce" ]]; then
+        _exchange_dirs "$hold" "$dir" || true
+      elif [[ ! -e "$dir" && ! -L "$dir" ]]; then
+        # The public path is gone. noreplace publishes this directory only
+        # when the path is still absent, so it cannot land inside a new lock.
+        _rename_onto "$hold" "$dir" || true
       fi
       return 1
     fi
@@ -687,6 +693,9 @@ _test_wait_release() {
     i=$((i + 1))
     if [[ "$i" -gt 200 ]]; then
       echo "thread-boundary: test wait timed out: $marker" >&2
+      if [[ -n "${ROOT:-}" && -n "${SESSION:-}" ]]; then
+        : >"$ROOT/$SESSION.wait-timed-out"
+      fi
       exit 1
     fi
     sleep 0.05
@@ -953,14 +962,24 @@ _restore_abandoned_exchange() {
     if [[ "$(lock_pid "$gate")" != "$$" ]]; then
       return 1
     fi
+    _test_wait_release "${THREAD_BOUNDARY_RESTORE_EXCHANGE_WAIT:-}" "${lock}.restore-exchange-holding.$$"
+    if [[ "$(lock_pid "$gate")" != "$$" ]]; then
+      return 1
+    fi
+    if [[ "$(lock_pid "$lock")" != "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
+      [[ "$(lock_pid "$gate")" == "$$" ]] && rm -rf "$gate" 2>/dev/null || true
+      return 1
+    fi
     if ! _exchange_dirs "$hold" "$lock"; then
-      rm -rf "$gate" 2>/dev/null || true
+      [[ "$(lock_pid "$gate")" == "$$" ]] && rm -rf "$gate" 2>/dev/null || true
       return 1
     fi
     _test_hold "${THREAD_BOUNDARY_RESTORE_HOLD_SEC:-}" "${lock}.restore-holding"
     aside=$(lock_pid "$hold")
     pub=$(lock_pid "$lock")
-    if [[ "$aside" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+    # Read the aside again at the delete. A second restorer can swap a live
+    # lock into $hold after the first read.
+    if [[ "$(lock_pid "$gate")" == "$$" && "$aside" == "$pid" && "$(lock_pid "$hold")" == "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
       rm -rf "$hold" 2>/dev/null || true
       rm -rf "$gate" 2>/dev/null || true
       return 0
@@ -1192,7 +1211,13 @@ esac
 require_jq || exit 0
 
 ROOT="$(state_root)" || exit 0
-PATH_OUT="$(acquire "$ROOT" "$SESSION")" || exit 0
+PATH_OUT="$(acquire "$ROOT" "$SESSION")" || true
+# acquire runs in a command substitution, so a test-wait timeout's exit 1
+# does not become this process's status. The marker does.
+if [[ -f "$ROOT/$SESSION.wait-timed-out" ]]; then
+  exit 1
+fi
+[[ -n "$PATH_OUT" ]] || exit 0
 # After the pid check. Cleanup may move this directory aside before the
 # state update. The update runs only if this process still owns that directory.
 _test_wait_release "${THREAD_BOUNDARY_COMMIT_WAIT:-}" "$ROOT/.lock-$SESSION.commit-holding.$$"

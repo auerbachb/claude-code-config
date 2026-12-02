@@ -1046,4 +1046,135 @@ wait "$owner" || fail "commit-race cleanup owner failed"
 jq -e '.last_merged_issue == 76' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "the caller left aside recorded state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
+# The first restorer is past its gate check and has not exchanged the lock.
+# The second restorer, which also passed the stale check, must not delete
+# the live aside.
+sid="reclaim-restore-exchange"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.hold.999999-1" "$lockdir.restore"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' "$$" >"$lockdir.hold.999999-1/pid"
+printf '%s\n' 999998 >"$lockdir.restore/pid"
+THREAD_BOUNDARY_RESTORE_STALE_WAIT=1 THREAD_BOUNDARY_RESTORE_EXCHANGE_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 83 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore-stale-holding.$first" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-stale-holding.$first" ]] || fail "first restorer did not pause on the stale gate"
+THREAD_BOUNDARY_RESTORE_STALE_WAIT=1 "$SCRIPT" note-merge --session "$sid" --issue 84 >/dev/null &
+second=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.restore-stale-holding.$second" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-stale-holding.$second" ]] || fail "second restorer did not pause on the stale gate"
+: >"$lockdir.restore-stale-holding.$first.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$lockdir.restore-exchange-holding.$first" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.restore-exchange-holding.$first" ]] || fail "first restorer did not pause after the gate check"
+: >"$lockdir.restore-stale-holding.$second.release"
+live=0
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] && live=1
+for d in "$lockdir".hold.*; do
+  [[ -d "$d" && "$(sed -n '1p' "$d/pid" 2>/dev/null || true)" == "$$" ]] && live=1
+done
+[[ "$live" == 1 ]] || fail "live owner disappeared while the first restorer was past the gate check"
+: >"$lockdir.restore-exchange-holding.$first.release"
+wait "$first" || fail "first restorer past the gate check failed"
+wait "$second" || fail "second restorer past the stale gate failed"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "restorers past the gate check deleted the live owner"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a restorer recorded a merge"
+
+# A new directory appears before the failed swap is restored. It must stay
+# itself: the live lock is not moved inside it.
+sid="reclaim-rollback-nest"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 \
+  THREAD_BOUNDARY_ROLLBACK_WAIT=1 THREAD_BOUNDARY_ROLLBACK_TAKE_WAIT=1 \
+  THREAD_BOUNDARY_ROLLBACK_SWAP_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 80 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-after-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-after-holding" ]] || fail "nest cleanup did not pause"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=25 "$SCRIPT" note-merge --session "$sid" --issue 81 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.held-holding" ]] || fail "nest first caller did not take the lock"
+: >"$lockdir.drop-after-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.rollback-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.rollback-holding" ]] || fail "nest rollback did not pause"
+: >"$lockdir.rollback-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.rollback-take-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.rollback-take-holding" ]] || fail "nest rollback did not pause before the exchange"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=25 "$SCRIPT" note-merge --session "$sid" --issue 82 >/dev/null &
+second=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] && break
+  sleep 0.05
+done
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$second" ]] \
+  || fail "second caller did not acquire before restoration"
+: >"$lockdir.rollback-take-holding.release"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.rollback-swap-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.rollback-swap-holding" ]] || fail "rollback did not pause before restoring the swapped lock"
+rm -rf "$lockdir"
+mkdir -p "$lockdir"
+printf '%s\n' sentinel >"$lockdir/pid"
+: >"$lockdir.rollback-swap-holding.release"
+sleep 0.3
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "sentinel" ]] \
+  || fail "restoration replaced the new lock: $(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)"
+kill "$owner" 2>/dev/null || true
+wait "$owner" 2>/dev/null || true
+kept=0
+for d in "$lockdir".hold.*; do
+  [[ -d "$d" && "$(sed -n '1p' "$d/pid" 2>/dev/null || true)" == "$second" ]] || continue
+  kept=1
+  base=$(basename "$d")
+  [[ ! -d "$lockdir/$base" ]] || fail "restoration moved the live lock inside the new directory"
+done
+[[ "$kept" == 1 ]] || fail "the acquired lock disappeared during restoration"
+kill "$first" "$second" 2>/dev/null || true
+wait "$first" 2>/dev/null || true
+wait "$second" 2>/dev/null || true
+
+# A test wait that nobody releases must fail the process. acquire's command
+# substitution would otherwise turn that exit into success.
+sid="wait-timeout"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_WAIT=1 \
+  "$SCRIPT" note-merge --session "$sid" --issue 79 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-after-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-after-holding" ]] || fail "timeout waiter did not pause"
+rc=0
+wait "$owner" || rc=$?
+[[ "$rc" -ne 0 ]] || fail "timed-out test wait exited 0"
+[[ -f "$THREAD_BOUNDARY_DIR/$sid.wait-timed-out" ]] || fail "timeout did not record a marker"
+
 printf '%s\n' "ok   — thread-boundary.sh"
