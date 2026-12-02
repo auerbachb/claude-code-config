@@ -16,6 +16,19 @@
 #     }
 #   }
 
+if [[ "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: post-merge-pull.sh
+
+PostToolUse hook. After a successful gh pr merge, pull main in the root
+repo and record the merged issue for the thread-boundary close hint.
+
+Reads the Claude Bash tool payload on stdin. Pass --help to print this
+text and exit 0.
+EOF
+  exit 0
+fi
+
 input=$(cat)
 
 command=$(echo "$input" | jq -r '.tool_input.command')
