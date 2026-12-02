@@ -127,6 +127,8 @@ hint=$(sed -n 's/^argument-hint: "\(.*\)"$/\1/p' "$skill/SKILL.md")
 [[ -n "$hint" && ${#hint} -le 160 && "$hint" == *menu* ]]
 menu="$skill/modules/shared/menu.md"
 grep -Fq 'unattended.sh is-active' "$menu"
+grep -Fq 'jq -e . ~/.claude/session-state.json' "$menu"
+grep -Fq 'a file that exists but fails to parse is unknown, never inactive' "$menu"
 grep -Fq 'Equivalent command: /pm' "$menu"
 grep -Fq 'cold-start only' "$menu"
 
