@@ -46,6 +46,13 @@ bash -n "$SO" && ok "standing-orders.sh parses" || bad "standing-orders.sh parse
 bash -n "$GUARD" && ok "guard parses" || bad "guard parses"
 bash -n "$DUE" && ok "due hook parses" || bad "due hook parses"
 
+"$SO" list --cwd "$REPO" >/dev/null
+rc=$?
+[ "$rc" -eq 0 ] && ok "an empty list exits 0" || bad "empty list exit $rc"
+"$SO" due --cwd "$REPO" >/dev/null
+rc=$?
+[ "$rc" -eq 0 ] && ok "an empty due list exits 0" || bad "empty due exit $rc"
+
 id="$("$SO" add --cwd "$REPO" --decision "Use one shared cache" --match "should we add a shared cache")"
 [ "$id" = "SO-1" ] && ok "first order is SO-1" || bad "first order id was $id"
 

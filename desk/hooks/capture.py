@@ -22,6 +22,9 @@ Flow:
   3. Live desk: one `human-queue.sh add --kind decision` per question, with
      the asking session as the return address. The desk's own session is
      allowed; any other session is denied with the receipt instruction.
+     A call that contains a question an active standing order already
+     answers is not queued: the question-tool guard denies that call, and
+     a deny does not stop this hook, so the skip is here.
      In the desk's own session, a question in the desk's set format
      (`1. [D-43] ...`) re-renders an item already queued and is not added
      again (issue #1779).
@@ -644,6 +647,37 @@ def repo_and_key(hook, cwd, session):
     return repo, key
 
 
+def standing_order_answers(cwd, question):
+    """True only when standing-orders.sh match exits 0 for this question.
+
+    The guard hook denies the tool call on that same exit. Both hooks run,
+    and a deny does not stop this one, so a hit here means the call is not
+    queued. Any other outcome (missing script, timeout, exit other than 0)
+    is not a hit: the question is still queued.
+    """
+    script = os.environ.get("STANDING_ORDERS_SH")
+    if not script:
+        script = os.path.normpath(os.path.join(
+            HOOK_DIR, "..", "..", ".claude", "scripts", "standing-orders.sh"))
+    if not os.path.isfile(script) or not os.access(script, os.X_OK):
+        return False
+    argv = [script, "match", "--question", question]
+    if isinstance(cwd, str) and cwd and os.path.isdir(cwd):
+        argv.extend(["--cwd", cwd])
+    try:
+        proc = subprocess.run(
+            argv,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=git_env(),
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
 def add_question(store, n, repo, key, session, q):
     args = ["add", "--kind", "decision", "--repo", repo, "--key", key,
             "--question", q.text, "--session", session]
@@ -722,6 +756,13 @@ def run(hook, raw):
         questions = [q for q in questions if not RERENDER_RE.match(q.text)]
         if not questions:
             # The desk showing queued items: the menu renders, nothing is added.
+            return None
+    # One answered question means the guard denies the whole call. Queue
+    # nothing from it, including the questions the order does not answer:
+    # those are asked again on their own.
+    cwd = data.get("cwd")
+    for q in questions:
+        if standing_order_answers(cwd, q.text):
             return None
     repo, key = repo_and_key(hook, data.get("cwd"), session)
     ids = []

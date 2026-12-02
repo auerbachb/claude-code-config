@@ -253,7 +253,9 @@ case "$CMD" in
       | if $active_only == 1 then select(.status == "active") else . end
       | (if .status == "active" and (ts != null) and (ts <= $now) then "due" else .status end) as $st
       | [.id, (.reassess_at // ""), $st, .decision] | @tsv')" || die 4 "could not list orders"
-    [ -n "$rows" ] && printf '%s\n' "$rows"
+    if [ -n "$rows" ]; then
+      printf '%s\n' "$rows"
+    fi
     ;;
   due)
     rows="$(printf '%s' "$DOC" | jq -r \
@@ -272,8 +274,8 @@ case "$CMD" in
       printf '%s\n' 'Ticked: standing-orders.sh keep <id>. Unticked: standing-orders.sh retire <id>.'
       printf '%s\n' 'Do not ask these as separate questions.'
       printf '%s\n' "$rows"
-    else
-      [ -n "$rows" ] && printf '%s\n' "$rows"
+    elif [ -n "$rows" ]; then
+      printf '%s\n' "$rows"
     fi
     ;;
   match)

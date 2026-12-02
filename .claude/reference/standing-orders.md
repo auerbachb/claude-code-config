@@ -19,6 +19,8 @@ The record is `~/.claude/standing-orders.json` (override `CLAUDE_STANDING_ORDERS
 
 `standing-order-guard.sh` is a PreToolUse hook on `AskUserQuestion`. It denies the call when any question contains an active order's phrase, and names the order. Due orders still match: reassessment does not cancel the decision. The reassessment question, whose text starts with `These standing orders are due.`, is not matched, so the click list can open. Option labels are not matched. A missing file, an unknown repo, or a broken read fails open.
 
+The capture hook runs too. A deny does not stop it, so `desk/hooks/capture.py` queues nothing from a call that contains an answered question. The questions that order does not answer are asked again on their own.
+
 ## One click list
 
 `standing-order-due.sh` runs on SessionStart. When any active order is due, it tells the session to ask exactly one `AskUserQuestion` with `multiSelect: true`, one option per order (`Keep SO-n: …`), and to `keep` the ticked ids and `retire` the rest. `standing-orders.sh due --click` prints that instruction.
