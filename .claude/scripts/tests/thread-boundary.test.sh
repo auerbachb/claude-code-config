@@ -922,6 +922,20 @@ THREAD_BOUNDARY_NO_PYTHON=1 "$SCRIPT" note-merge --session "$sid" --issue 61 >/d
 jq -e '.last_merged_issue == 61' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "perl no-replace publish did not record the merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
+# Python is present, but libc has no renameat2 wrapper. Publication and a
+# stale-lock exchange still go through the Linux syscall.
+sid="rename-syscall"
+THREAD_BOUNDARY_RENAME_NO_WRAPPER=1 "$SCRIPT" note-merge --session "$sid" --issue 91 >/dev/null
+jq -e '.last_merged_issue == 91' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "syscall publish did not record the merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+sid="exchange-syscall"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' "999999" >"$lockdir/pid"
+THREAD_BOUNDARY_RENAME_NO_WRAPPER=1 "$SCRIPT" note-merge --session "$sid" --issue 92 >/dev/null
+jq -e '.last_merged_issue == 92' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "syscall exchange did not record the merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
 # The lock is created while the publisher is paused immediately before the
 # rename. Publication must leave that directory in place.
 sid="rename-before"

@@ -449,11 +449,28 @@ try:
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
     renameat2 = getattr(libc, "renameat2", None)
+    if os.environ.get("THREAD_BOUNDARY_RENAME_NO_WRAPPER") == "1":
+        renameat2 = None
     if renameat2 is not None:
         renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         if renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 1) == 0:
             raise SystemExit(0)
         raise SystemExit(1)
+    if sys.platform.startswith("linux"):
+        import platform
+        nrs = {"x86_64": 316, "amd64": 316, "aarch64": 276, "arm64": 276, "riscv64": 276,
+               "i386": 353, "i686": 353, "ppc64": 357, "ppc64le": 357, "s390x": 347}
+        arm = platform.machine()
+        nr = nrs.get(arm)
+        if nr is None and arm.startswith("arm"):
+            nr = 382
+        if nr is not None:
+            sc = libc.syscall
+            sc.restype = ctypes.c_long
+            sc.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            if sc(nr, -100, os.fsencode(src), -100, os.fsencode(dest), 1) == 0:
+                raise SystemExit(0)
+            raise SystemExit(1)
     renamex_np = getattr(libc, "renamex_np", None)
     if renamex_np is not None:
         # RENAME_EXCL: do not replace a directory another caller published.
@@ -516,11 +533,28 @@ _exchange_dirs() {
 src, dest = sys.argv[1], sys.argv[2]
 libc = ctypes.CDLL(None, use_errno=True)
 renameat2 = getattr(libc, "renameat2", None)
+if os.environ.get("THREAD_BOUNDARY_RENAME_NO_WRAPPER") == "1":
+    renameat2 = None
 if renameat2 is not None:
     renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     if renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 2) == 0:
         raise SystemExit(0)
     raise SystemExit(1)
+if sys.platform.startswith("linux"):
+    import platform
+    nrs = {"x86_64": 316, "amd64": 316, "aarch64": 276, "arm64": 276, "riscv64": 276,
+           "i386": 353, "i686": 353, "ppc64": 357, "ppc64le": 357, "s390x": 347}
+    arm = platform.machine()
+    nr = nrs.get(arm)
+    if nr is None and arm.startswith("arm"):
+        nr = 382
+    if nr is not None:
+        sc = libc.syscall
+        sc.restype = ctypes.c_long
+        sc.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        if sc(nr, -100, os.fsencode(src), -100, os.fsencode(dest), 2) == 0:
+            raise SystemExit(0)
+        raise SystemExit(1)
 renamex_np = getattr(libc, "renamex_np", None)
 if renamex_np is not None:
     renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
@@ -1027,7 +1061,6 @@ acquire() {
             if [[ -n "$born" && "$now_ino" == "$born" ]] && _publish_pid "$lock" "$born" "$start"; then
               now_ino=$(dir_inode "$lock" || true)
               if [[ "$now_ino" == "$born" && "$(lock_pid "$lock")" == "$$" ]]; then
-                exec 8<&-
                 break
               fi
             fi
@@ -1069,8 +1102,25 @@ acquire() {
 }
 
 release_lock() {
-  local root="$1" sid="$2" lock
+  local root="$1" sid="$2" lock py
   lock="$root/.lock-$sid"
+  # The session file lives in this process's directory. Copy it out only
+  # while that directory is still the public lock, then close the fd.
+  if [[ "$(lock_pid "$lock")" == "$$" ]]; then
+    if [[ -f /proc/self/fd/9/state ]]; then
+      cp /proc/self/fd/9/state "$root/$sid.json" 2>/dev/null || true
+      chmod 600 "$root/$sid.json" 2>/dev/null || true
+    elif { true <&9; } 2>/dev/null; then
+      py=$(_python3 2>/dev/null || true)
+      if [[ -n "$py" ]]; then
+        "$py" -c 'import os, sys
+data = os.read(os.open("state", os.O_RDONLY, dir_fd=9), 1 << 20)
+open(sys.argv[1], "w").write(data.decode())' "$root/$sid.json" 2>/dev/null || true
+        chmod 600 "$root/$sid.json" 2>/dev/null || true
+      fi
+    fi
+  fi
+  exec 9<&- 2>/dev/null || true
   [[ "$(lock_pid "$lock")" == "$$" ]] || return 0
   rm -rf "$lock" 2>/dev/null || true
 }
@@ -1084,27 +1134,39 @@ read_state() {
 }
 
 write_state() {
-  local path="$1" json="$2" tmp lock
+  local path="$1" json="$2" lock want now py
   lock="$ROOT/.lock-$SESSION"
   _commit_owns "$lock" || return 1
-  tmp="$path.tmp.$$"
-  printf '%s\n' "$json" >"$tmp" || return 1
-  chmod 600 "$tmp" 2>/dev/null || true
-  # After the ownership check, before the replace. A restored owner can
-  # commit during this pause. This writer must not replace that update,
-  # and it must not put an older snapshot back over it.
+  # Open the directory we just proved we own. The fd stays on that inode
+  # when a swap moves it aside, so the write cannot land in the new owner's
+  # directory. The shared file is copied out at release, and only while
+  # this directory is still the public lock.
+  exec 9<"$lock" || return 1
+  want=$(sed -n '1p' "$ROOT/$SESSION.acquired-ino.$$" 2>/dev/null || true)
+  want=${want//$'\r'/}
+  now=$(dir_inode /proc/self/fd/9/ || true)
+  if [[ -z "$now" ]]; then
+    py=$(_python3 2>/dev/null || true)
+    if [[ -n "$py" ]]; then
+      now=$("$py" -c 'import os; print(os.fstat(9).st_ino)' 2>/dev/null || true)
+    fi
+  fi
+  if [[ -z "$want" || "$now" != "$want" ]]; then
+    exec 9<&-
+    return 1
+  fi
+  if [[ -d /proc/self/fd ]]; then
+    printf '%s\n' "$json" > /proc/self/fd/9/state || return 1
+  else
+    py=$(_python3 2>/dev/null || true)
+    if [[ -z "$py" ]]; then
+      exec 9<&-
+      return 1
+    fi
+    "$py" -c 'import os, sys
+os.write(os.open("state", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600, dir_fd=9), (sys.argv[1] + "\n").encode())' "$json" || return 1
+  fi
   _test_wait_release "${THREAD_BOUNDARY_COMMIT_WRITE_WAIT:-}" "$ROOT/.lock-$SESSION.commit-write-holding"
-  if ! _commit_owns "$lock"; then
-    rm -f "$tmp" 2>/dev/null || true
-    return 1
-  fi
-  if ! mv "$tmp" "$path"; then
-    rm -f "$tmp" 2>/dev/null || true
-    return 1
-  fi
-  if ! _commit_owns "$lock"; then
-    return 1
-  fi
 }
 
 SESSION=""
