@@ -439,8 +439,8 @@ _gate_is_ours() {
 _rename_onto() {
   local src="$1" dest="$2" base py os
   os=$(uname -s 2>/dev/null || true)
-  py=$(command -v python3 2>/dev/null || true)
-  if _python3_ok "$py" "$os"; then
+  py=$(_python3 2>/dev/null || true)
+  if [[ -n "$py" ]]; then
     "$py" -c 'import os, sys
 src, dest = sys.argv[1], sys.argv[2]
 if os.environ.get("THREAD_BOUNDARY_RENAME_NO_SYSCALL") == "1":
@@ -471,18 +471,22 @@ raise SystemExit(1)
 ' "$src" "$dest" 2>/dev/null && return 0
     return 1
   fi
-  if [[ -e "$dest" || -L "$dest" ]]; then
-    return 1
-  fi
-  if ! mv "$src" "$dest" 2>/dev/null; then
-    return 1
-  fi
-  base=$(basename "$src")
-  if [[ -d "$dest/$base" ]]; then
-    mv "$dest/$base" "$src" 2>/dev/null || rm -rf "$dest/$base" 2>/dev/null || true
-    return 1
-  fi
-  return 0
+  # No python. Linux renameat2 with RENAME_NOREPLACE does not replace a
+  # directory created after a existence check. Anywhere else, fail closed.
+  # mv is not used: a replacing rename would steal an empty lock.
+  [[ "$os" == Linux ]] || return 1
+  command -v perl >/dev/null 2>&1 || return 1
+  case "$(uname -m 2>/dev/null || true)" in
+    x86_64|amd64) base=316 ;;
+    aarch64|arm64|riscv64) base=276 ;;
+    i386|i686) base=353 ;;
+    arm*) base=382 ;;
+    ppc64*) base=357 ;;
+    s390x) base=347 ;;
+    *) return 1 ;;
+  esac
+  perl -e 'syscall($ARGV[0], -100, $ARGV[1], -100, $ARGV[2], 1) == 0 or exit 1' \
+    "$base" "$src" "$dest" 2>/dev/null
 }
 
 # A live reclaim gate means the lock path may be empty only while its directory
@@ -636,6 +640,7 @@ _take_closed() {
   snap=$(cat "$closed/pid" 2>/dev/null || true)
   _test_hold "${THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC:-}" "${closed}.renaming.$$"
   if ! _retire_if_same "$closed" "$snap"; then
+    : >"${closed}.rename-done.$$" 2>/dev/null || true
     return 1
   fi
   if ! mkdir "$closed" 2>/dev/null; then
@@ -783,8 +788,11 @@ _drop_if_content() {
   now=${now//$'\r'/}
   pub=$(sed -n '1p' "$dir/pid" 2>/dev/null || true)
   pub=${pub//$'\r'/}
+  # After the pid read. The public path is not deleted: a placeholder stays
+  # for the five-second recovery, and a replacement published here stays too.
+  _test_hold "${THREAD_BOUNDARY_DROP_DECIDE_HOLD_SEC:-}" "${dir}.drop-decide-holding"
   if [[ "$now" == "$snap" && "$pub" == "keep-$$" ]]; then
-    rm -rf "$hold" "$dir" 2>/dev/null || true
+    rm -rf "$hold" 2>/dev/null || true
     return 0
   fi
   if [[ "$now" == "$snap" ]]; then

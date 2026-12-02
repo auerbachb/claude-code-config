@@ -417,20 +417,30 @@ printf '%s\n' 999999 >"$lockdir/pid"
 printf '%s\n' 999999 >"$lockdir.reclaim/pid"
 printf '%s\n' 999999 >"$lockdir.reclaim.closed/pid"
 python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
-THREAD_BOUNDARY_CLAIM_HELD_HOLD_SEC=8 "$SCRIPT" note-merge --session "$sid" --issue 29 >/dev/null &
-first=$!
+claim="$lockdir.reclaim.closed"
 THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC=3 "$SCRIPT" note-merge --session "$sid" --issue 30 >/dev/null &
 second=$!
-claim="$lockdir.reclaim.closed"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
-  [[ -f "$claim.renaming.$second" && -f "$claim.published-holding" ]] && break
+  [[ -f "$claim.renaming.$second" ]] && break
   sleep 0.05
 done
 [[ -f "$claim.renaming.$second" ]] || fail "second dead-claim waiter did not pause"
+THREAD_BOUNDARY_CLAIM_HELD_HOLD_SEC=8 "$SCRIPT" note-merge --session "$sid" --issue 29 >/dev/null &
+first=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$claim.published-holding" ]] && break
+  sleep 0.05
+done
 [[ -f "$claim.published-holding" ]] || fail "first waiter did not publish a replacement claim while the second was paused"
+[[ -f "$claim.renaming.$second" ]] || fail "second waiter resumed before the replacement claim was published"
 published=$(sed -n '1p' "$claim/pid" 2>/dev/null || true)
 [[ -n "$published" && "$published" != "999999" ]] || fail "published claim pid was not replaced"
-sleep 4
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80; do
+  [[ -f "$claim.rename-done.$second" ]] && break
+  sleep 0.05
+done
+[[ -f "$claim.rename-done.$second" ]] || fail "second waiter did not finish its retirement attempt"
+kill -0 "$first" 2>/dev/null || fail "first waiter released the claim before the second finished"
 [[ "$(sed -n '1p' "$claim/pid" 2>/dev/null || true)" == "$published" ]] \
   || fail "second waiter discarded the published claim"
 wait "$first" || fail "first dead-claim waiter failed"
@@ -778,8 +788,9 @@ if [[ -n "$jq_bin" ]]; then
 fi
 PATH="$pdir" THREAD_BOUNDARY_NO_PROC_FD=1 "$SCRIPT" note-merge --session "$sid" --issue 51 >/dev/null
 [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "path publish recorded a merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
-if [[ -f "$lockdir/pid" ]]; then
-  fail "path publish wrote a pid: $(cat "$lockdir/pid" 2>/dev/null || true)"
+pid=$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)
+if [[ "$pid" =~ ^[0-9]+$ ]]; then
+  fail "path publish wrote an owner pid: $pid"
 fi
 
 # After the exchange the public path is the placeholder. A replacement
@@ -814,5 +825,47 @@ jq -e '.last_merged_issue == 53' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
 sid="rename-closed"
 THREAD_BOUNDARY_RENAME_NO_SYSCALL=1 "$SCRIPT" note-merge --session "$sid" --issue 54 >/dev/null
 [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "syscall-less rename recorded a merge"
+
+# The pid was already read. A replacement published before removal must stay.
+# The public path is left in place, so this does not depend on deleting it.
+sid="reclaim-drop-decide"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_DECIDE_HOLD_SEC=3 \
+  "$SCRIPT" note-merge --session "$sid" --issue 58 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-decide-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-decide-holding" ]] || fail "cleanup did not pause after reading the placeholder pid"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=20 "$SCRIPT" note-merge --session "$sid" --issue 59 >/dev/null &
+reclaimer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.held-holding" ]] || fail "reclaimer did not take the lock after the pid read"
+wait "$owner" || fail "pid-read owner did not finish"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "cleanup deleted the lock published after the pid read"
+wait "$reclaimer" || fail "replacement holder after the pid read failed"
+jq -e '.last_merged_issue == 59' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "pid-read replacement recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
+# No python. An existing directory must not be replaced, and a missing one
+# is published with renameat2 RENAME_NOREPLACE rather than mv.
+sid="rename-mv"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' "$$" >"$lockdir/pid"
+THREAD_BOUNDARY_NO_PYTHON=1 "$SCRIPT" note-merge --session "$sid" --issue 60 >/dev/null
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "publish replaced a live lock without python"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "no-python publish recorded a merge over a live lock"
+sid="rename-perl"
+THREAD_BOUNDARY_NO_PYTHON=1 "$SCRIPT" note-merge --session "$sid" --issue 61 >/dev/null
+jq -e '.last_merged_issue == 61' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "perl no-replace publish did not record the merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
 printf '%s\n' "ok   — thread-boundary.sh"
