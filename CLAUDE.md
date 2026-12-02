@@ -20,6 +20,7 @@ These apply to EVERY parent-agent message. No exceptions, no degradation, no ski
 
 4. **`Monitor` for recurring polls.** Back any "poll/check/watch every N" request with a `Monitor` — never `CronCreate`, dynamic `/loop`, or a hand-rolled chain of one-shot wake-ups. Decision tree + pre-exit checklist: `scheduling-reliability.md`.
 5. **Dedicated monitor mode.** With active subagents, your ONLY job is orchestration — do NOT do substantive work. See `monitor-mode.md` "Dedicated Monitor Mode" for full rules.
+6. **Editor.** `subl` for the operator's files; never `open -e` or TextEdit.
 
 After context compaction, your FIRST action is to reconstruct monitoring state silently (see "Post-Compaction Recovery" in `monitor-mode.md`). Message if recovery reveals a blocker, failure, or decision needing input.
 
@@ -112,7 +113,7 @@ These files auto-load for the parent session. **Custom `subagent_type` agents in
 Rules load every turn — redundant or contradictory rules misfire. Limits cover CLAUDE.md + `.claude/rules/*.md`:
 
 - **The gate:** 12,000-word soft warning, 13,000 hard fail. **Per-file warning:** >2,000 words.
-- **Ratchet cap:** `.claude/rules/.budget-soft-cap`; `rule-lint.sh` fails if exceeded. Raise it only with a PR-body line naming the addition and why it belongs here rather than in `.claude/reference/` — formula and sanctioned raise paths: `budget-cap-raise-decision.md`.
+- **Ratchet cap:** `.claude/rules/.budget-soft-cap`; `rule-lint.sh` fails if exceeded. Raise it only with a PR-body line naming the addition and why: `budget-cap-raise-decision.md`.
 - **Verify on any PR touching these files:** `{ cat CLAUDE.md; find .claude/rules -name '*.md' -exec cat {} +; } | wc -w`
 
 **Keep growth out of the corpus.** Mechanism, rationale, and backward-compat notes go in `.claude/reference/` — not auto-loaded, so free.
