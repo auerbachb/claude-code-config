@@ -49,6 +49,8 @@
 # Bash 3.2 compatible (macOS). Exchanging a dead lock uses python3 when it
 # is installed, and perl's renameat2 syscall on Linux when python3 is not.
 # Without either, a dead lock stays for a later caller that has one of them.
+# The macOS /usr/bin/python3 that only opens the Command Line Tools installer
+# is not executed.
 
 set -euo pipefail
 
@@ -102,16 +104,35 @@ require_jq() {
   command -v jq >/dev/null 2>&1
 }
 
+# 0 when this Darwin file is Apple's installer trampoline. Running it opens
+# the Command Line Tools prompt. A real interpreter does not contain that text.
+_python3_installer_stub() {
+  local c="$1" os="$2"
+  [[ "$os" == Darwin ]] || return 1
+  grep -a -q 'xcode-select' "$c" 2>/dev/null
+}
+
+# 0 when c is an interpreter we can run. The Darwin installer trampoline is not.
+_python3_ok() {
+  local c="$1" os="$2"
+  [[ -n "$c" && -x "$c" ]] || return 1
+  _python3_installer_stub "$c" "$os" && return 1
+  return 0
+}
+
 # python3 on PATH, or a standard install when PATH was narrowed.
+# THREAD_BOUNDARY_NO_PYTHON=1 is test-only. Production leaves it unset.
 _python3() {
-  local c
+  local c os
+  [[ "${THREAD_BOUNDARY_NO_PYTHON:-}" == 1 ]] && return 1
+  os=$(uname -s 2>/dev/null || true)
   c=$(command -v python3 2>/dev/null || true)
-  if [[ -n "$c" && -x "$c" ]]; then
+  if _python3_ok "$c" "$os"; then
     printf '%s\n' "$c"
     return 0
   fi
   for c in /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
-    if [[ -x "$c" ]]; then
+    if _python3_ok "$c" "$os"; then
       printf '%s\n' "$c"
       return 0
     fi
@@ -249,7 +270,7 @@ dir_inode() {
 # with dir_fd. Without Python, /proc/self/fd/8/pid is the same openat. A
 # path write is only the last resort, where neither of those exists.
 _publish_pid() {
-  local path="$1" born="$2" start_line="$3" hold fd_ino path_ino write_hold
+  local path="$1" born="$2" start_line="$3" hold fd_ino path_ino write_hold py os
   if [[ "${THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL:-}" == 1 ]]; then
     return 1
   fi
@@ -259,8 +280,10 @@ _publish_pid() {
   write_hold="${THREAD_BOUNDARY_ACQUIRE_PUBLISH_WRITE_HOLD_SEC:-0}"
   [[ "$write_hold" =~ ^[0-9]+$ ]] || write_hold=0
   [[ "$write_hold" -le 30 ]] || write_hold=0
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import os, sys, time
+  os=$(uname -s 2>/dev/null || true)
+  py=$(command -v python3 2>/dev/null || true)
+  if _python3_ok "$py" "$os"; then
+    "$py" -c 'import os, sys, time
 path, born, hold, marker, pid, start, write_hold, write_marker = sys.argv[1:]
 fd = 8
 flags = os.O_RDONLY
@@ -412,9 +435,11 @@ _gate_is_ours() {
 # an empty one, stays put: replacing it would steal a pidless gate, and plain
 # mv would move src inside it and refresh its mtime.
 _rename_onto() {
-  local src="$1" dest="$2" base
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import os, sys
+  local src="$1" dest="$2" base py os
+  os=$(uname -s 2>/dev/null || true)
+  py=$(command -v python3 2>/dev/null || true)
+  if _python3_ok "$py" "$os"; then
+    "$py" -c 'import os, sys
 src, dest = sys.argv[1], sys.argv[2]
 try:
     import ctypes
@@ -491,6 +516,9 @@ raise SystemExit(1)
     return 0
   fi
   command -v perl >/dev/null 2>&1 || return 1
+  # These numbers are Linux renameat2. Darwin's uname -m is x86_64 or arm64,
+  # and perl is always installed there, so the syscall must not run on macOS.
+  [[ "$(uname -s 2>/dev/null || true)" == Linux ]] || return 1
   case "$(uname -m 2>/dev/null || true)" in
     x86_64|amd64) nr=316 ;;
     aarch64|arm64|riscv64) nr=276 ;;

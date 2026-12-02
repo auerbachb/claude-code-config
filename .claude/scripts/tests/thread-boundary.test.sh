@@ -576,4 +576,80 @@ wait "$reclaimer" || fail "published lock holder failed"
 jq -e '.last_merged_issue == 43' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "published lock recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
+# No python3. Linux still exchanges a dead lock through perl's renameat2.
+sid="exchange-perl"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' 999999 >"$lockdir/pid"
+THREAD_BOUNDARY_NO_PYTHON=1 run note-merge --session "$sid" --issue 44 >/dev/null
+jq -e '.last_merged_issue == 44' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "perl exchange did not recover the dead lock: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
+# macOS without python3 must not issue the Linux renameat2 syscall. perl is
+# present, and uname -m is x86_64, but uname -s is Darwin.
+sid="exchange-darwin"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' 999999 >"$lockdir/pid"
+bindir="$TMP/darwin-bin"
+mkdir -p "$bindir"
+cat >"$bindir/uname" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" >>"${UNAME_LOG:?}"
+case "$1" in
+  -s) printf '%s\n' Darwin ;;
+  -m) printf '%s\n' x86_64 ;;
+esac
+EOF
+cat >"$bindir/perl" <<'EOF'
+#!/bin/sh
+printf '%s\n' perl >>"${PERL_LOG:?}"
+exit 1
+EOF
+chmod +x "$bindir/uname" "$bindir/perl"
+: >"$TMP/uname.log"
+: >"$TMP/perl.log"
+PATH="$bindir:$PATH" UNAME_LOG="$TMP/uname.log" PERL_LOG="$TMP/perl.log" \
+  THREAD_BOUNDARY_NO_PYTHON=1 "$SCRIPT" note-merge --session "$sid" --issue 45 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -s "$TMP/uname.log" ]] && break
+  sleep 0.05
+done
+[[ -s "$TMP/uname.log" ]] || fail "exchange did not ask for the operating system"
+sleep 0.3
+[[ ! -s "$TMP/perl.log" ]] || fail "Darwin exchange invoked perl: $(cat "$TMP/perl.log" 2>/dev/null || true)"
+kill "$owner" 2>/dev/null || true
+wait "$owner" 2>/dev/null || true
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == 999999 ]] \
+  || fail "Darwin exchange changed the dead lock: $(cat "$lockdir/pid" 2>/dev/null || true)"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "Darwin exchange recorded a merge"
+
+# A python3 whose body only asks for the Command Line Tools installer must
+# not be executed. The real interpreter is used instead.
+sid="python-stub"
+bindir="$TMP/stub-bin"
+mkdir -p "$bindir"
+cat >"$bindir/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -s) printf '%s\n' Darwin ;;
+  *) command /usr/bin/uname "$@" ;;
+esac
+EOF
+cat >"$bindir/python3" <<'EOF'
+#!/bin/sh
+printf '%s\n' ran >>"${STUB_LOG:?}"
+exit 1
+EOF
+# The trampoline is identified by this text. The test must not run it.
+printf '\n%s\n' 'xcode-select: note: no developer tools were found' >>"$bindir/python3"
+chmod +x "$bindir/uname" "$bindir/python3"
+: >"$TMP/stub.log"
+PATH="$bindir:$PATH" STUB_LOG="$TMP/stub.log" \
+  "$SCRIPT" note-merge --session "$sid" --issue 46 >/dev/null
+[[ ! -s "$TMP/stub.log" ]] || fail "installer trampoline was executed"
+jq -e '.last_merged_issue == 46' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "note-merge did not fall through to a real python3: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
 printf '%s\n' "ok   — thread-boundary.sh"
