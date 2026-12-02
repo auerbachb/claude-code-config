@@ -1976,6 +1976,9 @@ evidence (`session-state-schema.json` `_rounds_comment`).
 REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
 [[ "$REPO_KEY" == "_unknown" ]] && REPO_KEY=""
 ROUND_ISSUES=(<every issue number in this round, execution order>)
+# Caller-declared: new replaces a different set; extend unions onto this
+# session's record and keeps dispatched_at. Unset with a live record is extend.
+# Unset with no record writes a fresh record, the same as new.
 ROUND_MEMBERS=$(printf '%s\n' "${ROUND_ISSUES[@]:-}" | jq -R . | jq -s -c .)
 ROUND_NOW=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
 # This is an ownership key, unlike table_render's observer/default clock.
@@ -2001,20 +2004,44 @@ else
   else
     WRITE_ROUND=true
     REORDER_ONLY=false
+    EXTEND_UNION=false
     if printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '
       . != null and (((.members - $now) | length) == 0)
       and ((($now - .members) | length) == 0)' >/dev/null; then
       WRITE_ROUND=false
       if ! printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '.members == $now' >/dev/null; then REORDER_ONLY=true; fi
+    else
+      ROUND_MODE_RAW="${ROUND_MODE:-}"
+      if [[ -z "$ROUND_MODE_RAW" ]]; then
+        if [[ "$EXISTING_ROUND" == null ]]; then EFFECTIVE_MODE=new; else EFFECTIVE_MODE=extend; fi
+      elif [[ "$ROUND_MODE_RAW" == extend || "$ROUND_MODE_RAW" == new ]]; then
+        EFFECTIVE_MODE=$ROUND_MODE_RAW
+      else
+        echo 'DEGRADED: ROUND_MODE must be extend or new — round membership not recorded'
+        WRITE_ROUND=false
+        EFFECTIVE_MODE=""
+      fi
+      # extend keeps earlier members, including finished ones, in recorded order.
+      # A supplied set that is already contained makes no write and does not shrink.
+      # The first member stays the recorded one; stoppage notes use it.
+      if [[ "$WRITE_ROUND" == true && "$EXISTING_ROUND" != null && "$EFFECTIVE_MODE" == extend ]]; then
+        if printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '(($now - .members) | length) == 0' >/dev/null; then
+          WRITE_ROUND=false
+        else
+          EXTEND_UNION=true
+        fi
+      fi
     fi
     if [[ "$WRITE_ROUND" == true || "$REORDER_ONLY" == true ]]; then
+      CAS_RC=0
       if [[ "$REORDER_ONLY" == true ]]; then
         # Re-planned order is the same round: keep its original dispatch time.
         ROUND_NOW=$(printf '%s' "$EXISTING_ROUND" | jq -r '.dispatched_at')
-      fi
-      CAS_RC=0
-      if [[ "$REORDER_ONLY" == true ]]; then
         ROUND_VALUE=$(printf '%s' "$EXISTING_ROUND" | jq -c --argjson members "$ROUND_MEMBERS" '.members=$members') || CAS_RC=$?
+      elif [[ "$EXTEND_UNION" == true ]]; then
+        ROUND_VALUE=$(printf '%s' "$EXISTING_ROUND" | jq -c --argjson add "$ROUND_MEMBERS" '
+          .members as $have
+          | .members = ($have + [$add[] | select(. as $m | ($have | index($m)) == null)])') || CAS_RC=$?
       else
         ROUND_VALUE=$(jq -cn --argjson members "$ROUND_MEMBERS" --arg at "$ROUND_NOW" --arg session "$ROUND_SESSION" \
           '{members:$members,dispatched_at:$at,session:$session}') || CAS_RC=$?
@@ -2050,9 +2077,10 @@ from `pipelines`, it owns **no** record — and Step 8's teardown will therefore
 round that is not its own and leave it alone. The one thing a loser must never do is
 write or clear `.round`; everything else about its round is unchanged.
 
-And **do not re-write this record on a refill** — Step 8 promotes a queued member by
-writing that issue's own `started_at`, and that alone flips the row from the derived
-queued view to the running view. `members` describes the round, not what has started.
+A refill dispatch of new picks sets `ROUND_MODE=extend` and unions those picks
+onto the recorded members. It never removes earlier members, including finished
+ones, and it keeps `dispatched_at`. Promoting a member that is already queued
+still writes only that issue's `started_at` (7.1) and does not shrink `members`.
 
 ### 7.1: Record each pipeline's launch time (once, at spawn)
 
@@ -2528,9 +2556,12 @@ Cadence: `"$ACTIVE_WORK_CAP_SH" --poll-interval <running pipelines>` prints 120 
 
    ```bash
    # ENDED_ROUND_ISSUES is CALLER-DECLARED and you assign it right here, exactly
-   # as 7.0's ROUND_ISSUES is: the round that just ended, in 7.0's order. You
-   # know it from the terminal board you just emitted; it is re-declared here
-   # rather than remembered because a compaction wipes 7.0's shell variables.
+   # as 7.0's ROUND_ISSUES is. Redeclare the full recorded membership shown on
+   # the terminal board, including earlier finished members from refills, in
+   # that recorded order. A list of only the latest picks does not match the
+   # union, and the slot stays. Re-declare it rather than remembering 7.0's
+   # shell variables, because a compaction wipes them. Emit the terminal board,
+   # record --note-rendered --active 0, then clear the slot.
    ENDED_ROUND_ISSUES=(<every issue number in the round that just ended, 7.0's order>)
    # An unfilled placeholder is not an empty round — `"${arr[@]}"` on an unset
    # array yields ONE empty string, so ENDED_MEMBERS would be `[""]`, no record
@@ -2570,11 +2601,12 @@ Cadence: `"$ACTIVE_WORK_CAP_SH" --poll-interval <running pipelines>` prints 120 
    fi
    ```
 
-   **Only the round's END clears it.** A refill inside a live round writes the
-   promoted issue's `started_at` (7.1) and nothing else: `members` still describes
-   the same round, and the promoted issue simply stops matching /board's "member
-   with no `started_at`" queued test. Clearing on a refill would delete the queue
-   the board is reading.
+   **Only the round's END clears it.** A refill dispatch of new picks uses
+   `extend` and keeps every earlier member. Promoting one that is already queued
+   writes that issue's `started_at` (7.1) and nothing else: it stops matching
+   /board's "member with no `started_at`" queued test. Clearing on a refill
+   would delete the finished rows the terminal board is showing. The clear
+   list is the full union from that board, not the latest picks alone.
 7. **Check for stale agents.** >15 min for Phase A, >10 min for Phase B, >5 min for Phase C without reporting — investigate.
 8. **Renew due claims (Step 8.1, with `DUE_ONLY=1`).** For each pipeline with a recorded `claim_holder` — running **or queued** (Step 6.0 claims and records queued issues too) — renew only when its `claim_renewed_at` is **≥30 minutes** old. **Never renew on every tick** — a 60-second cadence would cost a GitHub round trip per pipeline per minute for no gain, since the helper itself writes nothing until renewal is due.
 
