@@ -437,7 +437,7 @@ _gate_is_ours() {
 # an empty one, stays put: replacing it would steal a pidless gate, and plain
 # mv would move src inside it and refresh its mtime.
 _rename_onto() {
-  local src="$1" dest="$2" base py os
+  local src="$1" dest="$2" py os
   os=$(uname -s 2>/dev/null || true)
   py=$(_python3 2>/dev/null || true)
   if [[ -n "$py" ]]; then
@@ -472,8 +472,8 @@ raise SystemExit(1)
     return 1
   fi
   # No python. Linux uses renameat2 RENAME_NOREPLACE and does not fall
-  # through. Elsewhere a free lock is published with mv. A directory that
-  # already exists is left alone.
+  # through. Elsewhere there is no atomic no-replace, so publication fails
+  # closed. mv could replace an empty directory created after its check.
   if [[ "$os" == Linux ]]; then
     command -v perl >/dev/null 2>&1 || return 1
     case "$(uname -m 2>/dev/null || true)" in
@@ -489,18 +489,7 @@ raise SystemExit(1)
       "$base" "$src" "$dest" 2>/dev/null
     return
   fi
-  if [[ -e "$dest" || -L "$dest" ]]; then
-    return 1
-  fi
-  if ! mv "$src" "$dest" 2>/dev/null; then
-    return 1
-  fi
-  base=$(basename "$src")
-  if [[ -d "$dest/$base" ]]; then
-    mv "$dest/$base" "$src" 2>/dev/null || rm -rf "$dest/$base" 2>/dev/null || true
-    return 1
-  fi
-  return 0
+  return 1
 }
 
 # A live reclaim gate means the lock path may be empty only while its directory
@@ -1092,34 +1081,27 @@ read_state() {
 }
 
 write_state() {
-  local path="$1" json="$2" tmp prior lock
+  local path="$1" json="$2" tmp lock
   lock="$ROOT/.lock-$SESSION"
   _commit_owns "$lock" || return 1
   tmp="$path.tmp.$$"
   printf '%s\n' "$json" >"$tmp" || return 1
   chmod 600 "$tmp" 2>/dev/null || true
+  # After the ownership check, before the replace. A restored owner can
+  # commit during this pause. This writer must not replace that update,
+  # and it must not put an older snapshot back over it.
+  _test_wait_release "${THREAD_BOUNDARY_COMMIT_WRITE_WAIT:-}" "$ROOT/.lock-$SESSION.commit-write-holding"
   if ! _commit_owns "$lock"; then
     rm -f "$tmp" 2>/dev/null || true
     return 1
   fi
-  prior="$path.prior.$$"
-  if [[ -f "$path" ]]; then
-    cp "$path" "$prior" 2>/dev/null || true
-  fi
   if ! mv "$tmp" "$path"; then
-    rm -f "$tmp" "$prior" 2>/dev/null || true
+    rm -f "$tmp" 2>/dev/null || true
     return 1
   fi
   if ! _commit_owns "$lock"; then
-    if [[ -f "$prior" ]]; then
-      mv "$prior" "$path" 2>/dev/null || true
-    else
-      rm -f "$path" 2>/dev/null || true
-    fi
-    rm -f "$prior" 2>/dev/null || true
     return 1
   fi
-  rm -f "$prior" 2>/dev/null || true
 }
 
 SESSION=""
