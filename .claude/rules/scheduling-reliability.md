@@ -20,10 +20,10 @@ This file covers between-turn polling; **background work in flight is a polling 
 
 Routing only; `/leave-by` owns the source gate, countermand, and check-in wording.
 
-- Route a wall-clock stop stated in chat to `/leave-by`, from **any** orchestration thread. Arming one is not becoming a `/pm` thread. Only a live user message arms, changes, or cancels one; a message during the runway **re-plans**.
+- Route a wall-clock stop in chat to `/leave-by` from any orchestration thread. Only a live user message arms, changes, or cancels one. A relay that `leave-relay.sh prove` accepts for this repo's generation may wind that session down; it never arms, changes, or cancels. A runway message **re-plans**.
 - **With none armed, ask** (#1679): attended threads elicit it via `/leave-by --elicit` before the first new-pipeline launch; an overrun asks once per issue per deadline. Never headless, in `/pm day`/`--window`, or at phase transitions.
 - The deadline is repo-scoped (`.window.deadline_epoch`); read it through `session-state.sh` and decline over-running pipelines each launch (`/subagent` Step 7, `phase-protocols.md` §Launch gate) against the pause point `deadline_epoch − lead_minutes×60`.
-- **At session start and after compaction, recover it** — `--session-view` projects no `.leave`, so an unrecovered declaration dies with its Monitor and the wind-down never fires. Run `/leave-by` Step 11 whenever `.repos["<key>"].leave` exists.
+- **At session start and after compaction, recover it.** `--session-view` hides `.leave`. Run `/leave-by` Step 11 when `.repos["<key>"].leave` exists. Another session runs `leave-relay.sh recover` and arms only its own watch.
 
 Mechanism, rationale: `.claude/reference/leave-time.md`.
 
@@ -49,7 +49,7 @@ Before any polling turn ends (`Monitor`, legacy one-shot, or a turn ending with 
    - `Monitor`: verify its task is active and its command emitted the latest expected tick.
    - Legacy `ScheduleWakeup`: confirm this turn's next-tick call returned cleanly; never chain it — switch to `Monitor`.
    - Background work: `bgwork-ceiling.sh --check` passes; else arm the hook advisory's exact command.
-2. **Any explicit status request, owner-action blocker, safety event, decision, verified stall, unknown health, or stopped/exhausted recovery?** Surface it immediately, even when the owner cannot repair the underlying service. Honor requested reports; otherwise stay silent and record recoverable failures. What still emits (clean merge line, `TABLE FLOOR`) and what never does: `decision-only-output.md`.
+2. **Any explicit status request, owner-action blocker, safety event, decision, verified stall, unknown health, or stopped/exhausted recovery?** Surface it immediately. Honor requested periodic reports; otherwise stay silent. Record recoverable failures. The clean merge line still emits; file-write counts, refill picks, and first/resume ticks stay quiet; TABLE FLOOR lines do (`decision-only-output.md`).
 3. **Monitoring state recorded?** Update `~/.claude/session-state.json` with tick time, next expected tick, and watermarks (last review ID, last HEAD SHA, etc.). See `handoff-files.md`.
 
 ## Stable-State Backoff
