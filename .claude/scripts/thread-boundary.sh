@@ -711,12 +711,21 @@ _release_ours() {
   fi
   if [[ "$(sed -n '1p' "$aside/release-nonce" 2>/dev/null || true)" == "$nonce" ]]; then
     rm -rf "$aside" 2>/dev/null || true
-    # The public path is the placeholder just published. Remove it only while
-    # it still carries that marker, so a different directory is left in place.
+    # The public path is the placeholder just published. A successor can
+    # exchange onto it after this check. The pause is that interval. Move
+    # the path only if it still carries the marker, and put it back if the
+    # moved directory is not the placeholder.
     if [[ "$(sed -n '1p' "$dir/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
-      trash="${dir}.trash.$$-$RANDOM"
-      if mv "$dir" "$trash" 2>/dev/null; then
-        rm -rf "$trash" 2>/dev/null || true
+      _test_wait_release "${THREAD_BOUNDARY_RELEASE_TRASH_WAIT:-}" "${dir}.release-trash-holding.$$"
+      if [[ "$(sed -n '1p' "$dir/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
+        trash="${dir}.trash.$$-$RANDOM"
+        if mv "$dir" "$trash" 2>/dev/null; then
+          if [[ "$(sed -n '1p' "$trash/release-nonce" 2>/dev/null || true)" == "$mark" ]]; then
+            rm -rf "$trash" 2>/dev/null || true
+          elif [[ ! -e "$dir" && ! -L "$dir" ]]; then
+            mv "$trash" "$dir" 2>/dev/null || true
+          fi
+        fi
       fi
     fi
     return 0
