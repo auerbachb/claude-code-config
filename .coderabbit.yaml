@@ -3,6 +3,9 @@
 # This repo contains Claude Code agent configuration files (not application code).
 
 reviews:
+  # On request only. A push does not start a review; `@coderabbitai review` still does.
+  auto_review:
+    enabled: false
   profile: assertive
   path_instructions:
     - path: "**/*"

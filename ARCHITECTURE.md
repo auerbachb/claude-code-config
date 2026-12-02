@@ -181,42 +181,31 @@ Run coderabbit review again
 Repeat until clean
 ```
 
-### Phase 2: GitHub review (fallback)
+### Phase 2: GitHub review (on request)
 
 ```text
-PR created, CR auto-reviews on GitHub
+PR opened
        |
        v
-Poll for CR comments (60s intervals, 7 min timeout)
+Named checks green? --No--> no review request on this HEAD
+       |
+      Yes
+       v
+One free request (@codeant-ai review or @coderabbitai review)
        |
        v
-CR posts findings? --No--> CR rate-limited or 7-min timeout?
-       |                       |                   |
-      Yes                     Yes                  No
-       |                       |                   |
-       v                       v                   v
-Verify each finding    Check BugBot (5 min)   Wait for CR
-against code           on current HEAD        completion + APPROVED
-       |                  |                  |
-       v                  v                  v
-Fix all findings    BugBot clean?       CR APPROVED on HEAD?
-in one commit,      Yes: merge gate met      |
-push                No: stay on BugBot,     Yes
-                    fix findings on it       |
-       |                  |                  |
-       v                  v                  v
-Reply to every      Process findings;   Merge gate met
-comment thread      escalate to
-       |            Greptile only on
-       v            BugBot timeout
-Poll again...       (sticky assignment)
-repeat until
-clean
+Free verdict on this HEAD before the no-review window ends?
+       | Yes                              | No
+       v                                  v
+Merge gate: CI, threads, AC,        Other hard stops still bind.
+and the reviewer path in            Paid BugBot or Greptile only
+cr-merge-gate.md                    with an owner grant. Otherwise
+                                    the unreviewed merge is logged.
 ```
 
-### Three-tier fallback chain
+### Review request
 
-CodeRabbit -> BugBot -> Greptile -> self-review. CR is always preferred. If CR is rate-limited or unresponsive (7-min timeout), check BugBot (auto-runs on every push, 5-min window from push time) first — BugBot is free and its completion signals are reliable. **Once BugBot is the active reviewer it is sticky:** stay on BugBot and process its findings normally, even if it returns issues. Escalate to Greptile only when BugBot itself fails to deliver (5-min timeout from push time), not when BugBot has findings to fix (budget permitting, 40 reviews/day default cap). If all three are unavailable, Claude performs self-review for risk reduction and reports a merge-gate blocker. Self-review does **not** satisfy the merge gate.
+CodeRabbit does not start a review from a GitHub push. `.coderabbit.yaml` sets `reviews.auto_review.enabled: false`, and a manual `@coderabbitai review` still works. After the named checks are green, the agent posts one free request per HEAD, CodeAnt or CodeRabbit (`.claude/reference/review-request-timing.md`). The wait for a verdict is the no-review window, default 10 minutes (`.claude/reference/no-review-override.md`). BugBot and Greptile are paid and start only when the owner approves in chat. Once a paid reviewer is the one on the PR, stay with it and handle its findings. A self-review can reduce risk and does not satisfy the merge gate.
 
 ---
 
@@ -226,7 +215,7 @@ CodeRabbit -> BugBot -> Greptile -> self-review. CR is always preferred. If CR i
 
 **Local first, GitHub as safety net.** The CodeRabbit CLI runs reviews instantly in your terminal — no pushing, no polling, no PR noise. Claude fixes everything locally before the PR is ever created. GitHub-based review stays as a fallback.
 
-**Batch fixes, single push.** Every push consumes a CodeRabbit review from your hourly quota. The config instructs Claude to fix all findings in one commit rather than pushing per-finding.
+**Batch fixes, single push.** An explicit CodeRabbit review spends hourly quota, so findings go into one commit and one push. A push on its own does not start a CodeRabbit review.
 
 **CI must pass before merge.** All CI check-runs are verified before any merge. Linter suppression comments (`eslint-disable`, `@ts-ignore`, etc.) are prohibited — fix the actual code instead.
 

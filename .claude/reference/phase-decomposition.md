@@ -14,8 +14,8 @@ Canonical reference for per-phase subagent procedures. Used by agent definitions
 
 1. Read handoff file on startup (GitHub API fallback if missing)
 2. Before ANY `@greptileai` trigger, check daily budget (see `greptile.md`)
-3. CR path: poll for review (fast-path → check BugBot → 10-min BugBot timeout → Greptile trigger). BugBot path: poll for BugBot review on the 3 endpoints. Greptile path: poll for existing Greptile review; only re-trigger `@greptileai` for P0 findings (max 3 reviews/PR).
-4. Greptile findings: classify P0/P1/P2, fix all, commit, push, reply. Re-trigger only for P0 (max 3 reviews/PR).
+3. CR path: poll for a free review. A missing free verdict is `no_reviewer`: keep polling, post no `@cursor review` and no `@greptileai`, and let the no-review override meet the gate when its window passes. Paid BugBot or Greptile runs only with an owner grant (`paid-review-grant.sh`). BugBot path: poll for a BugBot review on the 3 endpoints. Greptile path: poll for an existing Greptile review; a further `@greptileai` post is another paid review and needs its own owner grant.
+4. Greptile findings: classify P0/P1/P2, fix all, commit, push, reply. A P0 re-trigger is another paid review and needs its own owner grant (max 3 reviews/PR). Do not re-trigger for P1 or P2.
 5. CR gate: verify an explicit `state: "APPROVED"` CR review exists on the current HEAD SHA (stale approvals don't count — re-trigger if the latest approval's `commit_id` is not HEAD)
 6. Update handoff file. Deduplicate: `string[]` by exact value, `findings_dismissed` by `.id`.
 7. Print exit report and EXIT.
