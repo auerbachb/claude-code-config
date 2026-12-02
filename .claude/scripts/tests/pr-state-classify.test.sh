@@ -1104,6 +1104,17 @@ check_codeant_ack "CodeAnt subscription notice" \
 
 Go to [Team management](https://app.codeant.ai/org/settings/team-management) and add this email to the PR Review subscription.' \
   "CodeAnt subscription notice"
+LICENSE_REFUSAL=$(cat <<'EOF'
+**CodeAnt couldn't review this PR because the latest commit's author email, `cursoragent@cursor.com`, doesn't have an assigned AI Code Review license.**
+
+To check the email for this commit, run:
+
+```bash
+git show -s --format='%ae' 64197ddc8f44edb2f23cc7006486dbf1bc683e09
+```
+EOF
+)
+check_codeant_ack "CodeAnt author-license refusal" "$LICENSE_REFUSAL" "CodeAnt author-license refusal"
 
 # Bug12a: guards — what must stay a finding.
 check_codeant_finding() {

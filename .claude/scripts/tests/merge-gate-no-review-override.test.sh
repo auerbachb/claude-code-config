@@ -332,6 +332,17 @@ FAKE_ISSUE_COMMENTS="$(jq -cn --arg t "$(ago 500)" '[{id:5, user:{login:"cursor[
 run_gate "$(bundle "$(run 1 build success 660)" "$(run 2 "Cursor Bugbot" neutral 600 cursor)")"
 check_eq "true"  "$(j .no_review_override.applied)"     "refused run is not a verdict"
 
+echo "=== #2680 author-license refusal is not a CodeAnt verdict ==="
+reset
+license_body=$(printf '%s\n' \
+  "**CodeAnt couldn't review this PR because the latest commit's author email, \`cursoragent@cursor.com\`, doesn't have an assigned AI Code Review license.**" \
+  "git show -s --format='%ae' $HEAD_SHA")
+FAKE_ISSUE_COMMENTS="$(jq -cn --arg t "$(ago 500)" --arg body "$license_body" \
+  '[{id:9, user:{login:"codeant-ai[bot]"}, created_at:$t, updated_at:$t, body:$body}]')"
+run_gate "$(bundle "$(run 1 build success 660)" "$(run 2 CodeAnt neutral 600 codeant-ai)")"
+check_eq "true" "$(j .no_review_override.applied)" "#2680 license refusal is not a CodeAnt verdict"
+check_eq "capability_failure" "$(j '.no_review_override.missing_reviewers[] | select(.reviewer == "codeant-ai[bot]") | .reason')" "#2680 license refusal is capability_failure"
+
 echo "=== refusal older than the HEAD check-run never suppresses its verdict ==="
 reset
 FAKE_ISSUE_COMMENTS="$(jq -cn --arg t "$(ago 700)" '[{id:5, user:{login:"cursor[bot]"}, created_at:$t, body:"Bugbot couldn'"'"'t run: usage limit reached"}]')"
