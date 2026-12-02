@@ -134,6 +134,7 @@ def classify:
   elif (test("CodeAnt Nitpicks"; "i") and test("No threshold-suppressed suggestions found"; "i")) then {class: "acknowledgment", reason: "CodeAnt empty nitpicks summary"}
   elif test("Skipping CodeAnt AI review"; "i") then {class: "acknowledgment", reason: "CodeAnt review-skipped notice"}
   elif test("does not have a PR Review subscription"; "i") then {class: "acknowledgment", reason: "CodeAnt subscription notice"}
+  elif test("assigned AI Code Review license"; "i") then {class: "acknowledgment", reason: "CodeAnt author-license refusal"}
   elif (test("CodeAnt PR Risk"; "i") and test("\\blow\\s+risk\\b"; "i") and test("no actionable issues"; "i")
         and (test("\\b(medium|high)\\s+risk\\b"; "i") | not)) then {class: "acknowledgment", reason: "CodeAnt low-risk summary"}
   else {class: "finding", reason: "default — no pattern matched"}
