@@ -11,7 +11,7 @@ triggers:
   - priority list
   - full ranking
   - work the backlog all day
-argument-hint: "[day | --run] (optional — continuous mode: this thread becomes the repo's standing worker, looping rank → dispatch → merge → refill with between-turn liveness; see Step 2D) | [resume] (optional — 'resume' reads in-flight state from session files to continue a previous PM session) | [--no-clean | fast] (optional — skip the always-on inline /pm-clean cleanup for a ranking-only run) | [--window \"until HH:MM\"|\"N hours\"|\"overnight\"] (optional — fit the batch inside a planning window; see Step 0b) | [--away overnight|<N>h|<N>m|\"until 8:00 AM\"|\"back at 10\"|open-ended] (optional — declare you are away, machine stays on, until that time; sets the shared presence state so the run records questions instead of waiting on you; see Step 0c) | [epic #N] (optional — work only the open children of the issue you name; naming it is the only thing that makes it an epic; see Step 0d) | [--lane NAME] [--lane-paths a,b] [--lane-labels a,b] (optional — one day loop for a disjoint path or label scope; see Step 2D.1) | [business goal] (optional — ranks the backlog by impact on that goal, e.g. 'increase scraping throughput')"
+argument-hint: "[day | resume | epic #N] [business goal] · `menu` picks options step by step"
 ---
 
 > **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Use 3.3a for explicit status or verbose requests and for scheduled PM reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery. Required successor handoff records remain complete artifacts; minimal terminal output never suppresses continuation context.
@@ -28,6 +28,7 @@ Active PM orchestrator. Manages which issues are being worked on across coding t
 
 Parse `$ARGUMENTS` in this order — day tokens first (so they never fall through to the business goal), then the cleanup flag, then the mode:
 
+- **Guided start (`menu`):** before any other parsing, if this is not a day tick, probe wake or resume recovery (no `--tick`, `--probe-wake` or `--day-generation`) and the first whitespace-delimited token of `$ARGUMENTS` is exactly `menu` (any case), set `PM_MENU=true` and strip it. Position-only, like `resume` and `epic`: `menu` anywhere else (`/pm improve the menu rendering`) is goal text and the guide never opens. Text after `menu` prints `Usage: /pm menu (no other arguments)` and stops. Otherwise resolve `shared:menu` (missing or unreadable stops the invocation before Step 0) and follow it. It returns an argument string; replace `$ARGUMENTS` with it, clear `PM_MENU`, and parse it with the rest of this list. The module never sets parser variables or enters Steps 0-3.
 - **Day mode + its flags (strip each token as you read it):**
   - `day` (its own whitespace-delimited word) or `--run` → `DAY_MODE=true`; otherwise `false`.
   - `--tick` → `DAY_TICK=true`. This is **internal**: only the Monitor armed in 2D.2 passes it. It implies `DAY_MODE=true`.
@@ -99,6 +100,7 @@ Resume and rank presentation resolve the cleanup and forgotten-PR modules at the
 | Config refresh of an existing file (cold start and resume) or whole-remainder `refresh config` (cold start only) | `shared:config` from the Step 1 gate, before Step 1A or 1B. Config bootstrap of a missing file stays cold-start only, at Step 1B.1. Resume mode (Step 1A.1) never bootstraps: a missing file is reported as config unavailable and the resume finishes without it. |
 | Handoff awareness | `flow:handoff` |
 | An operator-only item surfaced (a worker's `OWNER_ACTION:` line, an owner-action blocker, a Needs-you row), or a cold-start, resume or due progress report about to print | `shared:human-tasks` |
+| Explicit `/pm menu` | `shared:menu`, only when `PM_MENU=true` (first token only; never on a tick, probe wake or recovery) |
 | Epic scope: a typed `/pm epic #N`, a cold start that clears a stored epic, or a stored epic read on resume, tick or refill | `shared:epic` |
 
 Before an autonomous launch, apply the persisted pause and scope, credit budget, usage horizon, deadline, and author scope at their existing gates. Use Step 0a for author scope, Step 0b and the /subagent prelaunch checks for deadline, Step 3.4 for refill admission, and D2 for a day tick's horizon. Day-mode initial 1B.5 dispatch checks the credit budget in flow:launch before handing the batch to /subagent. A gate's missing or unreadable evidence keeps the affected launch held.

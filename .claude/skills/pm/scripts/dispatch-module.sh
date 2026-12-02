@@ -7,7 +7,7 @@ if [[ $# -ne 2 ]]; then
     'Usage: dispatch-module.sh day preconditions|arm|tick|teardown|recovery|park-reactive|park-preemptive|probe-wake' \
     '       dispatch-module.sh resume load|fetch|present' \
     '       dispatch-module.sh rank load|fetch|score|present' \
-    '       dispatch-module.sh shared priority|window-fit|ownership|config|epic|human-tasks' \
+    '       dispatch-module.sh shared priority|window-fit|ownership|config|epic|human-tasks|menu' \
     '       dispatch-module.sh flow cleanup|forgotten-prs|monitor|launch|track|progress|refill|handoff' >&2
   exit 2
 fi
@@ -33,6 +33,7 @@ case "$1:$2" in
   shared:config) module=shared/config.md ;;
   shared:epic) module=shared/epic.md ;;
   shared:human-tasks) module=shared/human-tasks.md ;;
+  shared:menu) module=shared/menu.md ;;
   flow:cleanup) module=flow/cleanup.md ;;
   flow:forgotten-prs) module=flow/forgotten-prs.md ;;
   flow:monitor) module=flow/monitor.md ;;

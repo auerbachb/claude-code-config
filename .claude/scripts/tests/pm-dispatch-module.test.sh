@@ -17,7 +17,7 @@ for phase in preconditions arm tick teardown recovery park-reactive park-preempt
 done
 
 for pair in resume:load resume:fetch resume:present rank:load rank:fetch rank:score \
-    rank:present shared:priority shared:window-fit shared:ownership shared:config shared:epic shared:human-tasks flow:cleanup flow:forgotten-prs \
+    rank:present shared:priority shared:window-fit shared:ownership shared:config shared:epic shared:human-tasks shared:menu flow:cleanup flow:forgotten-prs \
     flow:monitor flow:launch flow:track flow:progress flow:refill flow:handoff; do
   operation=${pair%:*}
   phase=${pair#*:}
@@ -114,6 +114,24 @@ ownership_read=$(grep -nF 'Resolve `shared:ownership` when the initial selection
 batch_select=$(grep -nF '**Select the initial batch and standing queue' "$rank_present" | cut -d: -f1)
 [[ "$ownership_read" -lt "$batch_select" ]]
 
+# Guided start (#2693): the reserved first token is stripped before goal parsing,
+# position-only, never on internal forms, and loads only its own module.
+[[ "$(trace_route 'Explicit `/pm menu`')" == 'shared/menu.md' ]]
+grep -Fq 'first whitespace-delimited token of `$ARGUMENTS` is exactly `menu`' "$skill/SKILL.md"
+grep -Fq '`/pm improve the menu rendering`) is goal text and the guide never opens' "$skill/SKILL.md"
+grep -Fq 'no `--tick`, `--probe-wake` or `--day-generation`' "$skill/SKILL.md"
+menu_parse=$(grep -nF '**Guided start (`menu`):**' "$skill/SKILL.md" | cut -d: -f1)
+day_parse=$(grep -nF '**Day mode + its flags' "$skill/SKILL.md" | cut -d: -f1)
+[[ -n "$menu_parse" && "$menu_parse" -lt "$day_parse" ]]
+hint=$(sed -n 's/^argument-hint: "\(.*\)"$/\1/p' "$skill/SKILL.md")
+[[ -n "$hint" && ${#hint} -le 160 && "$hint" == *menu* ]]
+menu="$skill/modules/shared/menu.md"
+grep -Fq 'unattended.sh is-active' "$menu"
+grep -Fq 'jq -e . ~/.claude/session-state.json' "$menu"
+grep -Fq 'a file that exists but fails to parse is unknown, never inactive' "$menu"
+grep -Fq 'Equivalent command: /pm' "$menu"
+grep -Fq 'cold-start only' "$menu"
+
 grep -Fq 'Ordinary cold start and resume without day state read no day modules.' "$skill/SKILL.md"
 if grep -qE '^### 2D\.[1-7]:' "$skill/SKILL.md"; then
   printf '%s\n' 'FAIL: inline day procedures remain in SKILL.md' >&2
@@ -176,4 +194,4 @@ rm -f "$budget_check"
 check_budget 0 '' false unknown
 grep -Fq 'Day-mode initial 1B.5 dispatch checks the credit budget in flow:launch' "$skill/SKILL.md"
 
-printf '%s\n' 'PM module routes: 26 operation/phase pairs, invalid/missing guards, installed symlink and unset-HOME fallback'
+printf '%s\n' 'PM module routes: 27 operation/phase pairs, invalid/missing guards, installed symlink and unset-HOME fallback'
