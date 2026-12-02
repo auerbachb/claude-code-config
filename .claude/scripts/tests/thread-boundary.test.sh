@@ -180,14 +180,26 @@ python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
 run note-merge --session "$sid" --issue 6 >/dev/null
 [[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "unreadable pid lock was not recovered"
 
-# A live PID whose process started after the lock was created has been reused.
+# A live PID with no recorded identity is not reused just because the lock
+# directory is old. On Linux the wall-clock start moves with the clock.
 sid="lock-reuse"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 mkdir -p "$lockdir"
 printf '%s\n' "$$" >"$lockdir/pid"
 python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
-run note-merge --session "$sid" --issue 7 >/dev/null
-[[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "reused pid lock was not recovered"
+if [[ -r "/proc/$$/stat" ]]; then
+  "$SCRIPT" note-merge --session "$sid" --issue 7 >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$TMP/holder.pid"
+  sleep 0.4
+  kill -0 "$(cat "$TMP/holder.pid")" 2>/dev/null || fail "legacy live lock was reclaimed"
+  [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "legacy live lock was stolen"
+  kill "$(cat "$TMP/holder.pid")" 2>/dev/null || true
+  wait "$(cat "$TMP/holder.pid")" 2>/dev/null || true
+  rm -f "$TMP/holder.pid"
+else
+  run note-merge --session "$sid" --issue 7 >/dev/null
+  [[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "reused pid lock was not recovered"
+fi
 
 # Recorded start time disagrees with the live process: reuse, even if the
 # directory mtime is recent.
@@ -207,7 +219,13 @@ run note-merge --session "$sid" --issue 8 >/dev/null
 sid="lock-legacy-epoch"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 mkdir -p "$lockdir"
-printf '%s\n%s\n' "$$" 1700000000 >"$lockdir/pid"
+if [[ -r "/proc/$$/stat" ]]; then
+  printf '%s\n%s\n' "$$" 1700000000 >"$lockdir/pid"
+else
+  epoch=$(ps -o lstart= -p "$$" | python3 -c 'import datetime,sys; text=" ".join(sys.stdin.read().split()); dt=datetime.datetime.strptime(text, "%a %b %d %H:%M:%S %Y"); sys.stdout.write(str(int(dt.timestamp())))')
+  [[ "$epoch" =~ ^[0-9]+$ ]] || fail "could not read this shell's start time"
+  printf '%s\n%s\n' "$$" "$epoch" >"$lockdir/pid"
+fi
 "$SCRIPT" note-merge --session "$sid" --issue 14 >/dev/null 2>&1 &
 printf '%s\n' "$!" >"$TMP/holder.pid"
 sleep 0.4
@@ -651,5 +669,91 @@ PATH="$bindir:$PATH" STUB_LOG="$TMP/stub.log" \
 [[ ! -s "$TMP/stub.log" ]] || fail "installer trampoline was executed"
 jq -e '.last_merged_issue == 46' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "note-merge did not fall through to a real python3: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
+# The reclaimer dies while the original directory is aside. The next caller
+# puts a live owner back and does not take the session.
+sid="reclaim-died"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir"
+printf '%s\n' 999999 >"$lockdir/pid"
+THREAD_BOUNDARY_LOCK_ASIDE_HOLD_SEC=3 "$SCRIPT" note-merge --session "$sid" --issue 47 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.aside-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.aside-holding" ]] || fail "reclaimer did not pause with the lock aside"
+hold=""
+for hold in "$lockdir".hold.*; do
+  [[ -d "$hold" ]] && break
+  hold=""
+done
+[[ -n "$hold" && -d "$hold" ]] || fail "reclaimer did not leave the original directory aside"
+printf '%s\n' "$$" >"$hold/pid"
+kill -9 "$owner" 2>/dev/null || true
+wait "$owner" 2>/dev/null || true
+"$SCRIPT" note-merge --session "$sid" --issue 48 >/dev/null 2>&1 &
+waiter=$!
+sleep 0.4
+kill -0 "$waiter" 2>/dev/null || fail "restored lock was taken after the reclaimer died"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$$" ]] \
+  || fail "live owner was not restored: $(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "a waiter recorded a merge over the restored owner"
+kill "$waiter" 2>/dev/null || true
+wait "$waiter" 2>/dev/null || true
+
+# Publish failed, and the fd and nonce checks have passed. A replacement
+# installed before the exchange must keep its pid.
+sid="reclaim-drop-after"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_AFTER_HOLD_SEC=3 \
+  "$SCRIPT" note-merge --session "$sid" --issue 49 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-after-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-after-holding" ]] || fail "failed acquire did not pause after its checks"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=10 "$SCRIPT" note-merge --session "$sid" --issue 50 >/dev/null &
+reclaimer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.held-holding" ]] || fail "reclaimer did not hold the lock during cleanup"
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "cleanup exchanged away the replacement before the owner resumed"
+sleep 4
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "cleanup removed the replacement lock"
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "cleanup owner recorded a merge"
+kill "$owner" 2>/dev/null || true
+wait "$owner" 2>/dev/null || true
+wait "$reclaimer" || fail "replacement holder after cleanup failed"
+jq -e '.last_merged_issue == 50' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "cleanup replacement recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
+# No python and no directory fd. Publishing must not write a pid by path.
+sid="publish-closed"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+pdir="$TMP/nopy-publish"
+mkdir -p "$pdir"
+while IFS= read -r bin; do
+  base="${bin##*/}"
+  case "$base" in
+    python|python[0-9]|python[0-9].*) continue ;;
+  esac
+  ln -s "$bin" "$pdir/$base" 2>/dev/null || true
+done < <(find /usr/bin /bin -maxdepth 1 \( -type f -o -type l \) 2>/dev/null)
+jq_bin=$(command -v jq || true)
+if [[ -n "$jq_bin" ]]; then
+  ln -sfn "$jq_bin" "$pdir/jq"
+fi
+PATH="$pdir" THREAD_BOUNDARY_NO_PROC_FD=1 "$SCRIPT" note-merge --session "$sid" --issue 51 >/dev/null
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "path publish recorded a merge: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+if [[ -f "$lockdir/pid" ]]; then
+  fail "path publish wrote a pid: $(cat "$lockdir/pid" 2>/dev/null || true)"
+fi
 
 printf '%s\n' "ok   — thread-boundary.sh"

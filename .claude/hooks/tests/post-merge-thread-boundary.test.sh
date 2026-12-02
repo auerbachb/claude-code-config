@@ -49,7 +49,7 @@ if [[ -n "${GH_CALLS:-}" ]]; then
 fi
 case "$selector" in
   77)
-    printf '{"state":"%s","number":77,"headRefName":"issue-2700-notcwd","closingIssuesReferences":[{"number":2700}]}\n' "${GH_PR_77_STATE:-MERGED}"
+    printf '{"state":"%s","number":77,"headRefName":"issue-2799-notcwd","closingIssuesReferences":[{"number":2700}]}\n' "${GH_PR_77_STATE:-MERGED}"
     exit 0
     ;;
   99|issue-4321-other)
@@ -256,8 +256,18 @@ merge_case echo-if 'echo if gh pr merge 77' "" ""
 : >"$GH_CALLS"
 merge_case redirect-repo 'gh pr merge 77 2>merge.log --repo other/repo' 2700 77
 grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "redirect hid --repo: $(cat "$GH_CALLS")"
-merge_case newline-later $'cd /tmp\ngh pr merge 77' 2700 77
+merge_case newline-later $'echo ready\ngh pr merge 77' 2700 77
 merge_case newline-after $'gh pr merge 77\necho done' 2700 77
+merge_case cd-relative $'cd /tmp && gh pr merge 77' "" ""
+: >"$GH_CALLS"
+merge_case cd-explicit $'cd /tmp && gh pr merge -R other/repo 77' 2700 77
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "cd hid an explicit repo: $(cat "$GH_CALLS")"
+merge_case escaped-semi 'echo \; gh pr merge 77' "" ""
+: >"$GH_CALLS"
+merge_case heredoc-repo $'gh pr merge 77 <<\'EOF\' --repo other/repo\nnot a command\nEOF' 2700 77
+grep -F "repo=other/repo" "$GH_CALLS" >/dev/null || fail "heredoc hid --repo: $(cat "$GH_CALLS")"
+merge_case heredoc-multi $'cat <<\'FIRST\' <<\'SECOND\'\nfirst body\nFIRST\ngh pr merge 77\nSECOND' "" ""
+merge_case heredoc-multi-then $'cat <<\'FIRST\' <<\'SECOND\'\nfirst body\nFIRST\ngh pr merge 77\nSECOND\ngh pr merge 61' 6100 61
 merge_case dup-fd 'gh pr merge 77 2>&1' 2700 77
 : >"$GH_CALLS"
 merge_case dup-fd-squash 'gh pr merge --squash 2>&1' "" ""
@@ -350,6 +360,10 @@ merge_case nopy-gh-repo-bad "GH_REPO=not-a-repo gh pr merge 77" "" ""
 merge_case nopy-comment $'echo done # ; gh pr merge 77' "" ""
 merge_case nopy-heredoc $'cat <<\'EOF\'\ngh pr merge 77\nEOF' "" ""
 merge_case nopy-heredoc-then $'cat <<\'EOF\'\ngh pr merge 77\nEOF\ngh pr merge 61' 6100 61
+merge_case nopy-heredoc-multi $'cat <<\'FIRST\' <<\'SECOND\'\nfirst body\nFIRST\ngh pr merge 77\nSECOND' "" ""
+merge_case nopy-heredoc-multi-then $'cat <<\'FIRST\' <<\'SECOND\'\nfirst body\nFIRST\ngh pr merge 77\nSECOND\ngh pr merge 61' 6100 61
+merge_case nopy-newline-after $'gh pr merge 77\necho done' 2700 77
+merge_case nopy-cd $'cd /tmp && gh pr merge 77' "" ""
 PATH="$saved_path"
 
 printf '%s\n' "ok   — post-merge thread boundary"

@@ -351,7 +351,7 @@ finally:
     : >"${path}.publish-write-holding"
     sleep "$write_hold"
   fi
-  if [[ -e /proc/self/fd/8 ]]; then
+  if [[ "${THREAD_BOUNDARY_NO_PROC_FD:-}" != 1 && -e /proc/self/fd/8 ]]; then
     fd_ino=$(stat -L -c %i /proc/self/fd/8 2>/dev/null || true)
     [[ "$fd_ino" == "$born" ]] || return 1
     if [[ "$start_line" =~ ^[0-9]+$ || "$start_line" =~ ^[te]:[0-9]+$ ]]; then
@@ -361,13 +361,8 @@ finally:
     fi
     return 0
   fi
-  path_ino=$(dir_inode "$path" || true)
-  [[ "$path_ino" == "$born" ]] || return 1
-  if [[ "$start_line" =~ ^[0-9]+$ || "$start_line" =~ ^[te]:[0-9]+$ ]]; then
-    printf '%s\n%s\n' "$$" "$start_line" >"$path/pid" || return 1
-  else
-    printf '%s\n' "$$" >"$path/pid" || return 1
-  fi
+  # No directory fd is left. A path write can land in a replacement.
+  return 1
 }
 
 # 0 when the directory should be removed. A dead PID is removed immediately.
@@ -399,6 +394,13 @@ lock_is_stale() {
     if _is_identity "$start"; then
       _identity_mismatch "$start" "$live" && return 0
     else
+      # Linux start ticks are not a wall clock. btime moves when the clock
+      # steps, so a start time derived from ticks can look newer than the
+      # lock mtime while this pid is still the owner. A live legacy lock
+      # with no comparable identity stays. A dead pid was returned above.
+      if [[ "$live" == t:* ]]; then
+        return 1
+      fi
       live=$(_proc_start_seconds "$pid" || true)
       if [[ "$live" =~ ^[0-9]+$ ]]; then
         mtime=$(lock_mtime "$lock" || true)
@@ -448,6 +450,13 @@ try:
     if renameat2 is not None:
         renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         if renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 1) == 0:
+            raise SystemExit(0)
+        raise SystemExit(1)
+    renamex_np = getattr(libc, "renamex_np", None)
+    if renamex_np is not None:
+        # RENAME_EXCL: do not replace a directory another caller published.
+        renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        if renamex_np(os.fsencode(src), os.fsencode(dest), 4) == 0:
             raise SystemExit(0)
         raise SystemExit(1)
 except SystemExit:
@@ -536,7 +545,7 @@ raise SystemExit(1)
 # The path is exchanged with a placeholder, never left empty, and exchanged
 # back when the inode is no longer that snapshot.
 _retire_if_same() {
-  local dir="$1" snap="$2" hold now tries
+  local dir="$1" snap="$2" hold now
   hold="${dir}.hold.$$-$RANDOM"
   if ! mkdir "$hold" 2>/dev/null; then
     return 1
@@ -553,16 +562,36 @@ _retire_if_same() {
     rm -rf "$hold" "$dir" 2>/dev/null || true
     return 0
   fi
+  _rollback_placeholder "$hold" "$dir" "$$" || return 1
+  return 1
+}
+
+# Swap a placeholder back, then delete it only when it is still ours.
+# A directory acquired after the first exchange stays on the public path.
+_rollback_placeholder() {
+  local hold="$1" dir="$2" mark="$3" now tries
   tries=0
-  while ! _exchange_dirs "$hold" "$dir"; do
+  while true; do
+    if ! _exchange_dirs "$hold" "$dir"; then
+      tries=$((tries + 1))
+      if [[ "$tries" -gt 40 ]]; then
+        return 1
+      fi
+      sleep 0.05
+      continue
+    fi
+    now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
+    now=${now//$'\r'/}
+    if [[ "$now" == "$mark" ]]; then
+      rm -rf "$hold" 2>/dev/null || true
+      return 0
+    fi
     tries=$((tries + 1))
     if [[ "$tries" -gt 40 ]]; then
       return 1
     fi
     sleep 0.05
   done
-  rm -rf "$hold" 2>/dev/null || true
-  return 1
 }
 
 # Delete a gate or claim only when this process still owns that path.
@@ -726,7 +755,7 @@ finally:
 # Remove dir only when it still holds snap. The path is exchanged, never
 # deleted by name, and exchanged back when the content changed.
 _drop_if_content() {
-  local dir="$1" snap="$2" hold now tries
+  local dir="$1" snap="$2" hold now
   hold="${dir}.hold.$$-$RANDOM"
   if ! mkdir "$hold" 2>/dev/null; then
     return 1
@@ -742,15 +771,7 @@ _drop_if_content() {
     rm -rf "$hold" "$dir" 2>/dev/null || true
     return 0
   fi
-  tries=0
-  while ! _exchange_dirs "$hold" "$dir"; do
-    tries=$((tries + 1))
-    if [[ "$tries" -gt 40 ]]; then
-      return 1
-    fi
-    sleep 0.05
-  done
-  rm -rf "$hold" 2>/dev/null || true
+  _rollback_placeholder "$hold" "$dir" "keep-$$" || return 1
   return 1
 }
 
@@ -766,9 +787,31 @@ _drop_held_lock() {
   fi
   _test_hold "${THREAD_BOUNDARY_DROP_HOLD_SEC:-}" "${lock}.drop-holding"
   if _fd_matches_path "$lock" && [[ "$(lock_pid "$lock")" == "$nonce" ]]; then
+    # After both checks, before the exchange. A replacement installed here
+    # must survive cleanup.
+    _test_hold "${THREAD_BOUNDARY_DROP_AFTER_HOLD_SEC:-}" "${lock}.drop-after-holding"
     _drop_if_content "$lock" "$nonce" || true
   fi
   exec 8<&-
+}
+
+# A reclaimer that dies after exchanging a lock leaves its pid on the public
+# path and the previous directory at $lock.hold.<pid>-*. If that directory is
+# still a live owner, put it back. A dead aside is left for normal reclaim.
+_restore_abandoned_exchange() {
+  local lock="$1" pid hold
+  pid=$(lock_pid "$lock")
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null && return 1
+  for hold in "$lock".hold."$pid"-*; do
+    [[ -d "$hold" ]] || continue
+    if ! lock_is_stale "$hold"; then
+      _exchange_dirs "$hold" "$lock" || return 1
+      rm -rf "$hold" 2>/dev/null || true
+      return 0
+    fi
+  done
+  return 1
 }
 
 acquire() {
@@ -822,6 +865,8 @@ acquire() {
       else
         rm -rf "$stage" 2>/dev/null || true
       fi
+    elif _restore_abandoned_exchange "$lock"; then
+      :
     elif lock_is_stale "$lock"; then
       reclaim_stale "$lock" || true
       if [[ ! -d "$lock" ]]; then

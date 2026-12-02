@@ -238,10 +238,59 @@ _nopy_skip_heredoc() {
   done
 }
 
+# Remember a delimiter. Words after it on the same line are still arguments.
+# The body is consumed when the command's newline arrives.
+_nopy_queue_heredoc() {
+  local op="$1" delim
+  _nopy_take "$nopy_after"
+  delim="$nopy_tok"
+  if [[ "$delim" == \'*\' && ${#delim} -ge 2 ]]; then
+    delim="${delim:1:$((${#delim} - 2))}"
+  elif [[ "$delim" == \"*\" && ${#delim} -ge 2 ]]; then
+    delim="${delim:1:$((${#delim} - 2))}"
+  fi
+  [[ -n "$delim" && "$delim" != *'$'* && "$delim" != *'`'* ]] || return 1
+  nopy_heredoc_queue="${nopy_heredoc_queue}${delim}"$'\t'"${op}"$'\n'
+  return 0
+}
+
+# Consume every queued body, in order, from the text after the command line.
+_nopy_drain_heredocs() {
+  local rest="$1" entry delim op line
+  while [[ -n "$nopy_heredoc_queue" ]]; do
+    entry="${nopy_heredoc_queue%%$'\n'*}"
+    nopy_heredoc_queue="${nopy_heredoc_queue#*$'\n'}"
+    delim="${entry%%$'\t'*}"
+    op="${entry#*$'\t'}"
+    while true; do
+      if [[ "$rest" == *$'\n'* ]]; then
+        line="${rest%%$'\n'*}"
+        rest="${rest#*$'\n'}"
+      else
+        line="$rest"
+        rest=""
+      fi
+      if [[ "$op" == *'<<-'* ]]; then
+        while [[ "$line" == $'\t'* ]]; do
+          line="${line#$'\t'}"
+        done
+      fi
+      if [[ "$line" == "$delim" ]]; then
+        break
+      fi
+      [[ -n "$rest" ]] || return 1
+    done
+  done
+  nopy_after=$'\n'"$rest"
+  return 0
+}
+
 _nopy_command_start() {
   local c="$1" name val
   nopy_repo=""
   nopy_repo_skip=0
+  nopy_cwd_uncertain=0
+  nopy_heredoc_queue=""
   while [[ -n "$c" ]]; do
     _nopy_take "$c"
     [[ -n "$nopy_tok" ]] || break
@@ -271,19 +320,35 @@ _nopy_command_start() {
       fi
       continue
     fi
+    if [[ "$nopy_tok" == "cd" || "$nopy_tok" == "pushd" ]]; then
+      # The payload directory is not the directory gh will use.
+      nopy_cwd_uncertain=1
+    fi
     if [[ "$nopy_tok" == "gh" || "$nopy_tok" == */gh ]]; then
-      printf 'skip=%s\trepo=%s\n%s\n' "$nopy_repo_skip" "$nopy_repo" "$nopy_here"
+      printf 'skip=%s\trepo=%s\tcwd=%s\n%s\n' "$nopy_repo_skip" "$nopy_repo" "$nopy_cwd_uncertain" "$nopy_here"
       return 0
     fi
     while [[ -n "$c" ]]; do
       _nopy_take "$c"
-      if [[ -z "$nopy_tok" ]] || _nopy_is_sep "$nopy_tok"; then
+      if [[ -z "$nopy_tok" ]]; then
+        c="$nopy_here"
+        break
+      fi
+      if _nopy_is_sep "$nopy_tok"; then
+        if [[ "$nopy_tok" == $'\n' && -n "$nopy_heredoc_queue" ]]; then
+          if ! _nopy_drain_heredocs "$nopy_after"; then
+            printf 'skip=1\trepo=\tcwd=0\n\n'
+            return 0
+          fi
+          c="$nopy_after"
+          break
+        fi
         c="$nopy_here"
         break
       fi
       if _nopy_is_heredoc "$nopy_tok"; then
-        if ! _nopy_skip_heredoc "$nopy_tok"; then
-          printf 'skip=1\trepo=\n\n'
+        if ! _nopy_queue_heredoc "$nopy_tok"; then
+          printf 'skip=1\trepo=\tcwd=0\n\n'
           return 0
         fi
         c="$nopy_after"
@@ -292,7 +357,7 @@ _nopy_command_start() {
       c="$nopy_after"
     done
   done
-  printf 'skip=%s\trepo=%s\n\n' "$nopy_repo_skip" "$nopy_repo"
+  printf 'skip=%s\trepo=%s\tcwd=%s\n\n' "$nopy_repo_skip" "$nopy_repo" "$nopy_cwd_uncertain"
 }
 
 # Command substitution cannot publish GH_REPO, so the metadata line is copied
@@ -305,6 +370,8 @@ _nopy_load() {
   nopy_repo_skip=${meta#skip=}
   nopy_repo_skip=${nopy_repo_skip%%$'\t'*}
   nopy_repo=${meta#*$'\trepo='}
+  nopy_repo=${nopy_repo%%$'\t'*}
+  nopy_cwd=${meta#*$'\tcwd='}
 }
 
 input=$(cat)
@@ -368,6 +435,7 @@ def tokenize(text):
     n = len(text)
     buf = []
     buf_quoted = None
+    pending = []
 
     def flush():
         nonlocal buf_quoted
@@ -376,17 +444,13 @@ def tokenize(text):
             del buf[:]
             buf_quoted = None
 
-    def consume_heredoc(op):
-        """Skip a here-document body so its text cannot be a merge command.
-
-        The delimiter word is not a token. An unreadable delimiter asks the
-        caller to record nothing.
-        """
+    def read_heredoc_delim():
+        """The delimiter word only. Later words on the line stay arguments."""
         nonlocal i
         while i < n and text[i] in " \t":
             i += 1
         if i >= n or text[i] == "\n" or text[i] in ";&|<>":
-            return False
+            return None
         delim = []
         while i < n and text[i] not in " \t\n;&|<>":
             c = text[i]
@@ -401,7 +465,7 @@ def tokenize(text):
                     delim.append(text[i])
                     i += 1
                 if i >= n or text[i] != quote:
-                    return False
+                    return None
                 i += 1
                 continue
             if c == "\\" and i + 1 < n:
@@ -412,12 +476,12 @@ def tokenize(text):
             i += 1
         word = "".join(delim)
         if not word or "$" in word or "`" in word:
-            return False
-        while i < n and text[i] != "\n":
-            i += 1
-        if i < n and text[i] == "\n":
-            i += 1
-        strip_tabs = op.lstrip("0123456789").startswith("<<-")
+            return None
+        return word
+
+    def consume_heredoc_body(word, strip_tabs):
+        """Skip one body. A second here-document is not shell text."""
+        nonlocal i
         while i < n:
             end = text.find("\n", i)
             if end < 0:
@@ -431,6 +495,14 @@ def tokenize(text):
             if line == word:
                 return True
         return False
+
+    def drain_heredocs():
+        nonlocal pending
+        for word, strip_tabs in pending:
+            if not consume_heredoc_body(word, strip_tabs):
+                return False
+        pending = []
+        return True
 
     def add(fragment, was_quoted):
         nonlocal buf_quoted
@@ -464,8 +536,10 @@ def tokenize(text):
             continue
         if ch == "\n":
             flush()
-            out.append((";", False))
             i += 1
+            if pending and not drain_heredocs():
+                raise RuntimeError("unsupported here-document")
+            out.append((";", False))
             continue
         if ch.isspace():
             flush()
@@ -501,10 +575,11 @@ def tokenize(text):
                 out.append((redir, False))
                 i += len(redir)
             if "<<" in redir:
-                if not consume_heredoc(redir):
+                word = read_heredoc_delim()
+                if word is None:
                     raise RuntimeError("unsupported here-document")
-                # The line after the closing delimiter is a new command.
-                out.append((";", False))
+                strip_tabs = redir.lstrip("0123456789").startswith("<<-")
+                pending.append((word, strip_tabs))
             continue
         if ch in ";&|":
             flush()
@@ -512,12 +587,15 @@ def tokenize(text):
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
-            add(text[i + 1], False)
+            # An escaped separator is an argument. echo \; gh does not merge.
+            add(text[i + 1], True)
             i += 2
             continue
         add(ch, False)
         i += 1
     flush()
+    if pending and not drain_heredocs():
+        raise RuntimeError("unsupported here-document")
     return out
 
 try:
@@ -788,6 +866,25 @@ elif kind == "url":
 else:
     expect = ""
 
+def cwd_uncertain():
+    """True when a cd or pushd before gh makes the payload directory wrong."""
+    at = True
+    reserved = {"if", "then", "elif", "else", "while", "until", "do", "time", "!", "{", "}", "(", ")"}
+    for k in range(gh_at):
+        if not quoted[k] and tokens[k] in separators:
+            at = True
+            continue
+        if at and not quoted[k] and tokens[k] in ("cd", "pushd"):
+            return True
+        if at and not quoted[k] and (tokens[k] in reserved or is_assignment(tokens[k])):
+            continue
+        at = False
+    return False
+
+if kind in ("number", "branch", "implicit") and not repo and cwd_uncertain():
+    sys.stdout.write("status=skip\n")
+    raise SystemExit(0)
+
 sys.stdout.write(
     "status=ok\nkind=%s\nselector=%s\nexpect=%s\nrepo=%s\ndelete_branch=%s\n"
     % (kind, selector, expect, repo, "1" if delete_branch else "0")
@@ -804,7 +901,7 @@ PY
         delete_branch=*) delete_branch="${line#delete_branch=}" ;;
       esac
     done <<<"$parsed"
-  elif _nopy_load "$command" && [[ "$nopy_repo_skip" == 0 ]] && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
+  elif _nopy_load "$command" && [[ "$nopy_repo_skip" == 0 ]] && [[ "${nopy_cwd:-0}" != 1 ]] && [[ "$nopy_merge" =~ ^([^[:space:]]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*)(.*) ]]; then
     # No Python: only a merge that starts a command. `echo gh pr merge 77`
     # does not. A bare number, or one that ends the command (`77||true`),
     # counts. `77-fix` is a branch. `77 --repo other/repo` belongs to that
@@ -812,7 +909,8 @@ PY
     # GH_REPO is forwarded when it is a plain owner/repo, and skipped when
     # it is not, so a checkout pull request is not recorded in its place.
     suffix="${BASH_REMATCH[3]}"
-    trimmed="${suffix#"${suffix%%[![:space:]]*}"}"
+    # Spaces and tabs only. A newline is the next command, not more arguments.
+    trimmed="${suffix#"${suffix%%[![:blank:]]*}"}"
     case "$trimmed" in
       ""|"||"*|"&&"*|";"*|"|"*|"&"*|$'\n'*)
         parse_status="ok"
