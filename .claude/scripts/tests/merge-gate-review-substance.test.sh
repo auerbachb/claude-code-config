@@ -1246,6 +1246,36 @@ check_not_contains "self_report_mismatch" "$(echo "$HH_NOSHA" | jq -r '.disquali
 
 FAKE_PR_COMMENTS='[]'
 
+echo "=== (#2680) author-license refusal is not CodeAnt participation ==="
+FAKE_REVIEWS="$(approval "coderabbitai[bot]" "Actionable comments posted: 0. Reviewed 3 files; behaviour preserved.")"
+FAKE_PR_COMMENTS='[]'
+# Bash 3.2 cannot parse a heredoc inside $(); the apostrophes in this notice
+# abort the file. A quoted heredoc does not expand HEAD_SHA, so fill it in after.
+cat > "$TMP/license-notice.txt" <<'EOF'
+**CodeAnt couldn't review this PR because the latest commit's author email, `cursoragent@cursor.com`, doesn't have an assigned AI Code Review license.**
+
+To check the email for this commit, run:
+git show -s --format='%ae' @@HEAD_SHA@@
+EOF
+LICENSE_NOTICE=$(sed "s/@@HEAD_SHA@@/${HEAD_SHA}/" "$TMP/license-notice.txt")
+FAKE_ISSUE_COMMENTS="$(convo "codeant-ai[bot]" "$LICENSE_NOTICE" "2026-07-31T10:05:00Z")"
+OUT="$(run_gate)"
+check_eq "true" "$(echo "$OUT" | jq -r '.met')" "(#2680) license refusal does not block a substantive CodeRabbit approval"
+check_not_contains "CodeAnt participated" "$(echo "$OUT" | jq -r '.missing | join(" | ")')" "(#2680) license refusal is not participation"
+
+echo "=== (#2680) a real CodeAnt comment that names HEAD still participates ==="
+FAKE_ISSUE_COMMENTS="$(convo "codeant-ai[bot]" "The retry loop on commit ${HEAD_SHA} never stops." "2026-07-31T10:05:00Z")"
+OUT="$(run_gate)"
+check_eq "false" "$(echo "$OUT" | jq -r '.met')" "(#2680) a real CodeAnt note on HEAD still blocks"
+check_contains "CodeAnt participated" "$(echo "$OUT" | jq -r '.missing | join(" | ")')" "(#2680) participation message stays for a real comment"
+
+echo "=== (#2680) license refusal is a capability failure on an empty approval ==="
+FAKE_REVIEWS="$(approval "codeant-ai[bot]" "" "2026-07-31T10:00:16Z")"
+FAKE_ISSUE_COMMENTS="$(convo "codeant-ai[bot]" "$LICENSE_NOTICE" "2026-07-31T10:00:05Z")"
+OUT="$(run_gate)"
+check_eq "false" "$(echo "$OUT" | jq -r '.met')" "(#2680) approval plus license refusal is not coverage"
+check_eq "codeant-ai[bot]" "$(echo "$OUT" | jq -r '.review_evidence.capability_failed[0] // empty')" "(#2680) license refusal is capability_failure"
+
 echo "=== (m) evaluator rejects malformed stdin ==="
 echo "not json" | "$EVAL_SUT" >/dev/null 2>&1
 check_eq "4" "$?" "(m) non-JSON stdin exits 4"

@@ -22,9 +22,10 @@
 #                              commit. A review that had not started cannot have
 #                              finished. Pure ordering violation.
 #   2. capability_failure    — that reviewer said on this SHA that it could not
-#                              review (no subscription / rate limited / couldn't
-#                              run) and left no evidence outside the approval
-#                              object that it read the commit anyway.
+#                              review (no subscription / commit-author license
+#                              refusal / rate limited / couldn't run) and left
+#                              no evidence outside the approval object that it
+#                              read the commit anyway.
 #   3. self_report_mismatch  — the reviewer's own latest SHA-naming comment names
 #                              a commit other than the one it approved, AND that
 #                              reviewer left no HEAD-anchored inline comments.
@@ -904,7 +905,7 @@ OUT=$(printf '%s' "$INPUT" | jq -c \
               and
               (($b | ascii_downcase | strip_echoed($cts) | gsub("<!--.*?-->"; " "; "m") | gsub("<[^>]+>"; " ") | gsub("[[:space:]]+"; " ") | ltrimstr(" ") | rtrimstr(" ") | length) < $min_chars)),
             # explicit "I cannot review this" notices
-            failure: ($b | test("does not have a pr review subscription|no active subscription|not have an active subscription|rate limit|rate-limit|usage limit|usage or spend limit|quota exceeded|could not run|couldn'"'"'t run|unable to run|unable to review|unable to complete|failed to run|failed to review"; "i")) } ]
+            failure: ($b | test("does not have a pr review subscription|no active subscription|not have an active subscription|assigned ai code review license|rate limit|rate-limit|usage limit|usage or spend limit|quota exceeded|could not run|couldn'"'"'t run|unable to run|unable to review|unable to complete|failed to run|failed to review"; "i")) } ]
       | sort_by(.ts) ) as $cidx
 
     # ---- Inline diff comments anchored to HEAD ------------------------------

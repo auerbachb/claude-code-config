@@ -118,7 +118,7 @@ JQ_DEFS='
           else (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z")) as $s
           | if ($s | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
             then ($s | fromdateiso8601) else null end end;
-  def failure_notice: test("usage limit|couldn.t run|could not run|rate limit|no PR Review subscription|review limit reached"; "i");
+  def failure_notice: test("usage limit|couldn.t run|could not run|rate limit|no PR Review subscription|review limit reached|assigned AI Code Review license"; "i");
   def issue_comment_verdicts($h):
     [ .[]?
         | select((.user.login // "") == "greptile-apps[bot]")
