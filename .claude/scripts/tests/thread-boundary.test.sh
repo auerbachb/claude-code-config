@@ -408,8 +408,8 @@ kill "$dropper" 2>/dev/null || true
 wait "$dropper" 2>/dev/null || true
 [[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "rename-hold drop recorded a merge"
 
-# Two waiters both see one dead claim, then pause before renaming it.
-# The later rename must not discard the claim the earlier waiter published.
+# The first waiter publishes a replacement claim while the second is still
+# paused. The second resume must leave that claim in place.
 sid="reclaim-claim-race"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
 mkdir -p "$lockdir" "$lockdir.reclaim" "$lockdir.reclaim.closed"
@@ -417,26 +417,24 @@ printf '%s\n' 999999 >"$lockdir/pid"
 printf '%s\n' 999999 >"$lockdir.reclaim/pid"
 printf '%s\n' 999999 >"$lockdir.reclaim.closed/pid"
 python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
-THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 29 >/dev/null &
+THREAD_BOUNDARY_CLAIM_HELD_HOLD_SEC=8 "$SCRIPT" note-merge --session "$sid" --issue 29 >/dev/null &
 first=$!
-THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC=2 "$SCRIPT" note-merge --session "$sid" --issue 30 >/dev/null &
+THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC=3 "$SCRIPT" note-merge --session "$sid" --issue 30 >/dev/null &
 second=$!
 claim="$lockdir.reclaim.closed"
-found=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
-  found=0
-  for f in "$claim".renaming.*; do
-    [[ -f "$f" ]] || continue
-    found=$((found + 1))
-  done
-  [[ "$found" -ge 2 ]] && break
+  [[ -f "$claim.renaming.$second" && -f "$claim.published-holding" ]] && break
   sleep 0.05
 done
-[[ "$found" -ge 2 ]] || fail "both dead-claim waiters did not reach the rename"
+[[ -f "$claim.renaming.$second" ]] || fail "second dead-claim waiter did not pause"
+[[ -f "$claim.published-holding" ]] || fail "first waiter did not publish a replacement claim while the second was paused"
+published=$(sed -n '1p' "$claim/pid" 2>/dev/null || true)
+[[ -n "$published" && "$published" != "999999" ]] || fail "published claim pid was not replaced"
+sleep 4
+[[ "$(sed -n '1p' "$claim/pid" 2>/dev/null || true)" == "$published" ]] \
+  || fail "second waiter discarded the published claim"
 wait "$first" || fail "first dead-claim waiter failed"
 wait "$second" || fail "second dead-claim waiter failed"
-jq -e '.last_merged_issue == 29 or .last_merged_issue == 30' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
-  || fail "competing dead-claim recovery recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 [[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" != "999999" ]] \
   || fail "competing dead-claim recovery left the stale lock"
 
@@ -595,13 +593,16 @@ jq -e '.last_merged_issue == 43' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "published lock recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
 
 # No python3. Linux still exchanges a dead lock through perl's renameat2.
-sid="exchange-perl"
-lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
-mkdir -p "$lockdir"
-printf '%s\n' 999999 >"$lockdir/pid"
-THREAD_BOUNDARY_NO_PYTHON=1 run note-merge --session "$sid" --issue 44 >/dev/null
-jq -e '.last_merged_issue == 44' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
-  || fail "perl exchange did not recover the dead lock: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+# Darwin rejects that syscall, so this recovery is not required there.
+if [[ "$(uname -s 2>/dev/null || true)" == Linux ]]; then
+  sid="exchange-perl"
+  lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+  mkdir -p "$lockdir"
+  printf '%s\n' 999999 >"$lockdir/pid"
+  THREAD_BOUNDARY_NO_PYTHON=1 run note-merge --session "$sid" --issue 44 >/dev/null
+  jq -e '.last_merged_issue == 44' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+    || fail "perl exchange did not recover the dead lock: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+fi
 
 # macOS without python3 must not issue the Linux renameat2 syscall. perl is
 # present, and uname -m is x86_64, but uname -s is Darwin.
@@ -755,5 +756,40 @@ PATH="$pdir" THREAD_BOUNDARY_NO_PROC_FD=1 "$SCRIPT" note-merge --session "$sid" 
 if [[ -f "$lockdir/pid" ]]; then
   fail "path publish wrote a pid: $(cat "$lockdir/pid" 2>/dev/null || true)"
 fi
+
+# After the exchange the public path is the placeholder. A replacement
+# acquired during that pause must not be deleted when cleanup resumes.
+sid="reclaim-drop-exchanged"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL=1 THREAD_BOUNDARY_DROP_EXCHANGED_HOLD_SEC=3 \
+  "$SCRIPT" note-merge --session "$sid" --issue 52 >/dev/null &
+owner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.drop-exchanged-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.drop-exchanged-holding" ]] || fail "cleanup did not pause after the exchange"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' "$lockdir"
+THREAD_BOUNDARY_ACQUIRE_HELD_HOLD_SEC=15 "$SCRIPT" note-merge --session "$sid" --issue 53 >/dev/null &
+reclaimer=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -f "$lockdir.held-holding" ]] && break
+  sleep 0.05
+done
+[[ -f "$lockdir.held-holding" ]] || fail "reclaimer did not take the placeholder"
+sleep 2
+[[ "$(sed -n '1p' "$lockdir/pid" 2>/dev/null || true)" == "$reclaimer" ]] \
+  || fail "cleanup deleted the lock published during the exchange pause"
+kill "$owner" 2>/dev/null || true
+wait "$owner" 2>/dev/null || true
+wait "$reclaimer" || fail "replacement holder after the exchange pause failed"
+jq -e '.last_merged_issue == 53' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "exchange-pause replacement recorded the wrong state: $(cat "$THREAD_BOUNDARY_DIR/$sid.json" 2>/dev/null || true)"
+
+# Without renameat2 or renamex_np, publication must not fall through to a
+# replacing rename.
+sid="rename-closed"
+THREAD_BOUNDARY_RENAME_NO_SYSCALL=1 "$SCRIPT" note-merge --session "$sid" --issue 54 >/dev/null
+[[ ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "syscall-less rename recorded a merge"
 
 printf '%s\n' "ok   — thread-boundary.sh"

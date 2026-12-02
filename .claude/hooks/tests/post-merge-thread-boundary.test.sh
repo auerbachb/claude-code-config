@@ -287,6 +287,7 @@ merge_case branch-plus "gh pr merge _plus+lane" 6300 63
 grep -F "selector=_plus+lane" "$GH_CALLS" >/dev/null \
   || fail "plus branch was not viewed: $(cat "$GH_CALLS")"
 merge_case quoted-fd "gh pr merge '77'>merge.log" 2700 77
+merge_case partial-quoted-fd "gh pr merge 7'7'>merge.log" 2700 77
 merge_case comment-tail $'echo done # ; gh pr merge 77' "" ""
 merge_case comment-then-real $'echo done # ; gh pr merge 77\ngh pr merge 61' 6100 61
 merge_case quoted-hash $'echo '\''#'\'' ; gh pr merge 77' 2700 77

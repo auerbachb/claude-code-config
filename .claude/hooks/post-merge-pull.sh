@@ -435,14 +435,16 @@ def tokenize(text):
     n = len(text)
     buf = []
     buf_quoted = None
+    buf_saw_quoted = False
     pending = []
 
     def flush():
-        nonlocal buf_quoted
+        nonlocal buf_quoted, buf_saw_quoted
         if buf:
             out.append(("".join(buf), buf_quoted is True))
             del buf[:]
             buf_quoted = None
+            buf_saw_quoted = False
 
     def read_heredoc_delim():
         """The delimiter word only. Later words on the line stay arguments."""
@@ -505,8 +507,10 @@ def tokenize(text):
         return True
 
     def add(fragment, was_quoted):
-        nonlocal buf_quoted
+        nonlocal buf_quoted, buf_saw_quoted
         buf.append(fragment)
+        if was_quoted:
+            buf_saw_quoted = True
         if buf_quoted is None:
             buf_quoted = was_quoted
         elif not was_quoted:
@@ -564,9 +568,9 @@ def tokenize(text):
         elif ch in "<>":
             redir = ch
         if redir is not None:
-            # Quoted digits are a word, not a file-descriptor prefix.
-            # gh pr merge '77'>merge.log selects 77.
-            if buf and buf_quoted is False and all(c.isdigit() for c in buf):
+            # A quoted digit is an argument, not an IO number. '77'>file and
+            # 7'7'>file both select 77. 2>&1 stays a redirection.
+            if buf and buf_quoted is False and not buf_saw_quoted and all(c.isdigit() for c in buf):
                 add(redir, False)
                 i += len(redir)
                 flush()

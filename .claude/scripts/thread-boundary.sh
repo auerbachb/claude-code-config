@@ -443,6 +443,8 @@ _rename_onto() {
   if _python3_ok "$py" "$os"; then
     "$py" -c 'import os, sys
 src, dest = sys.argv[1], sys.argv[2]
+if os.environ.get("THREAD_BOUNDARY_RENAME_NO_SYSCALL") == "1":
+    raise SystemExit(1)
 try:
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
@@ -463,12 +465,9 @@ except SystemExit:
     raise
 except Exception:
     pass
-if os.path.lexists(dest):
-    raise SystemExit(1)
-try:
-    os.rename(src, dest)
-except OSError:
-    raise SystemExit(1)
+# Neither renameat2 nor renamex_np could publish without replacing a
+# directory another caller created. Do not use os.rename.
+raise SystemExit(1)
 ' "$src" "$dest" 2>/dev/null && return 0
     return 1
   fi
@@ -558,8 +557,14 @@ _retire_if_same() {
   # The original directory now lives at $hold. $dir is the placeholder.
   _test_hold "${THREAD_BOUNDARY_LOCK_ASIDE_HOLD_SEC:-}" "${dir}.aside-holding"
   now=$(cat "$hold/pid" 2>/dev/null || true)
+  pub=$(sed -n '1p' "$dir/pid" 2>/dev/null || true)
+  pub=${pub//$'\r'/}
   if [[ "$now" == "$snap" ]] && lock_is_stale "$hold"; then
-    rm -rf "$hold" "$dir" 2>/dev/null || true
+    if [[ "$pub" == "$$" ]]; then
+      rm -rf "$hold" "$dir" 2>/dev/null || true
+    else
+      rm -rf "$hold" 2>/dev/null || true
+    fi
     return 0
   fi
   _rollback_placeholder "$hold" "$dir" "$$" || return 1
@@ -632,6 +637,7 @@ _take_closed() {
     return 1
   fi
   _write_owner_pid "$closed"
+  _test_hold "${THREAD_BOUNDARY_CLAIM_HELD_HOLD_SEC:-}" "${closed}.published-holding"
   return 0
 }
 
@@ -765,10 +771,19 @@ _drop_if_content() {
     rm -rf "$hold" 2>/dev/null || true
     return 1
   fi
+  # The public path is the placeholder. A pause here must not let cleanup
+  # delete a lock someone else published in its place.
+  _test_hold "${THREAD_BOUNDARY_DROP_EXCHANGED_HOLD_SEC:-}" "${dir}.drop-exchanged-holding"
   now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
   now=${now//$'\r'/}
-  if [[ "$now" == "$snap" ]]; then
+  pub=$(sed -n '1p' "$dir/pid" 2>/dev/null || true)
+  pub=${pub//$'\r'/}
+  if [[ "$now" == "$snap" && "$pub" == "keep-$$" ]]; then
     rm -rf "$hold" "$dir" 2>/dev/null || true
+    return 0
+  fi
+  if [[ "$now" == "$snap" ]]; then
+    rm -rf "$hold" 2>/dev/null || true
     return 0
   fi
   _rollback_placeholder "$hold" "$dir" "keep-$$" || return 1
