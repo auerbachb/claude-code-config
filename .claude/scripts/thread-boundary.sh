@@ -1183,10 +1183,16 @@ release_lock() {
   if _commit_owns "$lock"; then
     _test_wait_release "${THREAD_BOUNDARY_RELEASE_COPY_WAIT:-}" "$lock.release-copy-holding"
     if _commit_owns "$lock"; then
-      _publish_owned_state "$root" "$sid" "$lock"
-      if ! _commit_owns "$lock" && [[ -f "$lock/state" ]]; then
-        cp "$lock/state" "$root/$sid.json" 2>/dev/null || true
-        chmod 600 "$root/$sid.json" 2>/dev/null || true
+      # After the second ownership check, before the shared-file copy.
+      # The next owner can commit and release during this pause. There is
+      # then no public state file to restore, so the copy must not run.
+      _test_wait_release "${THREAD_BOUNDARY_RELEASE_PUBLISH_WAIT:-}" "$lock.release-publish-holding"
+      if _commit_owns "$lock"; then
+        _publish_owned_state "$root" "$sid" "$lock"
+        if ! _commit_owns "$lock" && [[ -f "$lock/state" ]]; then
+          cp "$lock/state" "$root/$sid.json" 2>/dev/null || true
+          chmod 600 "$root/$sid.json" 2>/dev/null || true
+        fi
       fi
     fi
   fi
