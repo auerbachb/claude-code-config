@@ -7,7 +7,7 @@
 
 ## Polling exit criterion
 
-A successful polling exit requires the current-HEAD gate (Step 1): **CR path** — an explicit clean `APPROVED` from CodeRabbit or CodeAnt on current HEAD, plus a clean CodeAnt where CodeAnt participated on that SHA; **BugBot** — a clean pass on current HEAD; **Greptile** — severity gate passed; **relaxed tier** or **no-review override** — `merge-gate.sh` `met`.
+A successful polling exit requires Step 1 on current HEAD (`merge-gate.sh` `met`), including a clean CodeAnt signal where CodeAnt participated on that SHA.
 
 Keep polling pending CI or review under `scheduling-reliability.md`. Zero unresolved threads alone cannot satisfy the gate.
 
@@ -63,18 +63,7 @@ Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses
 
 ## Step 2 — Verify every Test Plan checkbox (MANDATORY — do NOT skip)
 
-> After Steps 1b–1d pass, verify AC before merge.
->
-> 1. Fetch the PR body via `gh pr view N --json body`
-> 2. Parse **every** checkbox in the **Test plan** section
-> 3. For each item, read the relevant source file(s) and verify the criterion is met
-> 4. Check off passing items by editing the PR body (`- [ ]` → `- [x]`)
-> 5. If any item fails, fix the code first — do NOT offer to merge with unchecked boxes
-> 6. Only after **ALL** boxes are checked, proceed to Step 3
->
-> Re-run after every review round — verification reflects code **at merge time**.
->
-> Skipping this step is a **blocking failure**.
+After Steps 1b–1d pass, verify AC before merge. Fetch the PR body (`gh pr view N --json body`), parse **every** checkbox in the **Test plan** section, read the relevant source, and check off only items the code meets (`- [ ]` → `- [x]`). If any item fails, fix the code first — do NOT merge with unchecked boxes. Proceed to Step 3 only after **ALL** boxes are checked. Re-run after every review round — verification reflects code **at merge time**. Skipping this step is a **blocking failure**.
 
 CI backstop: the `ac-gate` workflow (`ac-gate.sh`) enforces this independently (`.claude/reference/ac-gate.md`).
 

@@ -29,7 +29,7 @@ After implementation, before push. Run from repo root via `.claude/scripts/local
 
 ### A "clean" result may be a failed run (NON-NEGOTIABLE)
 
-**Both CLIs exit `0` on total failure**, each hiding the error on a different stream — CodeAnt on **stderr**, CodeRabbit as a stdout NDJSON `type: "error"` record. Do not hand-roll the capture-and-grep: `local-review.sh` applies every documented check (stderr error, error record, missing terminal record, nothing-reviewed, 15-file cap, idle hang) and emits
+**Both CLIs exit `0` on total failure**, each hiding the error on a different stream. Do not hand-roll the capture-and-grep: `local-review.sh` applies every documented check and emits
 
 `{"ok":…,"findings":N,"verified_run":…,"failure_mode":…,"relevant_error":…,"log_path":…}`
 

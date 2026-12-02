@@ -39,7 +39,7 @@ Skill-owned polling updates `session-state.json` per its contract; stale → `mo
 
 ### Recurring scheduler contract (authoritative)
 
-**CronCreate is unreliable** — reproducibly zero ticks under common usage (#914, #924) — and **session-only and in-memory**: `durable` has **no effect**, nothing survives a session boundary. Use `Monitor`; **durable work belongs in on-disk state, not a job.** A durable scheduler exists (`mcp__scheduled-tasks__*`); why we decline it: `.claude/reference/cross-session-durability.md`. Failure-mode detail: `.claude/reference/scheduling-failure-modes.md` Pattern 7.
+**CronCreate is unreliable** — reproducibly zero ticks (#914, #924) — and **session-only**: `durable` has **no effect**; nothing survives a session boundary. Use `Monitor`; **durable work belongs in on-disk state, not a job.** A durable scheduler exists (`mcp__scheduled-tasks__*`); why we decline it: `.claude/reference/cross-session-durability.md`. Failure-mode detail: `.claude/reference/scheduling-failure-modes.md` Pattern 7.
 
 ## Mandatory Pre-Exit Checklist for Polling Turns
 
@@ -49,7 +49,7 @@ Before any polling turn ends (`Monitor`, legacy one-shot, or a turn ending with 
    - `Monitor`: verify its task is active and its command emitted the latest expected tick.
    - Legacy `ScheduleWakeup`: confirm this turn's next-tick call returned cleanly; never chain it — switch to `Monitor`.
    - Background work: `bgwork-ceiling.sh --check` passes; else arm the hook advisory's exact command.
-2. **Any explicit status request, owner-action blocker, safety event, decision, verified stall, unknown health, or stopped/exhausted recovery?** Surface it immediately, even when the owner cannot repair the underlying service. Honor requested periodic reports; otherwise stay silent. Record and handle recoverable failures. The clean merge line still emits; file-write counts, refill picks, first/resume ticks never trigger output; TABLE FLOOR lines do (`decision-only-output.md`).
+2. **Any explicit status request, owner-action blocker, safety event, decision, verified stall, unknown health, or stopped/exhausted recovery?** Surface it immediately, even when the owner cannot repair the underlying service. Honor requested reports; otherwise stay silent and record recoverable failures. What still emits (clean merge line, `TABLE FLOOR`) and what never does: `decision-only-output.md`.
 3. **Monitoring state recorded?** Update `~/.claude/session-state.json` with tick time, next expected tick, and watermarks (last review ID, last HEAD SHA, etc.). See `handoff-files.md`.
 
 ## Stable-State Backoff

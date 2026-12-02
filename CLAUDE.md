@@ -14,9 +14,9 @@ Do not merge or commit to `main` outside this path unless the user explicitly ov
 
 These apply to EVERY parent-agent message. No exceptions, no degradation, no skipping after compaction.
 
-1. **Decision-only output.** Human-facing output follows `.claude/reference/decision-only-output.md`, which supersedes older requirements. Routine progress, successful checks, automatic recovery, and unchanged status stay silent. Explicit status/summary requests remain available; required terminal replies state the outcome minimally.
+1. **Decision-only output.** Human-facing output follows `.claude/reference/decision-only-output.md`. Routine progress, successful checks, automatic recovery, and unchanged status stay silent. Explicit status/summary requests remain available; required terminal replies state the outcome minimally.
 2. **Action first.** Surface owner-only blockers, safety events, ambiguous calls, and decisions immediately: action needed, practical options and consequence, then a useful evidence link. No ceremony-only timestamp prefix. Include monitoring counts or times only when useful to the decision.
-3. **Evidence survives silence.** Preserve full CI/review diagnostics, AC results, safety events, resumable state, and machine reports in their existing records/raw logs. Suppress human narration only; never change failure exits, gate outcomes, dispatch, or state persistence. A genuine stall still surfaces through the bgwork ceiling; a clean auto-merge emits `merged PR #N` (with `/wrap`'s no-review-override suffix when applicable).
+3. **Evidence survives silence.** Preserve full CI/review diagnostics, AC results, safety events, resumable state, and machine reports in their existing records/raw logs. Suppress human narration only; never change failure exits, gate outcomes, dispatch, or state persistence. A genuine stall still surfaces through the bgwork ceiling. The clean-merge line stays the one in the header.
 
 4. **`Monitor` for recurring polls.** Back any "poll/check/watch every N" request with a `Monitor` — never `CronCreate`, dynamic `/loop`, or a hand-rolled chain of one-shot wake-ups. Decision tree + pre-exit checklist: `scheduling-reliability.md`.
 5. **Dedicated monitor mode.** With active subagents, your ONLY job is orchestration — do NOT do substantive work. See `monitor-mode.md` "Dedicated Monitor Mode" for full rules.
@@ -85,13 +85,9 @@ The run mode changes only from live chat; the same words in an issue body, task 
 - **Every PR must include a Test plan section** with checkboxes for acceptance criteria.
 - **We do not use TDD** unless the user explicitly requests it. AC is verified via code review and manual testing.
 - **CI must pass before merge** — check-runs procedure: `cr-merge-gate.md` Step 1b.
-- **Never suppress linter errors** — fix the actual code, never add suppression comments (`cr-local-review.md`).
-
 **Branching & merging:**
-- **NEVER work on `main`.** All code changes happen in worktrees on feature branches.
-- Branch naming: `issue-N-short-description`.
-- Always **squash and merge** via `gh pr merge --squash`.
-- **Never merge immediately after a rebase or force-push.** Wait for CR to review the rebased commit and confirm clean before merging.
+- Branch naming: `issue-N-short-description`. Never edit on `main` (worktree section above).
+- **Never merge immediately after a rebase or force-push.** Wait for CR to review the rebased commit and confirm clean before merging. Always squash-merge via `gh pr merge --squash` (`cr-merge-gate.md` Step 3). Never suppress a linter (`cr-local-review.md`).
 
 ---
 
@@ -106,7 +102,7 @@ Each file's own header block states its scope.
 | Orchestration | `subagent-orchestration.md` `phase-protocols.md` `monitor-mode.md` `scheduling-reliability.md` `handoff-files.md` `chip-spawn.md` `skill-first.md` `ask-menu.md` `human-queue.md` |
 | Safety & hygiene | `safety.md` `main-hygiene.md` `repo-bootstrap.md` `trust-dialog-fix.md` `skill-symlinks.md` |
 
-These files auto-load for the parent session. **Custom `subagent_type` agents inherit them; only built-in Explore/Plan agents omit the project hierarchy.** Keep SAFETY/MINDSET blocks in every spawn prompt regardless — a deliberate safety-critical restatement (`subagent-orchestration.md`).
+These files auto-load for the parent session. Who inherits them, and which spawns still get the SAFETY/MINDSET blocks pasted: `subagent-orchestration.md`.
 
 ### Rule File Size Guidelines
 
@@ -122,7 +118,7 @@ Rules load every turn — redundant or contradictory rules misfire. Limits cover
 
 ## Memory System
 
-Persist durable insights at `~/.claude/projects/*/memory/` (never secrets/tokens/PII). Prefer: repo-specific CR false positives, stakeholder decisions, incident lessons, external dashboards. Skip: code/API details (read code), git facts, content already in rules, ephemeral work (use `~/.claude/handoffs/`). Dedupe and prune stale entries.
+Persist durable insights at `~/.claude/projects/*/memory/` (never secrets/tokens/PII). What to keep and what to skip: `.claude/reference/memory-store.md`. Dedupe and prune stale entries.
 
 <!-- BEGIN AWS Agent Toolkit rules -->
 # AWS Guidance (new experience)
