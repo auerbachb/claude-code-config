@@ -46,7 +46,9 @@
 #   Mode 0700 on the directory, 0600 on the file. jq is required to read or
 #   write it; without jq the commands no-op and exit 0.
 #
-# Bash 3.2 compatible (macOS).
+# Bash 3.2 compatible (macOS). Exchanging a dead lock uses python3 when it
+# is installed, and perl's renameat2 syscall on Linux when python3 is not.
+# Without either, a dead lock stays for a later caller that has one of them.
 
 set -euo pipefail
 
@@ -100,25 +102,73 @@ require_jq() {
   command -v jq >/dev/null 2>&1
 }
 
-# Start epoch of a live process, or empty when it cannot be proven.
-# /proc is the Linux clock. Elsewhere ps lstart is read as local time.
-# A missing answer never steals a lock.
+# python3 on PATH, or a standard install when PATH was narrowed.
+_python3() {
+  local c
+  c=$(command -v python3 2>/dev/null || true)
+  if [[ -n "$c" && -x "$c" ]]; then
+    printf '%s\n' "$c"
+    return 0
+  fi
+  for c in /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
+    if [[ -x "$c" ]]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 0 when both identities are comparable and different. A Linux tick value
+# (t:) is not comparable with a wall-clock epoch (e: or a bare number left
+# by an older lock). A format change must not mark a live owner stale.
+_is_identity() {
+  [[ "$1" =~ ^[0-9]+$ || "$1" =~ ^[te]:[0-9]+$ ]]
+}
+
+_identity_mismatch() {
+  local recorded="$1" live="$2"
+  if [[ "$recorded" == t:* && "$live" == t:* ]]; then
+    [[ "${recorded#t:}" != "${live#t:}" ]]
+    return
+  fi
+  if [[ "$recorded" == e:* && "$live" == e:* ]]; then
+    [[ "${recorded#e:}" != "${live#e:}" ]]
+    return
+  fi
+  if [[ "$recorded" =~ ^[0-9]+$ && "$live" =~ ^[0-9]+$ ]]; then
+    [[ "$recorded" != "$live" ]]
+    return
+  fi
+  if [[ "$recorded" =~ ^[0-9]+$ && "$live" == e:* ]]; then
+    [[ "$recorded" != "${live#e:}" ]]
+    return
+  fi
+  if [[ "$recorded" == e:* && "$live" =~ ^[0-9]+$ ]]; then
+    [[ "${recorded#e:}" != "$live" ]]
+    return
+  fi
+  return 1
+}
+
+# Process identity, or empty when it cannot be proven.
+# Linux stores start ticks from /proc/pid/stat field 22 (t:). Those ticks are
+# counted from boot, so a wall-clock step does not change them. Elsewhere ps
+# lstart is an epoch (e:). A missing answer never steals a lock.
 proc_start_epoch() {
-  local pid="$1" rest ticks btime clk epoch
+  local pid="$1" rest ticks epoch py
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
-  if [[ -r "/proc/$pid/stat" && -r /proc/stat ]]; then
+  if [[ -r "/proc/$pid/stat" ]]; then
     rest=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null || true)
     ticks=$(printf '%s\n' "$rest" | awk '{print $20}' 2>/dev/null || true)
-    btime=$(awk '/^btime /{print $2; exit}' /proc/stat 2>/dev/null || true)
-    clk=$(getconf CLK_TCK 2>/dev/null || true)
-    if [[ "$ticks" =~ ^[0-9]+$ && "$btime" =~ ^[0-9]+$ ]]; then
-      [[ "$clk" =~ ^[1-9][0-9]*$ ]] || clk=100
-      printf '%s\n' $((btime + ticks / clk))
+    if [[ "$ticks" =~ ^[0-9]+$ ]]; then
+      printf 't:%s\n' "$ticks"
     fi
     return 0
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    epoch=$(python3 -c '
+  py=$(_python3 2>/dev/null || true)
+  if [[ -n "$py" ]]; then
+    epoch=$("$py" -c '
 import datetime, subprocess, sys
 pid = sys.argv[1]
 try:
@@ -133,10 +183,43 @@ except ValueError:
 sys.stdout.write(str(int(dt.timestamp())))
 ' "$pid" 2>/dev/null || true)
     if [[ "$epoch" =~ ^[0-9]+$ ]]; then
-      printf '%s\n' "$epoch"
+      printf 'e:%s\n' "$epoch"
     fi
   fi
   return 0
+}
+
+# Wall-clock seconds, only for a pid file that has no identity line. Linux
+# still derives this from btime. It is not stored and is not compared with t:.
+_proc_start_seconds() {
+  local pid="$1" id rest ticks btime clk
+  id=$(proc_start_epoch "$pid" || true)
+  if [[ "$id" == e:* ]]; then
+    printf '%s\n' "${id#e:}"
+    return 0
+  fi
+  if [[ "$id" != t:* || ! -r "/proc/$pid/stat" || ! -r /proc/stat ]]; then
+    return 0
+  fi
+  rest=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null || true)
+  ticks=$(printf '%s\n' "$rest" | awk '{print $20}' 2>/dev/null || true)
+  btime=$(awk '/^btime /{print $2; exit}' /proc/stat 2>/dev/null || true)
+  clk=$(getconf CLK_TCK 2>/dev/null || true)
+  if [[ "$ticks" =~ ^[0-9]+$ && "$btime" =~ ^[0-9]+$ ]]; then
+    [[ "$clk" =~ ^[1-9][0-9]*$ ]] || clk=100
+    printf '%s\n' $((btime + ticks / clk))
+  fi
+  return 0
+}
+
+_write_owner_pid() {
+  local dest="$1" start
+  start=$(proc_start_epoch "$$" || true)
+  if _is_identity "$start"; then
+    printf '%s\n%s\n' "$$" "$start" >"$dest/pid" 2>/dev/null || true
+  else
+    printf '%s\n' "$$" >"$dest/pid" 2>/dev/null || true
+  fi
 }
 
 lock_mtime() {
@@ -166,13 +249,19 @@ dir_inode() {
 # with dir_fd. Without Python, /proc/self/fd/8/pid is the same openat. A
 # path write is only the last resort, where neither of those exists.
 _publish_pid() {
-  local path="$1" born="$2" start_line="$3" hold fd_ino path_ino
+  local path="$1" born="$2" start_line="$3" hold fd_ino path_ino write_hold
+  if [[ "${THREAD_BOUNDARY_ACQUIRE_PUBLISH_FAIL:-}" == 1 ]]; then
+    return 1
+  fi
   hold="${THREAD_BOUNDARY_ACQUIRE_PUBLISH_HOLD_SEC:-0}"
   [[ "$hold" =~ ^[0-9]+$ ]] || hold=0
   [[ "$hold" -le 30 ]] || hold=0
+  write_hold="${THREAD_BOUNDARY_ACQUIRE_PUBLISH_WRITE_HOLD_SEC:-0}"
+  [[ "$write_hold" =~ ^[0-9]+$ ]] || write_hold=0
+  [[ "$write_hold" -le 30 ]] || write_hold=0
   if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import os, sys, time
-path, born, hold, marker, pid, start = sys.argv[1:]
+path, born, hold, marker, pid, start, write_hold, write_marker = sys.argv[1:]
 fd = 8
 flags = os.O_RDONLY
 if hasattr(os, "O_DIRECTORY"):
@@ -201,18 +290,26 @@ if seconds > 0:
 if not same_path():
     raise SystemExit(1)
 try:
+    wsec = int(write_hold)
+except ValueError:
+    wsec = 0
+if 0 < wsec <= 30:
+    open(write_marker, "w").close()
+    time.sleep(wsec)
+try:
     out = os.open("pid", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600, dir_fd=fd)
 except OSError:
     raise SystemExit(1)
 try:
-    if start.isdigit():
+    tagged = len(start) > 2 and start[0] in "te" and start[1] == ":" and start[2:].isdigit()
+    if start.isdigit() or tagged:
         data = ("%s\n%s\n" % (pid, start)).encode()
     else:
         data = ("%s\n" % pid).encode()
     os.write(out, data)
 finally:
     os.close(out)
-' "$path" "$born" "$hold" "${path}.publish-holding" "$$" "$start_line" || return 1
+' "$path" "$born" "$hold" "${path}.publish-holding" "$$" "$start_line" "$write_hold" "${path}.publish-write-holding" || return 1
     return 0
   fi
   path_ino=$(dir_inode "$path" || true)
@@ -227,17 +324,23 @@ finally:
   fi
   path_ino=$(dir_inode "$path" || true)
   [[ "$path_ino" == "$born" ]] || return 1
+  if [[ "$write_hold" -gt 0 ]]; then
+    : >"${path}.publish-write-holding"
+    sleep "$write_hold"
+  fi
   if [[ -e /proc/self/fd/8 ]]; then
     fd_ino=$(stat -L -c %i /proc/self/fd/8 2>/dev/null || true)
     [[ "$fd_ino" == "$born" ]] || return 1
-    if [[ "$start_line" =~ ^[0-9]+$ ]]; then
+    if [[ "$start_line" =~ ^[0-9]+$ || "$start_line" =~ ^[te]:[0-9]+$ ]]; then
       printf '%s\n%s\n' "$$" "$start_line" > /proc/self/fd/8/pid || return 1
     else
       printf '%s\n' "$$" > /proc/self/fd/8/pid || return 1
     fi
     return 0
   fi
-  if [[ "$start_line" =~ ^[0-9]+$ ]]; then
+  path_ino=$(dir_inode "$path" || true)
+  [[ "$path_ino" == "$born" ]] || return 1
+  if [[ "$start_line" =~ ^[0-9]+$ || "$start_line" =~ ^[te]:[0-9]+$ ]]; then
     printf '%s\n%s\n' "$$" "$start_line" >"$path/pid" || return 1
   else
     printf '%s\n' "$$" >"$path/pid" || return 1
@@ -269,14 +372,16 @@ lock_is_stale() {
     return 1
   fi
   live=$(proc_start_epoch "$pid" || true)
-  if [[ "$live" =~ ^[0-9]+$ ]]; then
-    if [[ "$start" =~ ^[0-9]+$ && "$live" != "$start" ]]; then
-      return 0
-    fi
-    if [[ ! "$start" =~ ^[0-9]+$ ]]; then
-      mtime=$(lock_mtime "$lock" || true)
-      if [[ "$mtime" =~ ^[0-9]+$ && "$live" -gt "$mtime" ]]; then
-        return 0
+  if _is_identity "$live"; then
+    if _is_identity "$start"; then
+      _identity_mismatch "$start" "$live" && return 0
+    else
+      live=$(_proc_start_seconds "$pid" || true)
+      if [[ "$live" =~ ^[0-9]+$ ]]; then
+        mtime=$(lock_mtime "$lock" || true)
+        if [[ "$mtime" =~ ^[0-9]+$ && "$live" -gt "$mtime" ]]; then
+          return 0
+        fi
       fi
     fi
   fi
@@ -296,9 +401,9 @@ _gate_is_ours() {
   [[ "$pid" == "$$" ]] || return 1
   start=$(sed -n '2p' "$gate/pid" 2>/dev/null || true)
   start=${start//$'\r'/}
-  if [[ "$start" =~ ^[0-9]+$ ]]; then
+  if _is_identity "$start"; then
     live=$(proc_start_epoch "$$" || true)
-    [[ "$live" == "$start" ]] || return 1
+    _identity_mismatch "$start" "$live" && return 1
   fi
   return 0
 }
@@ -364,9 +469,10 @@ _gate_blocks_acquire() {
 # contender cannot mkdir it while the pid is checked. Linux uses renameat2
 # RENAME_EXCHANGE. macOS uses renamex_np RENAME_SWAP.
 _exchange_dirs() {
-  local src="$1" dest="$2"
-  command -v python3 >/dev/null 2>&1 || return 1
-  python3 -c 'import ctypes, os, sys
+  local src="$1" dest="$2" py nr
+  py=$(_python3 2>/dev/null || true)
+  if [[ -n "$py" ]]; then
+    "$py" -c 'import ctypes, os, sys
 src, dest = sys.argv[1], sys.argv[2]
 libc = ctypes.CDLL(None, use_errno=True)
 renameat2 = getattr(libc, "renameat2", None)
@@ -381,7 +487,21 @@ if renamex_np is not None:
     if renamex_np(os.fsencode(src), os.fsencode(dest), 2) == 0:
         raise SystemExit(0)
 raise SystemExit(1)
-' "$src" "$dest" 2>/dev/null
+' "$src" "$dest" 2>/dev/null || return 1
+    return 0
+  fi
+  command -v perl >/dev/null 2>&1 || return 1
+  case "$(uname -m 2>/dev/null || true)" in
+    x86_64|amd64) nr=316 ;;
+    aarch64|arm64|riscv64) nr=276 ;;
+    i386|i686) nr=353 ;;
+    arm*) nr=382 ;;
+    ppc64*) nr=357 ;;
+    s390x) nr=347 ;;
+    *) return 1 ;;
+  esac
+  perl -e 'syscall($ARGV[0], -100, $ARGV[1], -100, $ARGV[2], 2) == 0 or exit 1' \
+    "$nr" "$src" "$dest" 2>/dev/null
 }
 
 # Remove a directory only when its inode is still the snapshot we checked.
@@ -440,21 +560,21 @@ _test_hold() {
 _take_closed() {
   local closed="$1" snap
   if mkdir "$closed" 2>/dev/null; then
-    printf '%s\n' "$$" >"$closed/pid" 2>/dev/null || true
+    _write_owner_pid "$closed"
     return 0
   fi
   if ! lock_is_stale "$closed"; then
     return 1
   fi
   snap=$(cat "$closed/pid" 2>/dev/null || true)
-  _test_hold "${THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC:-}" "${closed}.renaming"
+  _test_hold "${THREAD_BOUNDARY_CLAIM_RENAME_HOLD_SEC:-}" "${closed}.renaming.$$"
   if ! _retire_if_same "$closed" "$snap"; then
     return 1
   fi
   if ! mkdir "$closed" 2>/dev/null; then
     return 1
   fi
-  printf '%s\n' "$$" >"$closed/pid" 2>/dev/null || true
+  _write_owner_pid "$closed"
   return 0
 }
 
@@ -498,11 +618,7 @@ reclaim_stale() {
   if ! mkdir "$stage" 2>/dev/null; then
     return 1
   fi
-  printf '%s\n' "$$" >"$stage/pid" 2>/dev/null || true
-  start=$(proc_start_epoch "$$" || true)
-  if [[ "$start" =~ ^[0-9]+$ ]]; then
-    printf '%s\n%s\n' "$$" "$start" >"$stage/pid" 2>/dev/null || true
-  fi
+  _write_owner_pid "$stage"
   if ! _rename_onto "$stage" "$gate"; then
     rm -rf "$stage" 2>/dev/null || true
     _drop_stale_gate "$gate" || true
@@ -525,8 +641,110 @@ reclaim_stale() {
   _release_ours "$gate"
 }
 
+# Write into the directory held on fd 8, not into whatever path is there now.
+_write_through_fd() {
+  local text="$1" py
+  py=$(_python3 2>/dev/null || true)
+  if [[ -n "$py" ]]; then
+    "$py" -c 'import os, sys
+text = sys.argv[1]
+fd = 8
+try:
+    out = os.open("pid", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600, dir_fd=fd)
+except OSError:
+    raise SystemExit(1)
+try:
+    os.write(out, (text + "\n").encode())
+finally:
+    os.close(out)
+' "$text" || return 1
+    return 0
+  fi
+  if [[ -e /proc/self/fd/8 ]]; then
+    printf '%s\n' "$text" > /proc/self/fd/8/pid || return 1
+    return 0
+  fi
+  return 1
+}
+
+# 0 when the path is still the directory held on fd 8.
+_fd_matches_path() {
+  local path="$1" py fd_id path_id
+  py=$(_python3 2>/dev/null || true)
+  if [[ -n "$py" ]]; then
+    "$py" -c 'import os, sys
+path = sys.argv[1]
+flags = os.O_RDONLY
+if hasattr(os, "O_DIRECTORY"):
+    flags |= os.O_DIRECTORY
+try:
+    ours = os.fstat(8)
+    live = os.open(path, flags)
+except OSError:
+    raise SystemExit(1)
+try:
+    raise SystemExit(0 if os.path.samestat(ours, os.fstat(live)) else 1)
+finally:
+    os.close(live)
+' "$path" && return 0
+    return 1
+  fi
+  [[ -e /proc/self/fd/8 ]] || return 1
+  fd_id=$(stat -L -c '%d:%i' /proc/self/fd/8 2>/dev/null || true)
+  path_id=$(stat -c '%d:%i' "$path" 2>/dev/null || stat -f '%d:%i' "$path" 2>/dev/null || true)
+  [[ -n "$fd_id" && "$fd_id" == "$path_id" ]]
+}
+
+# Remove dir only when it still holds snap. The path is exchanged, never
+# deleted by name, and exchanged back when the content changed.
+_drop_if_content() {
+  local dir="$1" snap="$2" hold now tries
+  hold="${dir}.hold.$$-$RANDOM"
+  if ! mkdir "$hold" 2>/dev/null; then
+    return 1
+  fi
+  printf '%s\n' "keep-$$" >"$hold/pid" 2>/dev/null || true
+  if ! _exchange_dirs "$hold" "$dir"; then
+    rm -rf "$hold" 2>/dev/null || true
+    return 1
+  fi
+  now=$(sed -n '1p' "$hold/pid" 2>/dev/null || true)
+  now=${now//$'\r'/}
+  if [[ "$now" == "$snap" ]]; then
+    rm -rf "$hold" "$dir" 2>/dev/null || true
+    return 0
+  fi
+  tries=0
+  while ! _exchange_dirs "$hold" "$dir"; do
+    tries=$((tries + 1))
+    if [[ "$tries" -gt 40 ]]; then
+      return 1
+    fi
+    sleep 0.05
+  done
+  rm -rf "$hold" 2>/dev/null || true
+  return 1
+}
+
+# Drop the directory on fd 8 only when the lock path is still that directory.
+# A replacement stays. A pidless directory that cannot be named safely is left
+# for the five-second recovery.
+_drop_held_lock() {
+  local lock="$1" nonce
+  nonce="drop-$$-$RANDOM"
+  if ! _write_through_fd "$nonce"; then
+    exec 8<&-
+    return 0
+  fi
+  _test_hold "${THREAD_BOUNDARY_DROP_HOLD_SEC:-}" "${lock}.drop-holding"
+  if _fd_matches_path "$lock" && [[ "$(lock_pid "$lock")" == "$nonce" ]]; then
+    _drop_if_content "$lock" "$nonce" || true
+  fi
+  exec 8<&-
+}
+
 acquire() {
-  local root="$1" sid="$2" lock i start born now_ino
+  local root="$1" sid="$2" lock i start stage born now_ino
   mkdir -p "$root" 2>/dev/null || return 1
   chmod 700 "$root" 2>/dev/null || true
   lock="$root/.lock-$sid"
@@ -537,37 +755,41 @@ acquire() {
   start=$(proc_start_epoch "$$" || true)
   i=0
   while true; do
-    if mkdir "$lock" 2>/dev/null; then
-      # Hold the directory open so its inode cannot be recycled while this
-      # caller decides whether it still owns the path.
-      exec 8<"$lock" || { rm -rf "$lock" 2>/dev/null || true; continue; }
-      born=$(dir_inode "$lock" || true)
-      # A test may pause here, before the gate check. The lock path is not
-      # vacant during a live restore, so this mkdir does not succeed then.
-      _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_MKDIR_HOLD_SEC:-}" "${lock}.mkdir-holding"
-      # The previous directory may be aside for its pid check. Keeping this
-      # one would let two owners update the session.
-      if _gate_blocks_acquire "$lock.reclaim"; then
-        exec 8<&-
-        rm -rf "$lock" 2>/dev/null || true
-      else
-        # A pidless owner can be swapped out before it publishes. The pid
-        # must land in the directory this mkdir created, or this caller
-        # does not own the session.
-        _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_GATE_HOLD_SEC:-}" "${lock}.gate-holding"
-        now_ino=$(dir_inode "$lock" || true)
-        if [[ -n "$born" && "$now_ino" == "$born" ]] && _publish_pid "$lock" "$born" "$start"; then
-          now_ino=$(dir_inode "$lock" || true)
-          if [[ "$now_ino" == "$born" && "$(lock_pid "$lock")" == "$$" ]]; then
-            exec 8<&-
-            break
+    # Open a private directory before its name is the lock path. A waiter
+    # cannot replace that directory before this fd refers to it.
+    stage="${lock}.born.$$-$RANDOM"
+    if [[ ! -e "$lock" ]] && mkdir "$stage" 2>/dev/null; then
+      if exec 8<"$stage"; then
+        born=$(dir_inode "$stage" || true)
+        if _rename_onto "$stage" "$lock"; then
+          # A test may pause here, before the gate check. The lock path is not
+          # vacant during a live restore, so this rename does not succeed then.
+          _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_MKDIR_HOLD_SEC:-}" "${lock}.mkdir-holding"
+          # The previous directory may be aside for its pid check. Keeping this
+          # one would let two owners update the session.
+          if _gate_blocks_acquire "$lock.reclaim"; then
+            _drop_held_lock "$lock"
+          else
+            # A pidless owner can be swapped out before it publishes. The pid
+            # must land in the directory this mkdir created, or this caller
+            # does not own the session.
+            _test_hold "${THREAD_BOUNDARY_ACQUIRE_AFTER_GATE_HOLD_SEC:-}" "${lock}.gate-holding"
+            now_ino=$(dir_inode "$lock" || true)
+            if [[ -n "$born" && "$now_ino" == "$born" ]] && _publish_pid "$lock" "$born" "$start"; then
+              now_ino=$(dir_inode "$lock" || true)
+              if [[ "$now_ino" == "$born" && "$(lock_pid "$lock")" == "$$" ]]; then
+                exec 8<&-
+                break
+              fi
+            fi
+            _drop_held_lock "$lock"
           fi
+        else
+          exec 8<&-
+          rm -rf "$stage" 2>/dev/null || true
         fi
-        exec 8<&-
-        now_ino=$(dir_inode "$lock" || true)
-        if [[ -n "$born" && "$now_ino" == "$born" ]]; then
-          rm -rf "$lock" 2>/dev/null || true
-        fi
+      else
+        rm -rf "$stage" 2>/dev/null || true
       fi
     elif lock_is_stale "$lock"; then
       reclaim_stale "$lock" || true

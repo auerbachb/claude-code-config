@@ -50,7 +50,7 @@ nopy_repo_skip=0
 # One shell token. Quotes stay part of the token, so a ';' inside them is
 # not a command separator. nopy_here is the text from this token forward.
 _nopy_take() {
-  local c="$1" i=0 n ch nxt tok="" in_s=0 in_d=0
+  local c="$1" i=0 n ch nxt tok="" in_s=0 in_d=0 j=0 digits=""
   c=$(_nopy_ltrim_blank "$c")
   nopy_here="$c"
   nopy_literal=0
@@ -75,6 +75,23 @@ _nopy_take() {
       return 0
       ;;
   esac
+  # A word-initial # comments out the rest of the line. The newline stays a
+  # command boundary so a later real command is still visible.
+  if [[ "$ch" == "#" ]]; then
+    while [[ "$j" -lt "$n" && "${c:j:1}" != $'\n' ]]; do
+      j=$((j + 1))
+    done
+    if [[ "$j" -ge "$n" ]]; then
+      nopy_tok=""
+      nopy_after=""
+      nopy_here=""
+      return 0
+    fi
+    nopy_tok=$'\n'
+    nopy_here="${c:j}"
+    nopy_after="${c:$((j + 1))}"
+    return 0
+  fi
   while [[ "$i" -lt "$n" ]]; do
     ch="${c:i:1}"
     if [[ "$in_s" -eq 1 ]]; then
@@ -100,6 +117,23 @@ _nopy_take() {
       fi
       i=$((i + 1))
       continue
+    fi
+    # <<'EOF' and <<EOF are an operator plus a delimiter, with no space.
+    if [[ -n "$tok" ]]; then
+      if [[ "$tok" == "<<" && "$ch" != "-" ]]; then
+        break
+      fi
+      if [[ "$tok" == "<<-" ]]; then
+        break
+      fi
+      digits="${tok%%<<}"
+      if [[ "$digits" =~ ^[0-9]+$ && "$tok" == "${digits}<<" && "$ch" != "-" ]]; then
+        break
+      fi
+      digits="${tok%%<<-}"
+      if [[ "$digits" =~ ^[0-9]+$ && "$tok" == "${digits}<<-" ]]; then
+        break
+      fi
     fi
     case "$ch" in
       "'")
@@ -151,6 +185,59 @@ _nopy_is_sep() {
   esac
 }
 
+_nopy_is_heredoc() {
+  local digits
+  case "$1" in
+    "<<"|"<<-") return 0 ;;
+  esac
+  digits="${1%%<<-}"
+  if [[ "$digits" =~ ^[0-9]+$ && "$1" == "${digits}<<-" ]]; then
+    return 0
+  fi
+  digits="${1%%<<}"
+  if [[ "$digits" =~ ^[0-9]+$ && "$1" == "${digits}<<" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# Drop a here-document body. nopy_after then starts at the text after the
+# closing delimiter. An unreadable body records nothing.
+_nopy_skip_heredoc() {
+  local op="$1" delim rest line
+  _nopy_take "$nopy_after"
+  delim="$nopy_tok"
+  if [[ "$delim" == \'*\' && ${#delim} -ge 2 ]]; then
+    delim="${delim:1:$((${#delim} - 2))}"
+  elif [[ "$delim" == \"*\" && ${#delim} -ge 2 ]]; then
+    delim="${delim:1:$((${#delim} - 2))}"
+  fi
+  [[ -n "$delim" && "$delim" != *'$'* && "$delim" != *'`'* ]] || return 1
+  rest="$nopy_after"
+  [[ "$rest" == *$'\n'* ]] || return 1
+  rest="${rest#*$'\n'}"
+  while true; do
+    if [[ "$rest" == *$'\n'* ]]; then
+      line="${rest%%$'\n'*}"
+      rest="${rest#*$'\n'}"
+    else
+      line="$rest"
+      rest=""
+    fi
+    if [[ "$op" == *'<<-'* ]]; then
+      while [[ "$line" == $'\t'* ]]; do
+        line="${line#$'\t'}"
+      done
+    fi
+    if [[ "$line" == "$delim" ]]; then
+      # The line after the closing delimiter starts a new command.
+      nopy_after=$'\n'"$rest"
+      return 0
+    fi
+    [[ -n "$rest" ]] || return 1
+  done
+}
+
 _nopy_command_start() {
   local c="$1" name val
   nopy_repo=""
@@ -193,6 +280,14 @@ _nopy_command_start() {
       if [[ -z "$nopy_tok" ]] || _nopy_is_sep "$nopy_tok"; then
         c="$nopy_here"
         break
+      fi
+      if _nopy_is_heredoc "$nopy_tok"; then
+        if ! _nopy_skip_heredoc "$nopy_tok"; then
+          printf 'skip=1\trepo=\n\n'
+          return 0
+        fi
+        c="$nopy_after"
+        continue
       fi
       c="$nopy_after"
     done
@@ -281,6 +376,62 @@ def tokenize(text):
             del buf[:]
             buf_quoted = None
 
+    def consume_heredoc(op):
+        """Skip a here-document body so its text cannot be a merge command.
+
+        The delimiter word is not a token. An unreadable delimiter asks the
+        caller to record nothing.
+        """
+        nonlocal i
+        while i < n and text[i] in " \t":
+            i += 1
+        if i >= n or text[i] == "\n" or text[i] in ";&|<>":
+            return False
+        delim = []
+        while i < n and text[i] not in " \t\n;&|<>":
+            c = text[i]
+            if c in ("'", '"'):
+                quote = c
+                i += 1
+                while i < n and text[i] != quote:
+                    if text[i] == "\\" and quote != "'" and i + 1 < n:
+                        delim.append(text[i + 1])
+                        i += 2
+                        continue
+                    delim.append(text[i])
+                    i += 1
+                if i >= n or text[i] != quote:
+                    return False
+                i += 1
+                continue
+            if c == "\\" and i + 1 < n:
+                delim.append(text[i + 1])
+                i += 2
+                continue
+            delim.append(c)
+            i += 1
+        word = "".join(delim)
+        if not word or "$" in word or "`" in word:
+            return False
+        while i < n and text[i] != "\n":
+            i += 1
+        if i < n and text[i] == "\n":
+            i += 1
+        strip_tabs = op.lstrip("0123456789").startswith("<<-")
+        while i < n:
+            end = text.find("\n", i)
+            if end < 0:
+                line = text[i:]
+                i = n
+            else:
+                line = text[i:end]
+                i = end + 1
+            if strip_tabs:
+                line = line.lstrip("\t")
+            if line == word:
+                return True
+        return False
+
     def add(fragment, was_quoted):
         nonlocal buf_quoted
         buf.append(fragment)
@@ -320,25 +471,40 @@ def tokenize(text):
             flush()
             i += 1
             continue
+        # A word-initial # comments out the rest of the line. Quoted # is
+        # handled above, and # glued to a word is not a comment.
+        if ch == "#" and not buf:
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
         if text.startswith("||", i) or text.startswith("&&", i):
             flush()
             out.append((text[i:i + 2], False))
             i += 2
             continue
         redir = None
-        if text.startswith(">>", i) or text.startswith("<<", i) or text.startswith(">&", i) or text.startswith("<&", i) or text.startswith("&>", i):
+        if text.startswith("<<-", i):
+            redir = "<<-"
+        elif text.startswith(">>", i) or text.startswith("<<", i) or text.startswith(">&", i) or text.startswith("<&", i) or text.startswith("&>", i):
             redir = text[i:i + 2]
         elif ch in "<>":
             redir = ch
         if redir is not None:
-            if buf and all(c.isdigit() for c in buf):
+            # Quoted digits are a word, not a file-descriptor prefix.
+            # gh pr merge '77'>merge.log selects 77.
+            if buf and buf_quoted is False and all(c.isdigit() for c in buf):
                 add(redir, False)
                 i += len(redir)
                 flush()
-                continue
-            flush()
-            out.append((redir, False))
-            i += len(redir)
+            else:
+                flush()
+                out.append((redir, False))
+                i += len(redir)
+            if "<<" in redir:
+                if not consume_heredoc(redir):
+                    raise RuntimeError("unsupported here-document")
+                # The line after the closing delimiter is a new command.
+                out.append((";", False))
             continue
         if ch in ";&|":
             flush()
@@ -556,6 +722,11 @@ def apply_flag(name, attached, consume_next):
 while j < len(tokens):
     tok = tokens[j]
     if is_redirect(j):
+        # A here-document body was removed while tokenizing. It has no
+        # target word left in the token list.
+        if "<<" in tok:
+            j += 1
+            continue
         j += 1
         if j >= len(tokens) or is_stop(j) or is_redirect(j):
             ambiguous = True

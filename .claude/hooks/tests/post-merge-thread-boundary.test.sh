@@ -276,6 +276,13 @@ merge_case quoted-or 'gh pr merge -b "done||skip" 61' 6100 61
 merge_case branch-plus "gh pr merge _plus+lane" 6300 63
 grep -F "selector=_plus+lane" "$GH_CALLS" >/dev/null \
   || fail "plus branch was not viewed: $(cat "$GH_CALLS")"
+merge_case quoted-fd "gh pr merge '77'>merge.log" 2700 77
+merge_case comment-tail $'echo done # ; gh pr merge 77' "" ""
+merge_case comment-then-real $'echo done # ; gh pr merge 77\ngh pr merge 61' 6100 61
+merge_case quoted-hash $'echo '\''#'\'' ; gh pr merge 77' 2700 77
+merge_case heredoc $'cat <<\'EOF\'\ngh pr merge 77\nEOF' "" ""
+merge_case heredoc-stdin $'gh pr merge 77 <<\'EOF\'\nnot a command\nEOF' 2700 77
+merge_case heredoc-then-real $'cat <<\'EOF\'\ngh pr merge 77\nEOF\ngh pr merge 61' 6100 61
 merge_case flags-ambiguous "gh pr merge 77 61" "" ""
 merge_case flags-bad "gh pr merge bad" "" ""
 merge_case flags-nonum "gh pr merge nonum" "" ""
@@ -340,6 +347,9 @@ grep -F "selector=77" "$GH_CALLS" >/dev/null || fail "merge after a semicolon wa
 : >"$GH_CALLS"
 merge_case nopy-gh-repo-bad "GH_REPO=not-a-repo gh pr merge 77" "" ""
 [[ ! -s "$GH_CALLS" ]] || fail "nopy bad GH_REPO called gh: $(cat "$GH_CALLS")"
+merge_case nopy-comment $'echo done # ; gh pr merge 77' "" ""
+merge_case nopy-heredoc $'cat <<\'EOF\'\ngh pr merge 77\nEOF' "" ""
+merge_case nopy-heredoc-then $'cat <<\'EOF\'\ngh pr merge 77\nEOF\ngh pr merge 61' 6100 61
 PATH="$saved_path"
 
 printf '%s\n' "ok   — post-merge thread boundary"
