@@ -47,6 +47,7 @@ ok() { pass=$((pass + 1)); printf 'ok   — %s\n' "$1"; }
 bad() { fail=$((fail + 1)); printf 'FAIL — %s\n' "$1"; }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"; fi; }
 has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (missing '$3' in: $2)" ;; esac; }
+lacks() { case "$2" in *"$3"*) bad "$1 (found '$3')" ;; *) ok "$1" ;; esac; }
 P() { local who="$1"; shift; rc=0; out=$(cd "$REPO" && FAKE_OWNER="$who" "$PRESENCE" "$@" 2>"$tmp/err") || rc=$?; }
 field() { printf '%s' "$out" | jq -r "$1"; }
 # Local HH:MM of an epoch: BSD date -r takes an epoch, GNU date -r takes a file (use -d @E there).
@@ -449,6 +450,114 @@ P $owner1 set here --by operator-message --for 1h >/dev/null
 P $owner1 return --early; check "return --early while here: nothing to return from" "$rc" 1
 P $owner2 status --json; check "return --early never ends a here window" "$(field .state)" here
 
+printf '== long-away check-in (issue #2295)\n'
+epoch_at() {
+  date -j -f '%Y-%m-%d %H:%M:%S' "$1" +%s 2>/dev/null || date -d "$1" +%s
+}
+day_mid=$(epoch_at "2026-06-15 14:00:00")
+night_mid=$(epoch_at "2026-06-15 03:00:00")
+check "midpoint epochs resolve" "$([ -n "$day_mid" ] && [ -n "$night_mid" ] && echo yes)" yes
+away_for() { # NOW DURATION
+  rc=0
+  out=$(cd "$REPO" && PRESENCE_NOW="$1" "$PRESENCE" set away --by operator-message --for "$2" 2>"$tmp/err") || rc=$?
+}
+clear_q() { rm -f "$HOME/.claude/unattended/"*.jsonl 2>/dev/null || true; }
+record_q() {
+  clear_q
+  (cd "$REPO" && "$UNATT" record \
+    --question "Which database should the job use" \
+    --now "The job is waiting on a database choice" \
+    --change "The job would use the database he names" \
+    --why "Only he knows which database is the live one" \
+    --risk "A guess could write into the wrong database" \
+    --recommended "Use the staging database")
+}
+hook_ctx() { # NOW
+  jq -cn --arg cwd "$REPO" --arg p '<task-notification>tick</task-notification>' \
+    '{session_id:"s-checkin", cwd:$cwd, prompt:$p}' |
+    PRESENCE_NOW="$1" "$root/.claude/hooks/unattended-digest.sh" |
+    jq -r '.hookSpecificOutput.additionalContext // ""'
+}
+
+P $owner1 set here --by operator-message --for 1h >/dev/null
+check "here window kind is none" "$(jq -r '.presence.window_kind' "$HOME/.claude/session-state.json")" none
+P $owner1 set away --by operator-message --for 2h
+lacks "a two-hour window prints no check-in watch" "$out" "long-away check-in watch"
+check "a short window is timed" "$(jq -r '.presence.window_kind' "$HOME/.claude/session-state.json")" timed
+P $owner1 set away --by operator-message --open-ended
+lacks "an open-ended window prints no check-in watch" "$out" "long-away check-in watch"
+check "open-ended kind" "$(jq -r '.presence.window_kind' "$HOME/.claude/session-state.json")" open
+P $owner1 set away --by operator-message --rest-of-day
+lacks "overnight prints no check-in watch" "$out" "long-away check-in watch"
+check "overnight kind" "$(jq -r '.presence.window_kind' "$HOME/.claude/session-state.json")" overnight
+
+# A simulated clock in June cannot overwrite a declaration stored at the real
+# now: presence.sh refuses a declared_epoch older than the one already stored.
+rm -f "$HOME/.claude/session-state.json"
+away_for $((night_mid - 18000)) 10h
+check "night declaration set" "$rc" 0
+lacks "a midpoint at 03:00 prints no check-in watch" "$out" "long-away check-in watch"
+rc=0; out=$(cd "$REPO" && PRESENCE_NOW="$night_mid" "$PRESENCE" checkin 2>"$tmp/err") || rc=$?
+check "night check-in is silent" "$rc:$out" "0:"
+
+away_for $((day_mid - 18000)) 10h
+check "day declaration set" "$rc" 0
+has "a midpoint at 14:00 prints the check-in watch" "$out" "long-away check-in watch"
+has "the watch names the midpoint" "$out" "ge $day_mid"
+check "day window kind is timed" "$(jq -r '.presence.window_kind' "$HOME/.claude/session-state.json")" timed
+rc=0; out=$(cd "$REPO" && PRESENCE_NOW=$((day_mid - 60)) "$PRESENCE" checkin 2>"$tmp/err") || rc=$?
+check "before the midpoint check-in is silent" "$rc:$out" "0:"
+ctx=$(hook_ctx $((day_mid - 60)))
+lacks "the hook is silent before the midpoint" "$ctx" "LONG-AWAY CHECK-IN"
+rc=0; out=$(cd "$REPO" && PRESENCE_NOW="$day_mid" "$PRESENCE" checkin 2>"$tmp/err") || rc=$?
+check "nothing parked: check-in exits 0" "$rc" 0
+has "nothing parked: no push" "$out" "nothing is parked, so no push is sent"
+lacks "nothing parked: no PushNotification" "$out" "PushNotification"
+check "nothing parked is recorded once" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" skipped
+rc=0; out=$(cd "$REPO" && PRESENCE_NOW="$day_mid" "$PRESENCE" checkin 2>"$tmp/err") || rc=$?
+check "a second check-in after the skip is silent" "$rc:$out" "0:"
+
+away_for $((day_mid - 18000)) 10h
+qid=$(record_q)
+check "a parked step was recorded" "$qid" "U-1"
+ctx=$(hook_ctx "$day_mid")
+has "the hook delivers the due check-in" "$ctx" "LONG-AWAY CHECK-IN"
+has "the hook names PushNotification" "$ctx" "PushNotification"
+has "the hook names the parked step" "$ctx" "U-1"
+has "the hook says not to end the window" "$ctx" "Do not run presence.sh return"
+check "the hook claimed the push" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" due
+ctx2=$(hook_ctx "$day_mid")
+lacks "a second hook does not send another push" "$ctx2" "one push for the parked steps"
+rc=0; out=$(cd "$REPO" && PRESENCE_NOW="$day_mid" "$PRESENCE" checkin 2>"$tmp/err") || rc=$?
+check "check-in after the claim is silent" "$rc:$out" "0:"
+(cd "$REPO" && "$UNATT" answer "$qid" --answer "Use the staging database" --by operator >/dev/null)
+P $owner1 status --json
+check "answering the push leaves him away" "$(field .state)" away
+rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result sent 2>"$tmp/err") || rc=$?
+check "check-in recorded sent" "$rc" 0
+has "sent line" "$out" "recorded: sent"
+P $owner1 status --json
+check "recording the push leaves him away" "$(field .state)" away
+check "check-in status is sent" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" sent
+rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result sent 2>"$tmp/err") || rc=$?
+check "a second result is refused" "$rc" 1
+
+away_for $((day_mid - 18000)) 10h
+record_q >/dev/null
+(cd "$REPO" && PRESENCE_NOW="$day_mid" "$PRESENCE" checkin >"$tmp/c1" 2>/dev/null) &
+(cd "$REPO" && PRESENCE_NOW="$day_mid" "$PRESENCE" checkin >"$tmp/c2" 2>/dev/null) &
+wait
+p1=0; p2=0
+case "$(cat "$tmp/c1")" in *PushNotification*) p1=1 ;; esac
+case "$(cat "$tmp/c2")" in *PushNotification*) p2=1 ;; esac
+check "two watchers: exactly one push" "$((p1 + p2))" 1
+check "two watchers: status due" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" due
+rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result missed --reason "tool unavailable" 2>"$tmp/err") || rc=$?
+check "a missed push is recorded" "$rc" 0
+check "missed status" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" missed
+P $owner1 status --json
+check "a missed push leaves him away" "$(field .state)" away
+
 printf '== skill text: an "I'"'"'ll do it later" answer becomes a human task (issue #2562)\n'
 pskill=$(tr '\n' ' ' < "$root/.claude/skills/presence/SKILL.md" | tr -s ' ')
 askill=$(tr '\n' ' ' < "$root/.claude/skills/afk/SKILL.md" | tr -s ' ')
@@ -475,6 +584,14 @@ has "afk: fallback to an unattended question" "$askill" 'recorded as an open una
 has "afk: exit 5 retries once without the refused text" "$askill" 'after exit 5, only once a rewrite naming the variable is also refused, and never with the refused text'
 has "presence: fallback question lands in the work's repo" "$pskill" '--did "not saved to the human-task list: <why>" --repo <owner/name of the work>'
 has "afk: says the task was not saved" "$askill" 'the thread says the task was not saved'
+has "presence: long-away check-in starts the watch" "$pskill" "Long-away check-in (issue #2295)"
+has "presence: a reply does not end the away window" "$pskill" "Do not run \`presence.sh return\`"
+has "presence: one PushNotification" "$pskill" "call \`PushNotification\` once"
+pmskill=$(tr '\n' ' ' < "$root/.claude/skills/pm/SKILL.md" | tr -s ' ')
+has "pm: Ask now runs before the away block" "$pmskill" "Ask now first (issue #2295)"
+ref=$(tr '\n' ' ' < "$root/.claude/reference/presence-windows.md" | tr -s ' ')
+has "reference: daytime is the local midpoint hour" "$ref" "PRESENCE_DAY_START"
+lacks "reference: the check-in is no longer left out" "$ref" "The pre-leave pass and the long-away check-in"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
