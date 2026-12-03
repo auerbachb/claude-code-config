@@ -105,7 +105,7 @@ When changing this corpus, follow [Adding a New Rule](CONTRIBUTING.md#adding-a-n
 
 ## Memory System
 
-Persist durable insights at `~/.claude/projects/*/memory/` (never secrets/tokens/PII). Dedupe and prune stale entries. See [what to save](.claude/memory/MEMORY.md#what-to-save).
+Persist durable insights at `~/.claude/projects/*/memory/` (never secrets/tokens/PII). What to keep and what to skip: `.claude/reference/memory-store.md`. Dedupe and prune stale entries.
 
 <!-- BEGIN AWS Agent Toolkit rules -->
 # AWS Guidance (new experience)
