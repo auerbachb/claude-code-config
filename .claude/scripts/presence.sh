@@ -48,6 +48,7 @@
 #   presence.sh relist              a return winner stopped listing (the dialog is still "listing" after two
 #                                   minutes): take over the return and list. Exit 0 taken, 10 another took it, 1 none stale, 11 the write failed
 #   presence.sh dialog-claim        claim the pending post-return dialog once, globally. Exit 0 claimed, else 1
+#   presence.sh plan [--complete] [--pick N]   rank eligible {number,labels} rows from stdin; --complete attests all scoped alternatives checked
 #   presence.sh dialog-ready [--now]  the return's winner finished listing: open the dialog for the next message,
 #                                   or with --now claim it for this turn (nothing was saved). Exit 0 done, else 1
 #   presence.sh probe               one read, one word for a hook: lapsed | lapsed-claimed | returning | dialog | none
@@ -130,6 +131,9 @@ effective_json() {
            lapsed: (.lapse != null),
            remaining_seconds: (if (.until_epoch | isnum) then ([.until_epoch - $now, 0] | max) else null end),
            now_epoch: $now}
+    | if .source == "presence" and .state == "here" and (.away | not) then
+        .here_window = ($p.here_window // ("legacy-" + (.declared_epoch | tostring)))
+      else . end
     | del(.lapse)' "$STATE_FILE" 2>/dev/null ||
     printf '{"state":"unset","source":"none","until_epoch":null,"declared_epoch":null,"machine_on":true,"expired":false,"lapsed":false,"away":false,"remaining_seconds":null,"now_epoch":%s}\n' "$n"
 }
@@ -158,16 +162,43 @@ EOF
 }
 
 cmd_status() {
-  local json=0 j
+  local json=0 strict=0 j
   while [ $# -gt 0 ]; do
     case "$1" in
+      --strict) strict=1; shift ;;
       --json) json=1; shift ;;
       *) die_usage "unknown argument to status: $1" ;;
     esac
   done
   reconcile_closing
+  if [ "$strict" -eq 1 ]; then strict_away || { printf 'presence.sh: %s\n' "$STRICT_WHY" >&2; return "$UNKNOWN_RC"; }; fi
   j=$(effective_json)
   if [ "$json" -eq 1 ]; then printf '%s\n' "$j"; else status_line "$j"; fi
+}
+
+# A selection read, never a launch. Only the caller knows whether the scoped
+# queues and backlog have been exhausted and every hard admission gate passed.
+cmd_plan() {
+  local complete=false window plan pick="" reason
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --complete) complete=true; shift ;;
+      --pick) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_usage "--pick needs an issue number"
+              pick="$2"; shift 2 ;;
+      *) die_usage "plan takes --complete and --pick N" ;;
+    esac
+  done
+  window=$(cmd_status --strict --json) || return $?
+  plan=$("$JQ" -cse --argjson window "$window" --argjson complete "$complete" -f "$LIB_DIR/presence-plan.jq") || return 1
+  if [ -n "$pick" ]; then
+    "$JQ" -e --arg issue "$pick" '.ready[0] == $issue' <<< "$plan" >/dev/null || {
+      printf 'presence.sh: choice changed; reselect before launch\n' >&2; return 10; }
+    if [ "$("$JQ" -r '.mode' <<< "$plan")" = away ]; then
+      reason=$("$JQ" -r '.reason' <<< "$plan")
+      "$HERE/away-log.sh" append --cwd "${CWD:-$PWD}" --kind decision --text "Selected #$pick: $reason" >/dev/null || return 1
+    fi
+  fi
+  printf '%s\n' "$plan"
 }
 
 # The STRICT read behind the predicates (is-away, ask; issue #2706). effective_json above is
@@ -342,6 +373,10 @@ cmd_set() {
         --set ".presence.declared_by=$by"
         --set ".presence.dismissed_until=null"
         --set ".presence.return=null")
+  # Two identical here declarations in the same second still have distinct boundaries.
+  if [ "$want" = away ]; then sets+=(--set ".presence.here_window=null")
+  else sets+=(--set ".presence.here_window=here-$n-$$-$RANDOM-$RANDOM")
+  fi
   # A closing window remembers whose /leave-by deadline it follows, so a later evaluation can
   # compare it with that record (reconcile_closing); every other declaration forgets it.
   if [ -n "$closing_repo" ]; then
@@ -698,6 +733,11 @@ cmd_expire() {
     printf 'presence: your at-computer window ended %s. Threads now record questions and take reversible defaults, and park steps that are not reversible, until you send a message; no menu opens before that.\n' "$(fmt_time "$until")"
     printf 'Print the line above once, then (once only) call the PushNotification tool with exactly this text: %s\n' "$PUSH_TEXT"
     printf 'Afterwards run: %s push-result sent|missed --generation %s   (missed when the push could not be delivered; never retry it)\n' "$SELF_Q" "$gen"
+    local defaults="" drc=0
+    defaults=$("$UNATTENDED_SH" digest --boundary-defaults 2>/dev/null) || drc=$?
+    [ -z "$defaults" ] || printf 'Show these saved defaults together, without opening a menu:\n%s\n' "$defaults"
+    [ "$drc" -eq 0 ] || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
+
   else
     # Keep what was listed even when one repo's file could not be read: the others still print.
     local list="" lrc=0
@@ -958,6 +998,7 @@ set -- ${args[@]+"${args[@]}"}
 
 case "$sub" in
   status) cmd_status "$@" ;;
+  plan) cmd_plan "$@" ;;
   is-away) cmd_is_away ;;
   set) cmd_set "$@" ;;
   ask) cmd_ask "$@" ;;

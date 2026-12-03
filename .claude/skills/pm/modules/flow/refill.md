@@ -80,7 +80,11 @@ SCOPE_JSON=$(jq -cn --arg s "<label>" --arg at "$NOW" \
 
 **Re-read the operator priority on every refill** (1B.1a, issue #1767) — once at the top of the tick, so a `/desk` edit takes effect on the next tick without restarting `/pm`. `PRIORITY_UNREADABLE=true` holds every autonomous launch this tick, idle reason `paused (priority unreadable)`; it clears by itself once the file reads cleanly.
 
-Refill in this order:
+During a presence window, combine the following sources in their usual order after eligibility
+checks, then apply [presence selection](../../../../reference/presence-windows.md#selecting-work)
+before promoting a pick. Scan the scoped backlog when queued issues would all need the absent
+operator, even above the usual top-up threshold. Preserve deferred rows. An unreadable or
+incomplete source cannot establish that no alternative exists. With no declaration, refill in this order:
 
 **(o) Operator order — first.** Re-run 1B.4 item 7 over the latest ranking with this tick's read and take its `override` rows, in the operator's order. An ordered issue that ranking never saw (bumped since it ran) first joins the candidate set as a first-seen issue — full read, scored, excluded or not — exactly as step 2 of "When one or more pipelines or threads finish" below treats one. An issue that is also queued is taken once, here, at its override position, and leaves the queue. When `$SCOPE` is non-null, take only the override rows inside it, still in the operator's order; an out-of-scope ordered issue is deferred, not dropped — it stays in the override for a later, wider refill, the way an out-of-scope queued issue stays queued. **Parked issues are deferred in every source:** a parked queued issue stays queued and is skipped until its date, the way an out-of-scope queued issue is; a parked backlog issue is not a candidate.
 

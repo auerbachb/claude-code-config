@@ -1,9 +1,8 @@
 # Presence windows
 
-Mechanism and rationale for the operator's here-or-away state (issues #2293 and #2294, increments 1 and 2 of 4).
-The chain: increment 1 stores the state and asks the one dialog; increment 2 ends a window quietly and
-recognises the operator's return; the pre-leave pass and the long-away push (issue #2295) and
-planning around the window (issue #2296) follow. Nothing in this file is auto-loaded.
+The four increments cover the global declaration and dialog (#2293), window expiry and return
+(#2294), pre-leave checks and long-away delivery (#2295), and work selection and held defaults
+(#2296). Nothing in this file is auto-loaded.
 
 ## Why
 
@@ -283,3 +282,66 @@ points at it in one line.
 - The pre-leave pass and the long-away check-in (issue #2295).
 - Planning work around the window (issue #2296).
 - Asking on a timer, or inferring absence from silence. Declared only.
+
+## Selecting work
+
+For autonomous initial selection and each refill, start with eligible numbered GitHub rows in
+the existing operator/queue/ranking order. Use the live `labels` from the issue read.
+`needs-operator` means a decision may be needed immediately. `needs-operator:30m` means
+the first decision is expected 30 minutes after launch. Use the earliest of multiple markers.
+An unmarked issue is autonomous. These labels describe agent work that may need a judgment;
+they do not make a parked or human-only issue eligible.
+
+Use the PM-resolved `PRESENCE_SH` and the ordered JSON array of `{number,labels:[{name}]}`
+rows. Set `PM_SCOPE_EXHAUSTED=true` only for a verified complete scan, otherwise false.
+The initial selection and refill both run this block before slicing to available slots:
+
+<!-- test-anchor: pm-presence-selection -->
+```bash
+PM_PRESENCE_FLAGS=()
+if [ "$PM_SCOPE_EXHAUSTED" = true ]; then PM_PRESENCE_FLAGS=(--complete); fi
+PM_PRESENCE_SELECTION=$("$PRESENCE_SH" plan ${PM_PRESENCE_FLAGS[@]+"${PM_PRESENCE_FLAGS[@]}"} \
+  <<< "$PM_ELIGIBLE_ROWS") || exit 1
+PM_INLINE_RANKED=$(jq -ce '.ready' <<< "$PM_PRESENCE_SELECTION") || exit 1
+```
+
+An undeclared window returns the original order. During a here window, due decisions come
+first. During an away window, `.ready` contains only work that can proceed through the
+window whenever such work is available. `.deferred` stays in the backlog or queue. Within
+each group the existing priority order wins. An open-ended or lapsed window has no known
+return time. An explicit request for one specific issue still uses the ordinary direct path.
+
+If only deferred candidates remain, check all other eligible scoped queues and backlog
+pages with the existing ownership, dependency, size, pause, capacity, credit and deadline
+gates. Include lower-ranked alternatives before declaring exhaustion. An incomplete or
+unreadable scan leaves the exception unavailable. Only a completed scan permits
+`presence.sh plan --complete` to offer one decision-dependent pick. No hard limit changes.
+For each actual launch candidate, repeat the read immediately after admission checks,
+excluding running, deferred-by-other-gates and previously consumed issues. From the target
+checkout, repeat the same command with `--pick N` and the same eligible array:
+
+<!-- test-anchor: pm-presence-pick -->
+```bash
+"$PRESENCE_SH" plan ${PM_PRESENCE_FLAGS[@]+"${PM_PRESENCE_FLAGS[@]}"} --pick "$ISSUE_NUM" \
+  <<< "$PM_ELIGIBLE_ROWS" >/dev/null
+```
+
+Exit 10
+means reselect. Another error holds the launch. While away, a successful pick writes the
+issue and reason to the existing repository/session away log for `/back`. The record is
+a selection, and the regular dispatcher records whether the launch succeeded.
+
+## Questions at a here boundary
+
+After taking an allowed, reversible default, run `unattended.sh record --hold-here --did`
+with the actual action and the normal plain-language question fields. A recommended option
+alone does not qualify. A step awaiting confirmation or lacking a reversible default uses
+the usual immediate question route while here. Exit 10 means the here window ended before
+recording, so read presence again and use the current routing. Other failures must be
+reported. An open-ended here window ends when replaced or cleared.
+
+The ordinary digest withholds that declaration's defaults while it is open. The winning
+expiry notice shows ended defaults across repositories in one list. After an early change
+the next operator turn lists them, including those from other repositories. An explicit
+`unattended.sh list --all` can inspect all records. Answering and dismissing still use the
+original repository and question ID.
