@@ -1149,7 +1149,7 @@ withdraw_markers() {
   while IFS= read -r rid; do
     [[ -z "$rid" ]] && continue
     gh api -X DELETE "$REPO_PREFIX/issues/comments/$rid" >/dev/null 2>&1 \
-      || echo "issue-claim.sh: warning — could not withdraw this run's renewal marker $rid on issue #$ISSUE_NUMBER $2; clear it with: issue-claim.sh $ISSUE_NUMBER --release" >&2
+      || echo "issue-claim.sh: warning — could not withdraw this run's marker $rid on issue #$ISSUE_NUMBER $2; delete only that comment with: gh api -X DELETE $REPO_PREFIX/issues/comments/$rid (an account-level --release could also clear another holder's claim)" >&2
   done <<<"$1"
 }
 
@@ -1543,17 +1543,34 @@ CLAIMANT_HOLDER="$HOLDER"
 CLAIM_PROVIDER="$RES_PROVIDER"; CLAIM_DEVICE="$RES_DEVICE"; CLAIM_LABEL_TEXT="$RES_LABEL"
 CLAIM_BATCH="$RES_BATCH"; CLAIM_BATCH_SIZE="$RES_BATCH_SIZE"
 CLAIMED_AT="$(date -u +%FT%TZ)"
-# Prefer the marker's GitHub created_at — the timestamp every later --check
-# reads — over the local clock. Best effort: a failed re-read keeps the clock.
-if POSTED_COMMENTS="$(read_claim_comments)"; then
-  parse_winner "$POSTED_COMMENTS" || fail_closed "claim-unverified — newest claim marker on issue #$ISSUE_NUMBER is unreadable after posting; marker and metadata retained"
-  if [[ "$W_AUTHOR" == "$VIEWER" && "$W_HOLDER" == "$HOLDER" && -n "$(iso_to_epoch "$W_AT")" ]]; then
-    CLAIMED_AT="$W_AT"
-    # The re-read may have selected a newer marker of this same holder (a
-    # concurrent run with different facts); report the winner's facts.
-    CLAIM_PROVIDER="$W_PROVIDER"; CLAIM_DEVICE="$W_DEVICE"; CLAIM_LABEL_TEXT="$W_LABEL"
-    CLAIM_BATCH="$W_BATCH"; CLAIM_BATCH_SIZE="$W_BATCH_SIZE"
-  fi
+# Verification re-read (issue #2691): the newest marker is what every later
+# --check reads, so this run holds the issue only if its marker wins. A failed
+# re-read cannot show that and is `unknown` (marker and metadata retained; a
+# retry by this holder reads `mine`). A readable foreign winner means a
+# concurrent claim won: withdraw this holder's own markers, leave the label and
+# assignee for the winner, and report `claimed`/1. On a win, prefer the
+# marker's GitHub created_at over the local clock.
+if ! POSTED_COMMENTS="$(read_claim_comments)"; then
+  fail_closed "claim-unverified — posted the claim marker on issue #$ISSUE_NUMBER but could not re-read to verify it wins ($(tr '\n' ' ' < "$ERR_FILE")); marker and metadata retained"
+fi
+parse_winner "$POSTED_COMMENTS" || fail_closed "claim-unverified — newest claim marker on issue #$ISSUE_NUMBER is unreadable after posting; marker and metadata retained"
+[[ -n "$W_ID" ]] || fail_closed "claim-unverified — the claim marker this run posted on issue #$ISSUE_NUMBER was not found on re-read (a concurrent release?); metadata retained"
+if ! { [[ "$W_AUTHOR" == "$VIEWER" ]] && holder_is_mine "$W_HOLDER"; }; then
+  withdraw_markers "$(printf '%s' "$POSTED_COMMENTS" | jq -r --arg v "$VIEWER" --arg h "$HOLDER" \
+    '.[] | select((.user.login // "") == $v and ._claim_payload.holder == $h) | .id' 2>/dev/null || true)" "after losing the claim race"
+  CLAIMANT="$W_LOGIN"; CLAIMANT_HOLDER="$W_HOLDER"; CLAIMED_AT="$W_AT"; CLAIMED_SINCE="$W_AT"
+  # A renewed winner carries its original pickup time as `since`.
+  [[ -n "$W_SINCE" && -n "$(iso_to_epoch "$W_SINCE")" ]] && CLAIMED_SINCE="$W_SINCE"
+  CLAIM_PROVIDER="$W_PROVIDER"; CLAIM_DEVICE="$W_DEVICE"; CLAIM_LABEL_TEXT="$W_LABEL"
+  CLAIM_BATCH="$W_BATCH"; CLAIM_BATCH_SIZE="$W_BATCH_SIZE"; IS_STALE="false"; OVERRIDDEN="false"
+  emit claimed 1 "lost-race — a concurrent claim by ${W_LOGIN:-an unknown account} (holder ${W_HOLDER:-unknown}) won issue #$ISSUE_NUMBER; this run's marker was withdrawn and the label/assignee left for the winner — do not start it"
+fi
+if [[ "$W_HOLDER" == "$HOLDER" && -n "$(iso_to_epoch "$W_AT")" ]]; then
+  CLAIMED_AT="$W_AT"
+  # The re-read may have selected a newer marker of this same holder (a
+  # concurrent run with different facts); report the winner's facts.
+  CLAIM_PROVIDER="$W_PROVIDER"; CLAIM_DEVICE="$W_DEVICE"; CLAIM_LABEL_TEXT="$W_LABEL"
+  CLAIM_BATCH="$W_BATCH"; CLAIM_BATCH_SIZE="$W_BATCH_SIZE"
 fi
 CLAIMED_SINCE="$CLAIMED_AT"
 IS_STALE="false"

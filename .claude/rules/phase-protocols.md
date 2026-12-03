@@ -24,11 +24,7 @@ overlap-chain successor. This gate overrides every "within
 
 ## Routing evidence before successors
 
-Before each successor, append completed-attempt evidence to its scoped routing
-record and execute `task-model-routing.md`'s dispatch block. Persist refreshed
-eligibility and the decision before launch; failed writes launch nothing.
-Pick the cheapest suitable model (router recommends, you decide; one-line reason
-to depart); model changes stay task-local and never skip launch, review or acceptance gates.
+Before each successor, append completed-attempt evidence to the scoped routing record. Apply `subagent-orchestration.md` §Model Selection and persist refreshed eligibility and the decision before launch. Failed writes launch nothing. Model changes stay task-local and preserve launch, review and acceptance gates.
 
 ## Structured Exit Report (MANDATORY — all phases)
 

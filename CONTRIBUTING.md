@@ -51,7 +51,7 @@ Rules live in `.claude/rules/<name>.md` and auto-load in every parent-agent sess
 1. **Create the file** at `.claude/rules/<name>.md`.
 2. **File size limits** (see CLAUDE.md "Rule File Size Guidelines"):
    - **Soft cap:** ~150 lines / ~1,500 words per file — consider splitting if exceeded.
-   - **Hard cap:** 200 lines / 2,000 words per file — must split.
+   - **Hard cap:** 200 lines / 2,000 words per file — must split. The per-file lint emits a warning above 2,000 words.
 3. **Total budget — the gate:** CLAUDE.md + all rule files ≤ **12,000 words** soft warning / **13,000** hard fail (matches `.coderabbit.yaml` and `rule-lint.sh`). These two numbers are absolute: nothing waives them.
 4. **Ratchet cap — visibility, not the gate:** `.claude/rules/.budget-soft-cap` holds `max(count + 750, 8500)` and `rule-lint.sh` fails when the corpus exceeds it. Its job is to make every increment show up as a deliberate line in a diff, not to freeze the corpus. Two ways to stay green:
    - **Pay for the addition with cuts** so the total stays under the committed cap — always available, and the right default when the growth is restatement you can compress away.
@@ -84,7 +84,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) "Hook Lifecycle" and "Hook Auto-Registrat
 
 Tests are **auto-discovered** by the [`hook-scripts.yml`](.github/workflows/hook-scripts.yml) CI workflow — you do **not** edit the workflow to register one (issue #681, which retired the hand-maintained per-test step list that made that file a merge-conflict hotspot).
 
-- **Bash tests** — drop a `<name>.test.sh` into `.claude/scripts/tests/`, `.claude/hooks/tests/`, `.github/scripts/tests/`, or `desk/tests/` (the human-queue store). They are discovered and run by [`.github/scripts/run-hook-tests.sh`](.github/scripts/run-hook-tests.sh).
+- **Bash tests** — drop a `<name>.test.sh` into `.claude/scripts/tests/`, `.claude/hooks/tests/`, `.github/scripts/tests/`, or `desk/tests/` (the human-queue store). They are discovered and run by [`.github/scripts/run-hook-tests.sh`](.github/scripts/run-hook-tests.sh). Do not add a row for a new suite to `.github/hook-test-weights.tsv`: a sharded run gives an unlisted suite the median weight, and the table is replaced whole from a full timing run ([why](.claude/reference/hook-test-weights-hotspot-decision.md)).
 - **Python tests** — drop a `test_*.py` unittest module into `tests/`. It runs under **both** the default-Python job and the pinned-3.9 job, so keep it **Python 3.9-compatible** (e.g. `from __future__ import annotations` before any PEP 604 `X | Y` annotation; no `match`/`case`).
 
 **Discovery contract** (a test must satisfy these to be picked up correctly): exit `0` on pass / non-zero on fail; be invoked via `bash` (the executable bit is **not** required — some suites are intentionally non-exec); and require **no** positional arguments.
@@ -105,10 +105,11 @@ concurrently, ~202s under concurrent subagents — and it climbs from there. It 
 this on its first line of output, because silence from it is fixture construction, not a
 hang.
 
-Neither the runner nor CI bounds any suite today. **If you add a bound — in a runner, a CI
-job, or an ad-hoc invocation — keep it ≥420s for that suite.** A tighter bound does not
-detect a hang, it manufactures one: a ~240s alarm on a loaded machine is what produced a
-phantom hang report that parked real, already-correct work. The floor is enforced by
+CI sets no job timeout. The runner bounds every suite with its per-suite timeout, 900s by
+default (`HOOK_TEST_SUITE_TIMEOUT` overrides it). **If you lower that, or add any other
+bound — in a runner, a CI job, or an ad-hoc invocation — keep it ≥420s for that suite.**
+A tighter bound does not detect a hang, it manufactures one: a ~240s alarm on a loaded
+machine is what produced a phantom hang report that parked real, already-correct work. The floor is enforced by
 [`checkpoint-handoff-slow-bound.test.sh`](.claude/scripts/tests/checkpoint-handoff-slow-bound.test.sh).
 
 **Compact mode (`--json`)** — both runners also emit the one-line result contract from

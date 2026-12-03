@@ -59,11 +59,31 @@ exit "$FIXTURE_EXIT"
     def handoff_state(self):
         return json.loads(self.invoke([self.handoff, '--owner-repo', 'fixture/repo', '--get', '7']).stdout)
 
+    def typed(self, block, **values):
+        """Type the fence's <...> values in, as /wrap Step 2.1 tells the agent to (issue #2714)."""
+        values = dict({'WRAP_GATE_AUDIT_SH': str(ROOT/'.claude/scripts/wrap-gate-audit.sh'),
+                       'PR_OWNER': 'fixture', 'PR_NAME': 'repo', 'PR_NUMBER': '7'}, **values)
+        lines = self.env['WRAP_RECOVERY_AUDIT'].split('\n')
+        values.update({'audit line 1': lines[0], 'audit line 2': lines[1]})
+        for name, value in values.items():
+            if '<'+name+'>' in block:
+                block = block.replace('<'+name+'>', value)
+        self.assertNotIn('<', block, 'an untyped <value> is left in the /wrap fence')
+        return block
+
+    def save(self, capture_id, rc, env=None):
+        block = self.typed(self.wrap_save, WRAP_GATE_CAPTURE_ID=capture_id, GATE_RC=rc)
+        return self.invoke(['bash', '-eu', '-c', block], env, check=False)
+
     def gate(self, raw, code, env=None):
         self.out.write_bytes(raw)
         values = dict(FIXTURE_EXIT=str(code), GATE_JSON='{"met":true,"missing":[],"head_sha":"stale"}')
         values.update(env or {})
-        return self.invoke(['bash', '-eu', '-c', self.wrap_capture+'\n'+self.wrap_save], values, check=False)
+        captured = self.invoke(['bash', '-eu', '-c', self.typed(self.wrap_capture)], values, check=False)
+        if captured.returncode != 0:
+            return captured
+        printed = dict(line.split('=', 1) for line in captured.stdout.decode().splitlines())
+        return self.save(printed['WRAP_GATE_CAPTURE_ID'], printed['GATE_RC'], values)
 
     def test_real_gate_capture_classification_and_raw_recovery(self):
         passed = dict(met=True, missing=[], head_sha='a'*40, additional={'complete': 'retained'})
@@ -90,7 +110,10 @@ exit "$FIXTURE_EXIT"
                 self.assertEqual(Path(record['raw_stdout_path']).read_bytes(), raw)
                 self.assertEqual(Path(record['raw_stderr_path']).read_bytes(), self.err.read_bytes())
                 self.assertEqual(record['cycles'], self.env['WRAP_RECOVERY_AUDIT'])
-                self.assertEqual(result.stdout, b'')
+                # Printed only after the state write, and naming what it saved.
+                self.assertIn(('GATE_CLASS='+record['classification']+'\n').encode(), result.stdout)
+                printed = dict(line.split('=', 1) for line in result.stdout.decode().splitlines())
+                self.assertEqual(Path(printed['WRAP_GATE_CAPTURE']).resolve(), Path(record['capture_dir']).resolve())
                 projection = self.invoke([self.helper, 'show', '--kind', 'gate', '--repo', 'fixture/repo',
                                           '--pr', '7', '--directory', record['capture_dir']])
                 self.assertEqual(json.loads(projection.stdout)['classification'], record['classification'])
@@ -109,11 +132,12 @@ exit "$FIXTURE_EXIT"
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.state('.prs["7"].wrap_sweep'), before)
         self.assertIn(b'raw capture:', result.stderr)
+        self.assertNotIn(b'GATE_CLASS=', result.stdout)
         foreign = self.invoke([self.helper, 'new', '--kind', 'gate', '--repo', 'other/repo', '--pr', '7']).stdout.decode().strip()
         prior_audit = (Path(foreign)/'audit').read_bytes()
-        result = self.invoke(['bash', '-eu', '-c', self.wrap_save],
-                             {'WRAP_GATE_CAPTURE': foreign, 'GATE_RC': '4'}, check=False)
+        result = self.save(Path(foreign).name, '4')
         self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(b'GATE_CLASS=', result.stdout)
         self.assertEqual((Path(foreign)/'audit').read_bytes(), prior_audit)
         self.assertEqual(self.state('.prs["7"].wrap_sweep'), before)
 

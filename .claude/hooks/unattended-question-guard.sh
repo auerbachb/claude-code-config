@@ -21,8 +21,16 @@
 #
 # The deny never depends on the record succeeding: if recording fails while
 # unattended, the call is still denied and the reason says to put the question
-# in the final report instead. Without jq or unattended.sh the hook cannot
-# tell, so it fails open (prints nothing). Always exits 0.
+# in the final report instead.
+#
+# Unknown (issue #2706): when `unattended.sh is-active` exits anything but 0 or 1
+# (21: the away state could not be evaluated: corrupt or unreadable state file,
+# missing decision library, no jq), the call is DENIED with a reason saying the
+# away state could not be checked; nothing is recorded and the operator is not
+# claimed to be away. The deny is a static JSON line when jq cannot render it.
+# Away with no jq in the hook is still denied (static JSON, nothing recorded).
+# Only a missing unattended.sh (an incomplete install) still fails open.
+# Always exits 0.
 #
 # Bash 3.2 compatible (macOS /bin/bash).
 set -u
@@ -33,11 +41,10 @@ UNATTENDED_SH="${UNATTENDED_SH:-${HERE%/hooks}/scripts/unattended.sh}"
 
 JQ=$(command -v jq 2>/dev/null) || JQ=""
 if [ -z "$JQ" ]; then
-  for c in /opt/homebrew/bin/jq /usr/local/bin/jq; do
+  for c in /opt/homebrew/bin/jq /usr/local/bin/jq /usr/bin/jq; do
     if [ -x "$c" ]; then JQ="$c"; break; fi
   done
 fi
-[ -n "$JQ" ] || exit 0
 
 payload=$(cat 2>/dev/null) || exit 0
 [ -n "$payload" ] || exit 0
@@ -50,7 +57,37 @@ if [ -x "$PRESENCE_SH" ] && [ "$("$PRESENCE_SH" probe 2>/dev/null)" = lapsed ]; 
   notice=$("$PRESENCE_SH" expire 2>/dev/null) || notice=""
 fi
 
-if ! "$UNATTENDED_SH" is-active >/dev/null 2>&1; then
+# One read decides: 0 away, 1 attended, anything else unknown (issue #2706). Without jq is-active
+# itself answers 21, so the unknown branch needs none.
+active_rc=0
+"$UNATTENDED_SH" is-active >/dev/null 2>&1 || active_rc=$?
+case "$active_rc" in
+  0|1) ;;
+  *)
+    unknown_reason='AWAY STATE UNKNOWN (issue 2706): unattended.sh is-active could not evaluate whether the operator is away (the state file ~/.claude/session-state.json is unreadable or corrupt, the presence decision library is missing, or jq is unavailable), so no menu opens and no session starts. Nothing was recorded, and the operator is not known to be away or present. Put the question in your final report, take the recommended option only if the step is reversible and no rule requires confirmation, else park only that step, and keep working. Run unattended.sh is-active to see the reason on stderr.'
+    out=""
+    if [ -n "$JQ" ]; then
+      out=$({ printf '%s' "$unknown_reason"; [ -z "$notice" ] || printf '\n%s' "$notice"; } |
+        "$JQ" -Rsc '{hookSpecificOutput: {hookEventName: "PreToolUse",
+          permissionDecision: "deny", permissionDecisionReason: .}}' 2>/dev/null) || out=""
+    fi
+    # Without jq (or if it failed): the fixed text holds no quotes or backslashes, so it is valid JSON as is.
+    [ -n "$out" ] || out=$(printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' "$unknown_reason")
+    printf '%s\n' "$out"
+    exit 0 ;;
+esac
+if [ -z "$JQ" ]; then
+  # Away (0) but no jq here: nothing can be recorded, yet the menu must still be denied (failing
+  # open would open a blocking menu while he is away). Attended (1): nothing to do. Fixed text, no
+  # quotes or backslashes, so the line is valid JSON as is.
+  if [ "$active_rc" -eq 0 ]; then
+    away_nojq_reason='UNATTENDED (human-queue.md, Unattended): the operator is away, so no menu opens and no session starts. jq was not found, so nothing was recorded. Put the question in your final report, take the recommended option only if the step is reversible and no rule requires confirmation, else park only that step, and keep working.'
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$away_nojq_reason"
+  fi
+  exit 0
+fi
+
+if [ "$active_rc" -eq 1 ]; then
   # A return can clear the window between the claim above and this read. The claimed notice, with
   # the questions it listed, must still reach the thread: never drop it here.
   if [ -n "$notice" ]; then

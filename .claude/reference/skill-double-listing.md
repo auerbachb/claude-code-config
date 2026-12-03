@@ -118,10 +118,7 @@ wrote this record.
 
 ## Measured cost
 
-Live `/context` skills tokens, the four-category floor, and the session total
-are **unavailable**. The measuring environment has no Claude Code session.
-Unavailable is not zero. The paired rows are in
-`token-measurement-baseline-2026-08.md`.
+On December 3, fresh Claude Code CLI 2.1.311 sessions on macOS reproduced the prefixed entries. From a second Git repository, adding the config checkout with `--add-dir` registered 40 extra names and raised the displayed Skills category from 7.2k to 10k tokens. Launching inside the config checkout directly listed all 40 project skills once, even when that same working directory was supplied again with `--add-dir`. The [baseline](token-measurement-baseline-2026-08.md#terminal-skill-discovery-2026-12-03-utc) records the paired readings and settings. Desktop folder behavior still needs a live reading.
 
 Source size at `4a0703e0` (40 `SKILL.md` files under `.claude/skills/`),
 labeled as source size, not tokens. Every description is a single frontmatter
@@ -144,11 +141,11 @@ edit changes the size. It does not change the two sources.
 | Check | Result |
 |---|---|
 | Cause written down (the two sources above) | Done in this file |
-| Fresh thread in this repo lists each skill once | Unverified. No desktop or terminal Claude Code session. Depends on [#113346](https://github.com/anthropics/claude-code/issues/113346) |
-| Fresh thread in another repo lists and runs every skill | Unverified, same reason. Publishers were not changed, so the personal symlinks stay the copy other repos load |
-| `/tldr` in this repo and in a second repo | Unverified. No session to invoke it |
-| Custom sub-agent types (`researcher`, `silent-failure-hunter`) | Unverified. Agent registration was not changed |
-| Skills token reading before and after | Unavailable. Source size recorded above and in the baseline |
+| Fresh thread in this repo lists each skill once | CLI verified in the main checkout and a linked worktree. Each of the 40 repository names appeared once. Desktop remains unmeasured. |
+| Fresh thread in another repo lists and runs every skill | In a second Git repository, the default personal config registered all 40 once. Runtime invocation requires an authenticated profile with the skills installed. |
+| `/tldr` in this repo and in a second repo | The signed-in profile ran it inside the project. In the second repo that profile had no personal skill installation and reported the command unavailable. The default personal config had the skill and required login for inference. |
+| Custom sub-agent types (`researcher`, `silent-failure-hunter`) | Both names appeared in the fresh default CLI registry in both repositories. |
+| Skills token reading before and after | 10k with the extra config folder, 7.2k without it in the same second repository. These are rounded CLI category readings. |
 
 ## References
 

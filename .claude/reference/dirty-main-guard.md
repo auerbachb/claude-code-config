@@ -17,7 +17,7 @@ Exit codes and output format: `dirty-main-guard.sh --help`.
 
 ## What `--quarantine` does
 
-Creates `recovery/dirty-main-YYYYMMDD-HHMMSS` holding every tracked change and unpushed commit, then resets main to `origin/main`. Untracked files are left exactly where they are — the guard never invokes `git clean`, which would delete gitignored `.env` files (`.claude/rules/safety.md`).
+Stated once in `.claude/rules/main-hygiene.md` §Using the guard (recovery branch, reset to `origin/main`, untracked files left in place). The reason it never runs `git clean`: that would delete gitignored `.env` files (`.claude/rules/safety.md`).
 
 ## Recovery-branch commands
 

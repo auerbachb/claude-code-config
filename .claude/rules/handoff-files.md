@@ -18,7 +18,7 @@
 
 **Field types.** Wrong `--set` type exits **4** (unmodified). **Never pass a raw jq filter as a `--set` value** — evaluate first.
 
-Mechanism + migration: `.claude/reference/state-file-contracts.md`. Canonical contracts: `session-state.sh --help`, `handoff-state.sh --help`, `state-lock.sh` header.
+State migration: `.claude/reference/state-file-contracts.md`. Lock contract: `state-lock.sh` header.
 
 ## Handoff File Storage
 
@@ -41,5 +41,5 @@ Required and optional fields: `.claude/reference/handoff-file-schema.json` (sing
 
 ## Token Exhaustion Handoff
 
-Near exhaustion (protocol: `subagent-orchestration.md`): write the token-exhaustion handoff fields to `session-state.json` (schema: `.claude/reference/session-state-schema.json` `_token_exhaustion_example`), then exit cleanly.
+Near exhaustion, write the token-exhaustion handoff fields to `session-state.json` (schema: `.claude/reference/session-state-schema.json` `_token_exhaustion_example`), then exit cleanly. Never ask whether to continue, exit without the handoff, or attempt one more task.
 

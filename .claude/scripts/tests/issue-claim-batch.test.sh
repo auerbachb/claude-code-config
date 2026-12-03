@@ -61,7 +61,7 @@ reset_state() {
   : > "$STATE/fields.log"
   printf 'bug\n' > "$STATE/repo_labels"
   export FAKE_VIEWER="alice"
-  unset FAKE_SWAP_ISSUE FAKE_INDEX_MODE FAKE_BAD_ISSUE FAKE_MISSING_ISSUE FAKE_CLOSED_ISSUE FAKE_GRAPHQL_MODE CLAIM_STALE_HOURS CLAIM_RENEW_MINUTES
+  unset FAKE_SWAP_ISSUE FAKE_INDEX_MODE FAKE_BAD_ISSUE FAKE_MISSING_ISSUE FAKE_CLOSED_ISSUE FAKE_CLOSED_ISSUES FAKE_GRAPHQL_MODE CLAIM_STALE_HOURS CLAIM_RENEW_MINUTES
 }
 
 STUB_BIN="$TMP/bin"
@@ -115,7 +115,7 @@ case "${1:-}" in
           if [[ "${FAKE_MISSING_ISSUE:-}" == "$n" ]]; then
             data="$(jq -c --arg a "i$n" '. + {($a): null}' <<<"$data")"
             errs="$(jq -c --arg a "i$n" '. + [{type: "NOT_FOUND", path: ["repository", $a]}]' <<<"$errs")"
-          elif [[ "${FAKE_CLOSED_ISSUE:-}" == "$n" ]]; then
+          elif [[ "${FAKE_CLOSED_ISSUE:-}" == "$n" || " ${FAKE_CLOSED_ISSUES:-} " == *" $n "* ]]; then
             data="$(jq -c --arg a "i$n" --argjson n "$n" '. + {($a): {number: $n, state: "CLOSED"}}' <<<"$data")"
           else
             lbl='[]'; [[ -f "$S/i$n/labels" ]] && lbl="$(jq -Rn --rawfile f "$S/i$n/labels" '($f | split("\n") | map(select(length > 0) | {name: .}))')"
@@ -162,8 +162,11 @@ case "${1:-}" in
         N="${ENDPOINT##*/}"; D="$(issue_dir "$N")"
         [[ "${FAKE_BAD_ISSUE:-}" == "$N" ]] && { echo "gh: HTTP 500: internal server error" >&2; exit 1; }
         [[ "${FAKE_MISSING_ISSUE:-}" == "$N" ]] && { echo "gh: HTTP 404: Not Found" >&2; exit 1; }
-        jq -n --argjson n "$N" --argjson labels "$(lines_json "$D/labels")" --argjson assignees "$(lines_json "$D/assignees")" \
-          '{number: $n, state: "open", labels: ($labels | map({name: .})), assignees: ($assignees | map({login: .}))}' ;;
+        # FAKE_CLOSED_ISSUES (space list): closed on this REST read and on the
+        # batch GraphQL read alike, so a failed GraphQL read can hide it (#2691).
+        st=open; [[ " ${FAKE_CLOSED_ISSUES:-} " == *" $N "* ]] && st=closed
+        jq -n --argjson n "$N" --arg st "$st" --argjson labels "$(lines_json "$D/labels")" --argjson assignees "$(lines_json "$D/assignees")" \
+          '{number: $n, state: $st, labels: ($labels | map({name: .})), assignees: ($assignees | map({login: .}))}' ;;
       *) echo "unexpected endpoint: $ENDPOINT" >&2; exit 99 ;;
     esac ;;
   issue)
@@ -472,6 +475,31 @@ run_batch --check 303 --holder H1
 check_eq "a closed issue still in the label index is unknown, not claimed" unknown "$(verdict_of 303)"
 check_contains "and says it is closed" "closed" "$(field_of 303 reason)"
 unset FAKE_CLOSED_ISSUE
+
+############################################################################
+echo "== (8c) an indexed issue whose state read failed is unknown, never delegated to a startable verdict (#2691) =="
+reset_state
+"$TEST_SHELL" "$SINGLE" 321 --claim --holder H1 >/dev/null 2>&1        # mine, will read closed
+claim_as_other 322                                                      # another holder's, aged to stale, closed
+OLD="$(iso_ago 5)"
+jq --arg at "$OLD" '.[].created_at = $at' "$STATE/i322/comments.json" > "$STATE/c.tmp" && mv "$STATE/c.tmp" "$STATE/i322/comments.json"
+"$TEST_SHELL" "$SINGLE" 323 --claim --holder H1 >/dev/null 2>&1        # mine, open
+export FAKE_CLOSED_ISSUES="321 322"
+# Control: with a readable state the closed pair reads unknown and the open one mine.
+run_batch --check 321 322 323 --holder H1
+check_eq "control: readable state - closed indexed issues are unknown, open one mine" "unknown unknown mine" "$(verdict_of 321) $(verdict_of 322) $(verdict_of 323)"
+export FAKE_GRAPHQL_MODE=error
+run_batch --check 321 322 323 --holder H1
+check_eq "failed state read: batch exits 4" 4 "$RC"
+check_eq "indexed + closed + mine + err reads unknown, not mine" unknown "$(verdict_of 321)"
+check_eq "indexed + closed + stale + err reads unknown, not a startable stale" unknown "$(verdict_of 322)"
+check_eq "indexed + open + err reads unknown (the read failed)" unknown "$(verdict_of 323)"
+check_contains "and says the state could not be read" "could not read the state" "$(field_of 322 reason)"
+MARKERS_BEFORE="$(marker_count 321) $(marker_count 322) $(marker_count 323)"
+run_batch --claim 321 322 323 --holder H1
+check_eq "batch --claim with a failed state read admits none of them: exit 4" 4 "$RC"
+check_eq "and writes no marker" "$MARKERS_BEFORE" "$(marker_count 321) $(marker_count 322) $(marker_count 323)"
+unset FAKE_GRAPHQL_MODE FAKE_CLOSED_ISSUES
 
 ############################################################################
 echo "== (8b) an all-numeric or boolean-looking --repo is sent as a raw string (issue #2332) =="

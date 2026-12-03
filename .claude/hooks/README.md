@@ -21,7 +21,7 @@ Shared code that hooks source (rather than run) lives in `lib/` and is deliberat
 
 **Initial setup** is handled by `setup-skills-worktree.sh` (see `SETUP.md`). The ongoing sync is a safety net that catches hooks added after initial setup.
 
-`dev-server-sweep-hook.sh` is registered on SessionStart (`--report`, strays older than three hours, stops nothing), and on SessionEnd and SubagentStop (`--stop` for the servers that session started). It always prints `{}` and exits 0, so a sweep failure cannot block a session ending or a subagent stop (issue #2278).
+`dev-server-sweep-hook.sh` is registered on SessionStart (`--report`, strays older than three hours, stops nothing), and on SessionEnd and SubagentStop (`--stop` for the servers that session started). With `--stop` it also runs `leftover-task-sweep.sh`: SubagentStop stops the background Bash tasks the ending subagent left running (found from its own transcript), SessionEnd those of the whole session. It always prints `{}` and exits 0, so a sweep failure cannot block a session ending or a subagent stop (issue #2278).
 
 `register-hooks.py` — the helper `session-start-sync.sh` calls — also syncs the top-level **`statusLine`** key by the same rules (issue #779). That key is not a hook event, but its `command` carries the same path placeholder and must resolve to the skills worktree the same way. It is seeded when absent, path-repaired when it points at our own `statusline.sh`, and left completely alone when the user has pointed it at their own script. `--statusline-only` runs that sync without touching hooks; `setup-skills-worktree.sh` Step 6b uses it so install-time and session-start behavior share one implementation. See [ARCHITECTURE.md](../../ARCHITECTURE.md#status-line).
 
@@ -265,11 +265,13 @@ Registered on **`PostCompact`** with a 10 s timeout.
 
 **What it does.** Drains stdin (the `PostCompact` payload, including `compact_summary`), and emits `hookSpecificOutput.additionalContext` with the full Post-Compaction Recovery sequence from `monitor-mode.md`:
 
-1. Timestamp and rerun session-start checks.
-2. Read `session-state.json` + handoffs; reconcile each open PR on GitHub.
+1. Silently rerun session-start checks.
+2. Read `session-state.json` + handoffs; silently reread the PM run mode (`run-mode.sh get`, never from the compact summary); reconcile each open PR on GitHub.
 3. Per polled PR: `polling-state-gate.sh <N> --verify-state`, then `polling-state-gate.sh <N>`.
 4. Reconcile state; verify stale agents and stalled transitions; launch as needed.
-5. Resume monitoring — one heartbeat line, no report.
+5. Resume monitoring silently — surface only a status request, requested report, blocker, failure, decision, safety event, stall or unknown health, stopped or exhausted recovery, or defined exception.
+
+The hook script holds the exact emitted text; `monitor-mode.md` §"Post-Compaction Recovery" is the rule.
 
 When `compact_summary` is present in the payload and `jq` is available, it is appended to the context so the agent has immediate visibility into what the compaction covered.
 
@@ -352,12 +354,13 @@ Registered on **`SessionStart`** with a 5 s timeout and **`SessionEnd`** with a 
 
 ## pause-all-relay.sh
 
-Carries a machine-wide `/pause --all` to every other thread on this computer (Issue #2631).
+Carries a pause order to every thread it names: the repo-wide plain `/pause`, or the machine-wide `/pause --all` (Issues #2631, #2707).
 
-- **SessionStart:** registers the session in `~/.claude/pause-all/registry/` under the hook-native `session_id` (the id `pause-launch-gate.sh` matches on) and its working directory's origin repo. **SessionEnd** removes the entry.
-- **UserPromptSubmit / PostToolUse:** registers a session that predates the hook, then, only when the current pause-all order targets this session and its pause is not confirmed or resumed, tells the thread to run `pause-all.sh --apply`, its own `/pause` Steps 2–8, and `--confirm-stops` (every prompt while pending; once per order on PostToolUse).
+- **SessionStart:** registers the session in `~/.claude/pause-all/registry/` under the hook-native `session_id` (the id `pause-launch-gate.sh` matches on), its working directory's origin repo, and the app's own id for the session (`CLAUDE_CODE_HOST_SESSION_ID`) when the hook's environment carries one; that id is how recorded lineage and a wake message find the session (Issue #2707). **SessionEnd** removes the entry.
+- **UserPromptSubmit / PostToolUse:** registers a session that predates the hook, then, only when an open pause order (the machine-wide one, or the session's repo's own under `current.d/`) targets this session and its pause is not confirmed or resumed, tells the thread to run `pause-all.sh --apply`, its own `/pause` Steps 2–8, and `--confirm-stops` (every prompt while pending; once per order on PostToolUse).
 
 Silent when no order is pending; fails open on any missing helper or bad payload. A thread with no further turn and no tool call is not reached — it stays not confirmed, and the gate `--dispatch` armed still blocks its launches. Mechanism: `.claude/reference/pause-all.md`. Tests: `.claude/scripts/tests/pause-all.test.sh`.
+- **Repo-wide resume:** when a `/go-on --repo` resume order names this session and its pause from that order is still parked, tells the thread to run its own `/go-on`. A pending resume outranks a pending pause, so a thread told to resume is not told to pause again.
 
 ## spend-subagent-tracker.sh
 
@@ -447,7 +450,7 @@ Registered on **`Stop`** and **`UserPromptSubmit`** with a 10 s timeout each.
 
 Unattended mode (Issue #2283): while the operator has declared himself away (`unattended.sh on`), no menu opens and nothing waits on him.
 
-- **`unattended-question-guard.sh`** (PreToolUse on `AskUserQuestion|mcp__ccd_session__start_session`, 15 s): while unattended, records each question of an `AskUserQuestion` call in the repo's questions file and denies the call with the receipt to print; denies `start_session` with a reason that says to use a sub-agent. Attended: prints nothing. Fails open without `jq` or `unattended.sh`.
+- **`unattended-question-guard.sh`** (PreToolUse on `AskUserQuestion|mcp__ccd_session__start_session`, 15 s): while unattended, records each question of an `AskUserQuestion` call in the repo's questions file and denies the call with the receipt to print; denies `start_session` with a reason that says to use a sub-agent. Attended: prints nothing. When `unattended.sh is-active` cannot evaluate the away state (exit 21, issue #2706) it denies both tools with an `AWAY STATE UNKNOWN` reason, records nothing, and needs no `jq` to do so. Fails open only without `unattended.sh`. Tests also: `.claude/hooks/tests/away-state-unknown.test.sh`.
 - **`unattended-digest.sh`** (UserPromptSubmit, 10 s): injects every unresolved question on the operator's next message and marks nothing: a question stays listed until it is answered or dismissed (`unattended.sh answer|dismiss`, issue #2352), a question the session already saw in full this return is one summary line with a count, and the shown record is written only after the output was printed. Issue #2294: on an automated prompt it notices an expired presence window (`presence.sh expire`: one notice for all threads); on the operator's message after a window ran out it returns him (`presence.sh return`), lists every repo's unresolved questions first, and asks the presence dialog once after them. The guard also runs `expire` before deciding, and a window that ran out stays away handling until he speaks. A hook killed at any point before it prints loses nothing (`presence-windows.md` §Listing the saved questions); a failed return is reported to the model. Tests: `.claude/hooks/tests/presence-expiry.test.sh`, `.claude/hooks/tests/presence-delivery.test.sh`.
 
 **Contract:** `.claude/reference/unattended-mode.md`. **Tests:** `.claude/hooks/tests/unattended-mode.test.sh`.

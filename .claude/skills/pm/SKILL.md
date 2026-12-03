@@ -11,10 +11,10 @@ triggers:
   - priority list
   - full ranking
   - work the backlog all day
-argument-hint: "[day | --run] (optional — continuous mode: this thread becomes the repo's standing worker, looping rank → dispatch → merge → refill with between-turn liveness; see Step 2D) | [resume] (optional — 'resume' reads in-flight state from session files to continue a previous PM session) | [--no-clean | fast] (optional — skip the always-on inline /pm-clean cleanup for a ranking-only run) | [--window \"until HH:MM\"|\"N hours\"|\"overnight\"] (optional — fit the batch inside a planning window; see Step 0b) | [--away overnight|<N>h|<N>m|\"until 8:00 AM\"|\"back at 10\"|open-ended] (optional — declare you are away, machine stays on, until that time; sets the shared presence state so the run records questions instead of waiting on you; see Step 0c) | [epic #N] (optional — work only the open children of the issue you name; naming it is the only thing that makes it an epic; see Step 0d) | [--lane NAME] [--lane-paths a,b] [--lane-labels a,b] (optional — one day loop for a disjoint path or label scope; see Step 2D.1) | [business goal] (optional — ranks the backlog by impact on that goal, e.g. 'increase scraping throughput')"
+argument-hint: "[day | resume | epic #N] [business goal] · `menu` picks options step by step"
 ---
 
-> **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Use 3.3a for explicit status or verbose requests and for scheduled PM reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery. Required successor handoff records remain complete artifacts; minimal terminal output never suppresses continuation context.
+> **Human output:** Apply `.claude/reference/decision-only-output.md` to the examples below. Use 3.3a for explicit status or verbose requests and for scheduled PM reports. Keep successor handoff records complete.
 
 
 **Run receipt (#2161).** Each user invocation starts one receipt in Step 0 and ends with the [receipt block](#finish-the-invocation). The arming invocation includes its immediate day tick. Internal `--tick` and `--probe-wake` calls never start, mark, or render receipts. Retain the resolved helper, repository and literal run ID across Bash calls. At each step's end, record the observed `ran`, `skipped`, or `failed` outcome. Give an explicit reason for skips and failures. A step without an outcome remains `not recorded`. A mark records what the run reached.
@@ -28,6 +28,7 @@ Active PM orchestrator. Manages which issues are being worked on across coding t
 
 Parse `$ARGUMENTS` in this order — day tokens first (so they never fall through to the business goal), then the cleanup flag, then the mode:
 
+- **Guided start (`menu`):** before any other parsing, if this is not a day tick, probe wake or resume recovery (no `--tick`, `--probe-wake` or `--day-generation`) and the first whitespace-delimited token of `$ARGUMENTS` is exactly `menu` (any case), set `PM_MENU=true` and strip it. Position-only, like `resume` and `epic`: `menu` anywhere else (`/pm improve the menu rendering`) is goal text and the guide never opens. Text after `menu` prints `Usage: /pm menu (no other arguments)` and stops. Otherwise resolve `shared:menu` (missing or unreadable stops the invocation before Step 0) and follow it. It returns an argument string; replace `$ARGUMENTS` with it, clear `PM_MENU`, and parse it with the rest of this list. The module never sets parser variables or enters Steps 0-3.
 - **Day mode + its flags (strip each token as you read it):**
   - `day` (its own whitespace-delimited word) or `--run` → `DAY_MODE=true`; otherwise `false`.
   - `--tick` → `DAY_TICK=true`. This is **internal**: only the Monitor armed in 2D.2 passes it. It implies `DAY_MODE=true`.
@@ -99,6 +100,7 @@ Resume and rank presentation resolve the cleanup and forgotten-PR modules at the
 | Config refresh of an existing file (cold start and resume) or whole-remainder `refresh config` (cold start only) | `shared:config` from the Step 1 gate, before Step 1A or 1B. Config bootstrap of a missing file stays cold-start only, at Step 1B.1. Resume mode (Step 1A.1) never bootstraps: a missing file is reported as config unavailable and the resume finishes without it. |
 | Handoff awareness | `flow:handoff` |
 | An operator-only item surfaced (a worker's `OWNER_ACTION:` line, an owner-action blocker, a Needs-you row), or a cold-start, resume or due progress report about to print | `shared:human-tasks` |
+| Explicit `/pm menu` | `shared:menu`, only when `PM_MENU=true` (first token only; never on a tick, probe wake or recovery) |
 | Epic scope: a typed `/pm epic #N`, a cold start that clears a stored epic, or a stored epic read on resume, tick or refill | `shared:epic` |
 
 Before an autonomous launch, apply the persisted pause and scope, credit budget, usage horizon, deadline, and author scope at their existing gates. Use Step 0a for author scope, Step 0b and the /subagent prelaunch checks for deadline, Step 3.4 for refill admission, and D2 for a day tick's horizon. Day-mode initial 1B.5 dispatch checks the credit budget in flow:launch before handing the batch to /subagent. A gate's missing or unreadable evidence keeps the affected launch held.
@@ -210,7 +212,7 @@ Read reference docs through the same order — `$HOME/.claude/skills-worktree/.c
 - `ISSUE_DEPS_SH` empty → **optional**. Print `DEGRADED: issue-deps.sh not found (checked all three paths) — dependency markers read by eye (1B.3)` and read the markers 1B.3 lists from the bodies and comments yourself.
 - `USAGE_HORIZON_SH` empty → **optional, degrades to `unknown`** (day mode only). Print `DEGRADED: usage-horizon.sh not found (checked all three paths) — runway verdict unavailable, day mode holds the conservative posture` on the arming turn and treat every tick's verdict as `unknown` (D2's horizon gate): in-flight work finishes, nothing new starts, and **no pre-emptive park ever fires** — an absent signal must not park a healthy board any more than it may green-light a dying one.
 - `WINDOW_PLAN_SH` empty → **optional** (only needed when `WINDOW_STR` is set). Print `DEGRADED: window-plan.sh not found (checked all three paths) — window fitting unavailable` and skip Step 0b; treat the run as windowless.
-- `PRESENCE_SH` empty → **optional** (only needed when `AWAY_STR` or `AWAY_BARE` is set). Step 0c refuses the declaration in its one line, says presence could not be checked, and changes nothing (the same line when `presence.sh status --json` fails or does not report `away`): an away window stored earlier stays in force and unattended handling is untouched.
+- `PRESENCE_SH` empty → **optional** (only needed when `AWAY_STR` or `AWAY_BARE` is set). Step 0c refuses the declaration in its one line, says presence could not be checked, and changes nothing (the same line when `presence.sh is-away` exits anything but 0 or 1): an away window stored earlier stays in force and unattended handling is untouched.
 - `PM_REPORT_SH` empty → **optional**. When scheduled reports are enabled, surface the report gate's missing-helper diagnostic once per PM run. Explicit `/board` remains available.
 - `PM_STANDING_QUEUE_SH` empty → **optional**. Surface one diagnostic and use the existing claimed queue and backlog refill without a standing plan.
 - `PM_HUMAN_TASKS_SH` empty → **optional, but say so**. Operator-only items are still stated in chat, each with a `not saved to the human-task list` line, and the report's human-task line reads `count unknown`, never zero (`shared:human-tasks`).
@@ -219,7 +221,7 @@ Read reference docs through the same order — `$HOME/.claude/skills-worktree/.c
 
 The autonomy grants, the monitor-mode rules, and the pipeline ceiling's default need no fallback: `.claude/rules/*.md` auto-loads at user scope in every project (`portable-skill-resolution.md`), so they are already in context wherever `/pm` runs.
 
-**Resolve the per-thread width once, here** — every slot count below (3.1 dispatch, the 3.4 refill, the D5 `slots` heartbeat, the window-fit `makespan.sh` call) reads this `CEILING` / `LIMIT`, never a literal. `CEILING` is the per-mode width from `--width` (run mode via `run-mode.sh get`: default and speed 15, cheap the repo's `PIPELINE_CEILING`):
+**Resolve the per-thread width once, here** — every slot count below (3.1 dispatch, the 3.4 refill, the D5 `slots` heartbeat, the window-fit `makespan.sh` call) reads this `CEILING` / `LIMIT`, never a literal. Read mode defaults and cap clamping in `.claude/reference/active-work-cap.md` §Per-mode width.
 
 ```bash
 CEILING=4; LIMIT=4                                 # script absent: the default (DEGRADED above)
@@ -405,13 +407,12 @@ if [[ -n "$AWAY_STR" || "${AWAY_BARE:-false}" == true ]]; then
     fi
   fi
   if [[ "$AWAY_SET" != true ]]; then
-    # Never claim "attended" unless presence.sh positively reported away=false:
-    # `is-away` exits 1 on a failure too, so read the status JSON instead.
+    # Never claim "attended" unless presence.sh positively reported not away: `is-away` exits
+    # 0 away, 1 not away, 21 when it could not evaluate (issue #2706); anything else is unknown.
     AWAY_NOW=unknown
     if [[ -n "${PRESENCE_SH:-}" ]]; then
-      AWAY_NOW=$("$PRESENCE_SH" status --json 2>/dev/null |
-        jq -r 'if .away == true then "yes" elif .away == false then "no" else "unknown" end' 2>/dev/null) || AWAY_NOW=unknown
-      [[ "$AWAY_NOW" == yes || "$AWAY_NOW" == no ]] || AWAY_NOW=unknown
+      AWAY_ISRC=0; "$PRESENCE_SH" is-away >/dev/null 2>&1 || AWAY_ISRC=$?
+      case "$AWAY_ISRC" in 0) AWAY_NOW=yes ;; 1) AWAY_NOW=no ;; *) AWAY_NOW=unknown ;; esac
     fi
     if [[ "$AWAY_NOW" == unknown ]]; then
       printf 'Away not set — %s; presence could not be checked, so any earlier away window stays in force.\n' "$AWAY_WHY"

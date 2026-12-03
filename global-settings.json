@@ -123,7 +123,7 @@
           {
             "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/bgwork-ceiling-guard.sh",
-            "timeout": 5
+            "timeout": 12
           },
           {
             "type": "command",

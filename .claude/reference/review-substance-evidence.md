@@ -206,6 +206,12 @@ suppressed by `external_evidence_on_head` — in the reported trace the
 suppressing evidence *was* the marker comment — and an unparseable or HEAD-less
 payload degrades to the pre-#1365 verdict rather than blocking.
 
+The shape behind it: CodeAnt posts an `APPROVED` *before* its analysis of that
+commit runs and delivers its real verdict afterwards as a separate `COMMENTED`
+review — every approval on still-point PR #676 predated its own run start, by
+27 s to 6 m 54 s. The check is scoped to *structured* markers, so the
+prose-marker heuristic and every #875/#876 shape are untouched.
+
 **A row whose timestamps are not timestamps is unusable, not merely blank**
 (CodeRabbit review of PR #1635). Every compare here is lexicographic, so garbage
 does not fail — it *sorts*: `started: "zz"` canonicalised to `"zzZ"`, which every
@@ -418,7 +424,8 @@ The raw `pre_run_approval` boolean stays `true` when redeemed (the ordering
 violation really did happen), a new `run_has_findings_on_head` boolean reports
 the deciding term, and the login appears in both the `pre_run[]` and
 `redeemed_by_clean_run[]` top-level buckets. `merge-gate.sh` announces every
-redemption on stderr — the same "redemption is never silent" convention as
+redemption on stderr, naming the reviewer, HEAD, and the run's start and finish
+— the same "redemption is never silent" convention as
 the #876 `STALE_REDEEMED` messages. The two are **separate axes**: #876 asks
 whether the approval object is fresh, #1432 asks whether anything actually
 reviewed the commit. Neither substitutes for the other.

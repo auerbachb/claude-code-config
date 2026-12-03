@@ -12,8 +12,9 @@
 #     but `<task-notification>` blocks and whitespace, and each block names a
 #     terminal status. Any other text retires nothing. The id is transitioned
 #     in every repo that holds it, not only the payload checkout.
-#   SessionStart — reap entries whose recorded task pid is confirmed gone, or
-#     whose output file ends in the runtime exit marker. No such proof, and
+#   SessionStart — reap entries whose recorded task pid is confirmed gone,
+#     whose output file ends in the runtime exit marker, or whose recorded
+#     owning Claude Code process is confirmed gone. No such proof, and
 #     no age, leaves the entry running. This is the crash, usage-limit, and
 #     killed-session path: those events do not carry an in-flight list
 #     (StopFailure replaces Stop; SessionEnd has only a reason).

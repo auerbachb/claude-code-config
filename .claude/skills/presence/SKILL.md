@@ -107,8 +107,10 @@ denies menus once it is armed), take one bounded round:
    **For how long?** question, that question alone is the menu).
 3. **Ask** in one `AskUserQuestion` call: at most four questions in all, recommended option first in
    each, the most consequential first. Any beyond four are recorded as usual after away is set.
-   If unattended mode is already armed (`unattended.sh status`), open no menu (`human-queue.md`
+   Unless `unattended.sh is-active` exits 1, open no menu. Exit 0 (armed, `human-queue.md`
    §Unattended): record each question with `unattended.sh record` (with `--now`/`--change`/`--why`/`--risk`, issue #2598) and take its recommended option.
+   Exit 21 or any other (unknown, issue #2706): record nothing; take a question's recommended option only when it is
+   reversible and no rule requires confirmation, else park that step, and say in one line that the away state could not be read.
    A step only he can do (a sign-in, a `.env` value, an agreement, his device, his call) also offers
    `I'll do it later`; a free-text answer saying the same counts.
 4. **Record each answer where the work reads it**, then apply it after he leaves without asking
