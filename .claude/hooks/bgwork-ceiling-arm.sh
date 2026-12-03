@@ -244,7 +244,7 @@ fi
 # get neither advice nor a Stop notice. Advise on that call, and withdraw the
 # spent lapse notice so the Stop guard can report the lapse once more.
 CHECK_RC=0
-"$CEILING_SH" --check --session "$SESSION_ID" || CHECK_RC=$?
+"$CEILING_SH" --check-watch --session "$SESSION_ID" || CHECK_RC=$?
 if (( CHECK_RC == 0 )) || (( CHECK_RC == 3 && started == 0 )); then
   echo '{}'
   exit 0
