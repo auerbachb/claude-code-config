@@ -10,18 +10,39 @@ CLI_TOKEN="$(b64url '{"alg":"none","typ":"JWT"}').$(b64url '{"sub":"cli-fixture"
 CLI_REFRESH="REFRESH-SENTINEL-NOT-A-TOKEN"
 CLI_LABEL="cursor-cli@example.com"
 
-# The installation-state cases own both CLI names. Keep the reader's fakes and
-# its ordinary command-line dependencies, without falling through to an actual
-# Agent installation after a case removes its temporary executable.
-cursor_tools="$TMP/cursor-cli-tools"
-mkdir -p "$cursor_tools" || exit 1
-for utility in awk base64 basename bash cat chmod cp cut date dirname env find grep head id jq \
-    ln ls mkdir mktemp mv od openssl perl ps python3 readlink rm sed sh shasum sleep sort sqlite3 \
-    stat tail touch tr uname wc; do
-  utility_path=$(type -P "$utility") || continue
-  ln -s "$utility_path" "$cursor_tools/$utility" || exit 1
-done
-export PATH="$BIN:$cursor_tools"
+# Hide host Agent installations without losing tools used by shims (for
+# example, python3 can need pyenv). Keep PATH order and the fakes in BIN.
+# Only directories containing a Cursor executable need a filtered counterpart.
+cursor_path=$(python3 - "$BIN" "$TMP" <<'PYTHON'
+import os
+from pathlib import Path
+import shlex
+import sys
+
+fixture_bin, scratch = map(Path, sys.argv[1:])
+names = {"agent", "cursor-agent"}
+paths = [str(fixture_bin)]
+for index, entry in enumerate(os.get_exec_path()):
+    directory = Path(entry or ".").absolute()
+    if directory == fixture_bin:
+        continue
+    if any(os.access(directory / name, os.X_OK) for name in names):
+        filtered = scratch / ("cursor-path-" + str(index))
+        filtered.mkdir()
+        for tool in directory.iterdir():
+            if tool.name in names or not tool.is_file() or not os.access(tool, os.X_OK):
+                continue
+            # Invoke the original path so launchers that locate adjacent files
+            # relative to their own executable still see their installation.
+            wrapper = filtered / tool.name
+            wrapper.write_text('#!/bin/sh\nexec ' + shlex.quote(str(tool)) + ' "$@"\n')
+            wrapper.chmod(0o700)
+        directory = filtered
+    paths.append(str(directory))
+print(os.pathsep.join(paths))
+PYTHON
+) || exit 1
+export PATH="$cursor_path"
 
 # The signed-out cases below are about a machine that HAS the Agent CLI. A stub keeps
 # them independent of whether the host does.
