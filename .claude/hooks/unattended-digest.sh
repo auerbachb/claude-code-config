@@ -116,9 +116,22 @@ fi
 
 dialog_text="PRESENCE DIALOG (presence.sh, issue #2294): the operator is back. After you answer his message, run '$PRESENCE_SH' ask: exit 0 prints a token; then open the dialog as the /presence skill describes (set --by operator-dialog --generation <token>, or release --dismissed when he dismisses it). Any other exit: do not open it. Skip it entirely when his message already says where he is or for how long: set that from the message instead."
 
-back_pointer="BACK (issue #2541): tell him in one line that /back gives the whole return in one go: waiting questions as menus, his open tasks, and a digest of what happened while he was away. If his message is itself /back, skip that line and do not print the question list above as plain text: /back opens those questions as menus first, which is the showing this hook asks for."
+back_pointer="BACK (issue #2541): tell him in one line that /back gives the whole return in one go: saved questions, his open tasks, and a digest of what happened while he was away. If his message is itself /back, skip that line and let the skill show the questions once."
 
 list_frame="UNATTENDED QUESTIONS (human-queue.md, Unattended): show the operator the questions below in your reply, before anything else, each item with its recommended option and what was done meanwhile. A question stays listed until it is answered or dismissed, so a repeat is expected and harmless. When he answers one in chat, record it: '$UNATTENDED_SH' answer U-<n> --answer '<his answer>' --by operator. When he dismisses one without answering, run '$UNATTENDED_SH' dismiss U-<n> --reason '<why>'. For a question of another repo (a list labelled [owner/repo]) add --repo <owner/repo> to answer and to dismiss; leave it off for this repo's own. Record an answer only when he gave one."
+
+# Automatic offers come only from a real operator turn. A live loopback page
+# owns the menus independently of the chat turn. A losing thread stays quiet.
+offer_saved_questions() {
+  local page="${HERE%/.claude/hooks}/desk/bin/saved-question-offer.py" url rc=0
+  [ -n "$prompt" ] && [ -n "$sid" ] && [ -f "$STATE_DIR/menu-page.json" ] && [ -x "$page" ] || return 1
+  url=$("$page" offer --session "$sid" 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) add "SAVED QUESTION MENUS: show the operator [Open saved questions]($url) once. Continue the turn and any running work on its recorded defaults without waiting. The page records explicit answers. Do not also print the question list or open a question tool for these saved items."; return 0 ;;
+    10) return 0 ;;  # another operator turn already owns this return
+    *) return 1 ;;   # page unavailable or ineligible: retain the existing digest
+  esac
+}
 
 if [ "$kind" = automated ]; then
   # A turn where a thread can act: notice an expired window. The claim decides who prints it.
@@ -159,6 +172,9 @@ else
   if [ "$lost" -eq 1 ]; then
     # Lost the return to another session, which lists every repo's questions: nothing to add.
     :
+  elif [ "$returned" -eq 1 ] && offer_saved_questions; then
+    ready_after=1
+    add "PRESENCE RETURN: away handling has ended. Leave the presence dialog for the next operator turn."
   elif [ "$returned" -eq 1 ]; then
     # Every repo's unresolved questions: he may return in any thread. A repo whose file could not be
     # read does not hide the others' lines.
@@ -185,10 +201,12 @@ else
     if [ "$failed" -eq 1 ]; then
       add "PRESENCE RETURN FAILED (presence-windows.md): the operator is back, but the state write that ends away handling failed, so away handling has NOT ended and menus are still denied. The saved questions of other repos have not been listed and the presence dialog has not been asked. Tell him so in your reply. His next message retries the return; this hook does not retry within the turn."
     fi
-    digest=$("$UNATTENDED_SH" digest --cwd "$cwd" "${digest_args[@]}" 2>/dev/null) || digest=""
-    if [ -n "$digest" ]; then
-      add "$list_frame"
-      add "$digest"
+    if [ "$failed" -eq 1 ] || ! offer_saved_questions; then
+      digest=$("$UNATTENDED_SH" digest --cwd "$cwd" "${digest_args[@]}" 2>/dev/null) || digest=""
+      if [ -n "$digest" ]; then
+        add "$list_frame"
+        add "$digest"
+      fi
     fi
     # A return earlier left the dialog pending: ask it once, after he has had the list.
     if [ "$probe" = dialog ] && [ "$failed" -eq 0 ] && "$PRESENCE_SH" dialog-claim >/dev/null 2>&1; then
