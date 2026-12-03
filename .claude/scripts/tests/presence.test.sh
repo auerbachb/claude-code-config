@@ -606,6 +606,25 @@ else
 fi
 check "older check-in left the replacement unclaimed" "$(checkin_claim)" ""
 
+# Simulate waiting for the state lock until the exact time the window ends.
+mkdir -p "$tmp/checkin-clock"
+cat > "$tmp/checkin-clock/date" <<'CLOCK'
+#!/usr/bin/env bash
+if [ "${1-}" = +%s ]; then cat "$CLOCK_FILE"; else exec "$REAL_DATE" "$@"; fi
+CLOCK
+cat > "$tmp/checkin-clock/after-write" <<'WRITER'
+#!/usr/bin/env bash
+"$REAL_STATE" "$@" || exit $?
+printf '%s\n' "$CLOSING_TIME" > "$CLOCK_FILE"
+WRITER
+chmod +x "$tmp/checkin-clock/date" "$tmp/checkin-clock/after-write"
+printf '%s\n' "$day_mid" > "$tmp/checkin-clock/time"
+rc=0; out=$(cd "$REPO" && REAL_DATE="$(command -v date)" REAL_STATE="$STATE" CLOSING_TIME="$window_end" \
+  CLOCK_FILE="$tmp/checkin-clock/time" PATH="$tmp/checkin-clock:$PATH" \
+  PRESENCE_SESSION_STATE_SH="$tmp/checkin-clock/after-write" "$PRESENCE" checkin) || rc=$?
+check "a window ending during the write emits no push" "$rc:$out" "0:"
+check "the suppressed delivery is recorded" "$(jq -r '.presence.checkin.reason' "$HOME/.claude/session-state.json")" "delivery window ended"
+
 printf '== skill text: an "I'"'"'ll do it later" answer becomes a human task (issue #2562)\n'
 pskill=$(tr '\n' ' ' < "$root/.claude/skills/presence/SKILL.md" | tr -s ' ')
 askill=$(tr '\n' ' ' < "$root/.claude/skills/afk/SKILL.md" | tr -s ' ')

@@ -560,8 +560,17 @@ push_text() { # SUMMARY
   printf 'Away check-in: %s. Reply in the thread; you stay away.' "$1" | LC_ALL=C tr -c '[:print:]' ' ' | sed -E 's/ +/ /g; s/^ //; s/ $//' | cut -c1-190
 }
 
+checkin_delivery_open() { # TIMED WINDOW END
+  local instant hour
+  instant=$(now)
+  [ "$instant" -lt "$1" ] || return 1
+  hour=$(local_hour "$instant") || return 1
+  day_bounds
+  [ "$hour" -ge "$DAY_START" ] && [ "$hour" -lt "$DAY_END" ]
+}
+
 cmd_checkin() {
-  local snapshot decl until mid now_s parked new text hour claim
+  local snapshot decl until mid now_s parked new text claim skipped
   [ $# -eq 0 ] || die_usage "checkin takes no arguments"
   [ -f "$STATE_FILE" ] || return 0
   now_s=$(now)
@@ -581,10 +590,7 @@ cmd_checkin() {
     return 0
   }
   # Recovery on a later prompt must still be both daytime and within the window.
-  now_s=$(now)
-  hour=$(local_hour "$now_s") || return 0
-  day_bounds
-  [ "$now_s" -lt "$until" ] && [ "$hour" -ge "$DAY_START" ] && [ "$hour" -lt "$DAY_END" ] || return 0
+  checkin_delivery_open "$until" || return 0
   local status=due reason=""
   if [ -z "$parked" ]; then status=skipped; reason="nothing parked"; fi
   claim="checkin-$decl-$$-$RANDOM-$RANDOM"
@@ -596,6 +602,12 @@ cmd_checkin() {
     return 0
   fi
   text=$(push_text "$parked")
+  # The state writer may have waited on its lock across the delivery boundary.
+  if ! checkin_delivery_open "$until"; then
+    skipped=$(printf '%s' "$new" | "$JQ" -c '. + {status:"skipped",reason:"delivery window ended"}') || return 0
+    "$SESSION_STATE_SH" --cas ".presence.checkin=$skipped" --expect "$new" >/dev/null 2>&1 || true
+    return 0
+  fi
   printf 'long-away check-in due: one push for the parked steps. Call PushNotification with exactly this text, then run %s checkin-result sent --claim %s (or %s checkin-result missed --claim %s --reason "<why>"). Do not run presence.sh return. A reply answers those steps and the away window stays: %s\n' \
     "$SELF_Q" "$claim" "$SELF_Q" "$claim" "$text"
 }

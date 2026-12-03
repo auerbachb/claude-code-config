@@ -343,10 +343,10 @@ with the parse or persistence failure.
 
 Runs right after Step 0b on a user invocation (on a `/pm day` arming invocation, right after Step 0a and before 2D.1 and 0b, so a refused ownership check still stores the away window), before 2D.1 and Step 1, only when `AWAY_STR` is non-empty or `AWAY_BARE` is true; never on `--tick` or `--probe-wake`. It gives `/pm` the existing presence switch and nothing else: the declaration is stored only through `presence.sh set away --by operator-message` (`.claude/skills/presence/SKILL.md`, `.claude/reference/presence-windows.md`), which also arms unattended mode for the same window. The value is read by the parsers that already exist: `presence.sh` for `overnight` (`--rest-of-day`, ends 08:00 local), `open-ended` and `<N>h`/`<N>m`, and `window-plan.sh` for clock times and spelled-out durations (`until 8:00 AM`, `back at 10`, `6 hours`); a clock time already past today means its next occurrence, tomorrow. Closing the laptop is `/leave-by`, not this flag.
 
-**Ask now first (issue #2295).** Before the block, run the presence skill's **Ask now** round. The block stores the away window and arms unattended mode, which denies menus, so the round has to finish first. Nothing to ask, or a dismissed menu, still continues into the block. Capture the declaration identity before the round and leave it in `AWAY_DECL` so the block's `--if-declared` does not overwrite a newer declaration:
+**Ask now first (issue #2295).** Before the block, run the presence skill's **Ask now** round. The block stores the away window and arms unattended mode, which denies menus, so the round has to finish first. Nothing to ask, or a dismissed menu, still continues into the block. Before every new round, capture the current declaration identity in `AWAY_DECL`. Pass that value, including an empty value on failure, to the storage block for this request. Its `--if-declared` guard protects a declaration changed during the round:
 
 ```bash
-AWAY_DECL=$("$PRESENCE_SH" declared-epoch)
+AWAY_DECL=$("$PRESENCE_SH" declared-epoch) || AWAY_DECL=""
 ```
 
 <!-- test-anchor: pm-away-declare -->
@@ -397,7 +397,7 @@ if [[ -n "$AWAY_STR" || "${AWAY_BARE:-false}" == true ]]; then
   if [[ -n "$AWAY_FLAG" ]]; then
     # AWAY_DECL is captured before Ask now. The block reads it again only when
     # that capture did not happen (a caller that runs this block alone).
-    if [[ -z "${AWAY_DECL:-}" ]]; then
+    if [[ -z "${AWAY_DECL+x}" ]]; then
       AWAY_DECL=$("$PRESENCE_SH" declared-epoch 2>/dev/null) || AWAY_DECL=""
     fi
     if [[ -z "$AWAY_DECL" ]]; then
@@ -440,6 +440,7 @@ if [[ -n "$AWAY_STR" || "${AWAY_BARE:-false}" == true ]]; then
     fi
   fi
 fi
+unset AWAY_DECL  # this request consumed its pre-round identity
 ```
 
 On `AWAY_SET=true`, follow the lines `presence.sh` printed exactly as the presence skill does: the pre-leave check, the window-end watch, and, when a long daytime window qualifies, the long-away check-in watch (each a persistent `Monitor`, separate from the day loop's). A due `presence.sh checkin` is one phone push and does not end the away window. A refusal is that one line and nothing else changes: with no away window already active the run continues attended; when an earlier away window is still active (`presence.sh is-away`), that window and its unattended handling stay in force. With no `--away`, this step does nothing and `/pm` behaves as before.

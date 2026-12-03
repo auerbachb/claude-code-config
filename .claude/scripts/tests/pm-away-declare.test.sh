@@ -119,6 +119,16 @@ out=$(PRESENCE_EPOCH_FAIL=1 AWAY_STR=6h PRESENCE_SH="$stub" WINDOW_PLAN_SH="$win
 calls=$(cat "$PRESENCE_CALLS" 2>/dev/null || true)
 expect_refusal 'declared-epoch failure stores nothing' 'declared-epoch failed'
 
+AWAY_DECL="" run 6h
+expect_refusal 'a failed pre-round capture cannot adopt a later declaration' 'declared-epoch failed'
+
+# Two requests in one shell must not pass the first request’s captured identity twice.
+rm -f "$PRESENCE_CALLS"
+out=$(AWAY_DECL=first-token PRESENCE_EPOCH=new-token AWAY_STR=6h PRESENCE_SH="$stub" WINDOW_PLAN_SH="$window" \
+  "$BASH" -u -c "$block"$'\n'"$block") || bad "two requests exited non-zero"
+calls=$(cat "$PRESENCE_CALLS" 2>/dev/null || true)
+expect_call 'a second request consults the current declaration' '^set away --by operator-message --for 6h --if-declared new-token$'
+
 skill=$(tr '\n' ' ' < "$root/.claude/skills/pm/SKILL.md")
 case "$skill" in
   *"Ask now first (issue #2295)"*) ok "pm skill asks before the block" ;;
