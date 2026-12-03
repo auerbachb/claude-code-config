@@ -74,6 +74,7 @@
     ".claude/skills/issue-maker/SKILL.md": {"issue": 900, "score_at_decision": 7, "pr_count_at_decision": 7, "as_of": "2026-08-25"},
     ".claude/skills/quotas-setup/SKILL.md": {"issue": 1918, "score_at_decision": 6, "pr_count_at_decision": 6, "as_of": "2026-11-09", "note": "KEEP, six counted PRs and no recorded conflicts. Rationale: .claude/reference/quotas-setup-skill-hotspot-decision.md."},
     ".claude/skills/pm/SKILL.md": {"issue": 860, "score_at_decision": 10, "pr_count_at_decision": 10, "as_of": "2026-08-25"},
+    ".claude/skills/pm/modules/shared/config.md": {"issue": 2574, "score_at_decision": 6, "pr_count_at_decision": 6, "as_of": "2026-12-03", "note": "KEEP; six counted PRs, two features with bodies in different steps (#2414 refresh, #2505 bootstrap publish) and four one-line edits from features owned elsewhere, zero recorded conflicts. Untruncated --since 2026-11-05 scan of origin/main at b98ce402. Rationale: .claude/reference/pm-shared-config-hotspot-decision.md."},
     ".claude/skills/pr-monitor-and-manage/SKILL.md": {"issue": 881, "score_at_decision": 5, "pr_count_at_decision": 5, "as_of": "2026-08-25"},
     ".claude/skills/start-issue/SKILL.md": {"issue": 981, "score_at_decision": 3, "pr_count_at_decision": 3, "as_of": "2026-08-25"},
     ".claude/skills/subagent/SKILL.md": {"issue": 866, "score_at_decision": 8, "pr_count_at_decision": 8, "as_of": "2026-08-25"},
