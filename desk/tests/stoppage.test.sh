@@ -163,6 +163,72 @@ check "list: another range" "$(printf '%s' "$OUT" | jq -r .total)" "1"
 hq stoppage list --from 2025-01-01 --to 2025-01-02 --json
 check "list: an empty range" "$(printf '%s' "$OUT" | jq -r '.total, (.causes | length)' | tr '\n' ' ')" "0 0 "
 
+# Weekly preview uses the same grouping and leaves both stores untouched. A second
+# instance of a cause triggers a fix, while a single cause can cross an explicit limit.
+# Pin the Desk calendar for this historical store fixture, regardless of the host day.
+mkdir -p "$TMP/calendar"
+export REAL_TEST_DATE
+REAL_TEST_DATE=$(command -v date)
+cat > "$TMP/calendar/date" <<'DATE'
+#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = +%Y-%m-%d ]; then
+  printf '%s\n' 2026-11-15
+else
+  exec "$REAL_TEST_DATE" "$@"
+fi
+DATE
+chmod +x "$TMP/calendar/date"
+cat > "$TMP/calendar/gh" <<'GH'
+#!/usr/bin/env bash
+set -eu
+[ -z "${HUMAN_QUEUE_DATABASE_URL:-}" ] || exit 3
+[[ "$*" == "issue view "*" --repo auerbachb/claude-code-config --json url --jq .url" ]] || exit 3
+if [ -n "${CREATE_PENDING:-}" ]; then printf '%s\n' pending > "$CREATE_PENDING"; fi
+case "$3" in
+  13) printf '%s\n' https://github.com/auerbachb/claude-code-config/issues/13 ;;
+  14) printf '%s\n' https://github.com/auerbachb/claude-code-config/pull/14 ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$TMP/calendar/gh"
+review() { HUMAN_QUEUE_GH="$TMP/calendar/gh" PATH="$TMP/calendar:$PATH" hq stoppage review "$@"; }
+hq stoppage record --thread weekly-private --repo acme/private --cause crash --evidence "private evidence" --at 2026-11-13T09:00:00Z
+hq stoppage resume --thread weekly-private --at 2026-11-13T09:10:00Z
+review --through 2026-11-14 --threshold-hours 3
+check "weekly private preview exits successfully" "$RC" "0"
+check_contains "weekly review flags the recurring cause" "$OUT" "Review for a fix: crash"
+check_contains "weekly review flags a cause strictly over threshold" "$OUT" "Review for a fix: out_of_work"
+review --through 2026-11-14 --threshold-hours 4 --tick
+check "a flagged cause requires a fix before a public tick" "$RC" "1"
+check "refused public tick writes no output" "$OUT" ""
+review --through 2026-11-14 --threshold-hours 4 --tick --fix 'crash=#13'
+check "public tick contains only allowlisted fields; threshold equality is not flagged" "$RC:$OUT" "0:- [x] 2026-11-08 to 2026-11-14 reviewed · 4 entries · #13"
+review --tick --fix 'crash=#13'
+check "default ends on the last completed local day" "$RC:$OUT" "0:- [x] 2026-11-08 to 2026-11-14 reviewed · 4 entries · #13"
+review --through 2026-11-15 --tick
+check "current partial day is rejected" "$RC:$OUT" "4:"
+review --through 2025-01-07 --tick
+check "empty seven-day period has a zero-only tick" "$RC:$OUT" "0:- [x] 2025-01-01 to 2025-01-07 reviewed · 0 entries"
+review --through 2025-01-07 --tick --fix 'crash=https://elsewhere.invalid/7'
+check "nonlocal fix reference rejected" "$RC:$OUT" "4:"
+review --through 2000-01-06 --tick
+check "partial range before the store's earliest day is rejected" "$RC:$OUT" "4:"
+review --through 2000-01-07 --tick
+check "first complete seven-day period is supported" "$RC:$OUT" "0:- [x] 2000-01-01 to 2000-01-07 reviewed · 0 entries"
+review --through 2026-11-14 --tick --fix 'crash=#14'
+check "a pull request is not counted as a fix issue" "$RC:$OUT" "4:"
+review --through 2026-11-14 --tick --fix 'crash=#999'
+check "a missing or unreadable fix issue prevents the tick" "$RC:$OUT" "7:"
+mkdir -p "$KEEP"
+CREATE_PENDING="$KEEP/1112.json" review --through 2026-11-14 --tick --fix 'crash=#13'
+check "operation queued during the review prevents a stale tick" "$RC:$OUT" "1:"
+rm -f "$KEEP/1112.json"
+printf '%s\n' 'deliberately not a queued operation' > "$KEEP/1111.json"
+review --through 2025-01-07 --tick
+check "an incomplete local queue prevents a misleading public tick" "$RC:$OUT" "1:"
+check "preview leaves a pending local operation untouched" "$(cat "$KEEP/1111.json")" "deliberately not a queued operation"
+rm -f "$KEEP/1111.json"
+
 # ---- the stored row ---------------------------------------------------------
 check "the table holds only the contract fields" \
   "$(sql_in "SELECT string_agg(column_name, ',' ORDER BY column_name COLLATE \"C\") FROM information_schema.columns WHERE table_schema = '$S' AND table_name = 'stoppages'")" \

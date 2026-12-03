@@ -18,6 +18,11 @@ cd "$tmp"
 stub="$tmp/presence.sh"
 cat > "$stub" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = declared-epoch ]; then
+  [ "${PRESENCE_EPOCH_FAIL:-0}" = 1 ] && exit 1
+  printf '%s\n' "${PRESENCE_EPOCH:-none}"
+  exit 0
+fi
 if [ "${1:-}" = is-away ]; then
   [ "${PRESENCE_STATUS_FAIL:-0}" = 1 ] && exit 21
   [ "${PRESENCE_AWAY:-0}" = 1 ]; exit
@@ -61,29 +66,29 @@ expect_refusal() {  # label, substring of the reason
   else bad "$1 (out: '$out', presence args: '$calls')"; fi
 }
 
-run overnight;            expect_call 'overnight -> --rest-of-day' '^set away --by operator-message --rest-of-day$'
-run Overnight;            expect_call 'case-insensitive' '^set away --by operator-message --rest-of-day$'
-run 6h;                   expect_call '6h -> presence --for' '^set away --by operator-message --for 6h$'
-run 90m;                  expect_call '90m -> presence --for' '^set away --by operator-message --for 90m$'
-run open-ended;           expect_call 'open-ended -> --open-ended' '^set away --by operator-message --open-ended$'
-run 'until 8:00 AM';      expect_call 'clock time -> --until-epoch' '^set away --by operator-message --until-epoch [0-9]+$'
-run 'back at 10';         expect_call 'bare hour is padded' '^set away --by operator-message --until-epoch [0-9]+$'
-run 'until 8am';          expect_call 'glued am/pm' '^set away --by operator-message --until-epoch [0-9]+$'
+run overnight;            expect_call 'overnight -> --rest-of-day' '^set away --by operator-message --rest-of-day --if-declared none$'
+run Overnight;            expect_call 'case-insensitive' '^set away --by operator-message --rest-of-day --if-declared none$'
+run 6h;                   expect_call '6h -> presence --for' '^set away --by operator-message --for 6h --if-declared none$'
+run 90m;                  expect_call '90m -> presence --for' '^set away --by operator-message --for 90m --if-declared none$'
+run open-ended;           expect_call 'open-ended -> --open-ended' '^set away --by operator-message --open-ended --if-declared none$'
+run 'until 8:00 AM';      expect_call 'clock time -> --until-epoch' '^set away --by operator-message --until-epoch [0-9]+ --if-declared none$'
+run 'back at 10';         expect_call 'bare hour is padded' '^set away --by operator-message --until-epoch [0-9]+ --if-declared none$'
+run 'until 8am';          expect_call 'glued am/pm' '^set away --by operator-message --until-epoch [0-9]+ --if-declared none$'
 run 'until 8:00 AM' "$stub" "$evening"
-                          expect_call 'passed clock time -> tomorrow 08:00 ET' '^set away --by operator-message --until-epoch 1768568400$'
+                          expect_call 'passed clock time -> tomorrow 08:00 ET' '^set away --by operator-message --until-epoch 1768568400 --if-declared none$'
 # A bare hour with no am/pm takes its soonest future occurrence (2026-01-15/16 ET).
 night="$tmp/wp-9pm.sh"; pin_window "$night" 2026-01-16T02:00:00Z    # Thu 9 PM ET
 morning="$tmp/wp-8am.sh"; pin_window "$morning" 2026-01-15T13:00:00Z # Thu 8 AM ET
 late="$tmp/wp-11pm.sh"; pin_window "$late" 2026-01-16T04:00:00Z     # Thu 11 PM ET
-run 'back at 10' "$stub" "$night";   expect_call 'bare 10 at 9 PM -> 10 PM tonight' '^set away --by operator-message --until-epoch 1768532400$'
+run 'back at 10' "$stub" "$night";   expect_call 'bare 10 at 9 PM -> 10 PM tonight' '^set away --by operator-message --until-epoch 1768532400 --if-declared none$'
 [[ "$out" == *'Away until Thu 10:00 PM ET.' ]] && ok 'resolved end time is printed' || bad "resolved time: '$out'"
-run 'back at 10' "$stub" "$morning"; expect_call 'bare 10 at 8 AM -> 10 AM today' '^set away --by operator-message --until-epoch 1768489200$'
-run 'back at 10' "$stub" "$late";    expect_call 'bare 10 at 11 PM -> 10 AM tomorrow' '^set away --by operator-message --until-epoch 1768575600$'
-run 'until 10:00 ET' "$stub" "$night"; expect_call 'bare hour with ET suffix -> 10 PM tonight' '^set away --by operator-message --until-epoch 1768532400$'
-run 'until 07:00' "$stub" "$morning"; expect_call 'zero-padded bare hour at 8 AM -> 7 PM today' '^set away --by operator-message --until-epoch 1768521600$'
-run 'until 22:00' "$stub" "$morning"; expect_call '24-hour value keeps its meaning' '^set away --by operator-message --until-epoch 1768532400$'
-run 'until 8:00 AM' "$stub" "$night"; expect_call 'explicit AM keeps its meaning' '^set away --by operator-message --until-epoch 1768568400$'
-run '6 hours';            expect_call 'spelled duration -> --until-epoch' '^set away --by operator-message --until-epoch [0-9]+$'
+run 'back at 10' "$stub" "$morning"; expect_call 'bare 10 at 8 AM -> 10 AM today' '^set away --by operator-message --until-epoch 1768489200 --if-declared none$'
+run 'back at 10' "$stub" "$late";    expect_call 'bare 10 at 11 PM -> 10 AM tomorrow' '^set away --by operator-message --until-epoch 1768575600 --if-declared none$'
+run 'until 10:00 ET' "$stub" "$night"; expect_call 'bare hour with ET suffix -> 10 PM tonight' '^set away --by operator-message --until-epoch 1768532400 --if-declared none$'
+run 'until 07:00' "$stub" "$morning"; expect_call 'zero-padded bare hour at 8 AM -> 7 PM today' '^set away --by operator-message --until-epoch 1768521600 --if-declared none$'
+run 'until 22:00' "$stub" "$morning"; expect_call '24-hour value keeps its meaning' '^set away --by operator-message --until-epoch 1768532400 --if-declared none$'
+run 'until 8:00 AM' "$stub" "$night"; expect_call 'explicit AM keeps its meaning' '^set away --by operator-message --until-epoch 1768568400 --if-declared none$'
+run '6 hours';            expect_call 'spelled duration -> --until-epoch' '^set away --by operator-message --until-epoch [0-9]+ --if-declared none$'
 run '6h';                 [[ "$out" == 'presence: away, until later' ]] && ok 'presence output is printed for the operator' || bad "printed: '$out'"
 
 run 'until 25:99';        expect_refusal 'impossible clock time refused' 'is not a return time I can read'
@@ -103,6 +108,32 @@ PRESENCE_FAIL=1 PRESENCE_AWAY=1 run 6h; if [[ "$out" == 'Away not changed — pr
 PRESENCE_AWAY=1 run 'whenever'; if [[ -z "$calls" && "$out" == 'Away not changed — '*'is not a return time I can read'*'stays in force.' ]]; then ok 'unreadable value under an active window keeps it'; else bad "unreadable while away: '$out'"; fi
 
 run '';                   if [[ -z "$out" && -z "$calls" ]]; then ok 'no --away: nothing printed, presence untouched'; else bad "empty value: out='$out' calls='$calls'"; fi
+
+rm -f "$PRESENCE_CALLS"
+out=$(AWAY_DECL=preset-token AWAY_STR=6h PRESENCE_SH="$stub" WINDOW_PLAN_SH="$window" "$BASH" -u -c "$block") || bad "preset decl exited non-zero"
+calls=$(cat "$PRESENCE_CALLS" 2>/dev/null || true)
+expect_call 'captured declared-epoch is passed' '^set away --by operator-message --for 6h --if-declared preset-token$'
+
+rm -f "$PRESENCE_CALLS"
+out=$(PRESENCE_EPOCH_FAIL=1 AWAY_STR=6h PRESENCE_SH="$stub" WINDOW_PLAN_SH="$window" "$BASH" -u -c "$block") || bad "epoch fail exited non-zero"
+calls=$(cat "$PRESENCE_CALLS" 2>/dev/null || true)
+expect_refusal 'declared-epoch failure stores nothing' 'declared-epoch failed'
+
+AWAY_DECL="" run 6h
+expect_refusal 'a failed pre-round capture cannot adopt a later declaration' 'declared-epoch failed'
+
+# Two requests in one shell must not pass the first request’s captured identity twice.
+rm -f "$PRESENCE_CALLS"
+out=$(AWAY_DECL=first-token PRESENCE_EPOCH=new-token AWAY_STR=6h PRESENCE_SH="$stub" WINDOW_PLAN_SH="$window" \
+  "$BASH" -u -c "$block"$'\n'"$block") || bad "two requests exited non-zero"
+calls=$(cat "$PRESENCE_CALLS" 2>/dev/null || true)
+expect_call 'a second request consults the current declaration' '^set away --by operator-message --for 6h --if-declared new-token$'
+
+skill=$(tr '\n' ' ' < "$root/.claude/skills/pm/SKILL.md")
+case "$skill" in
+  *"Ask now first (issue #2295)"*) ok "pm skill asks before the block" ;;
+  *) bad "pm skill missing Ask now first" ;;
+esac
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

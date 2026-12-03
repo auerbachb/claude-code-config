@@ -10,8 +10,9 @@
 #   thread's own watch) makes threads record questions and take reversible
 #   defaults, once for all threads; the operator's next message ends that
 #   (`return`). Nothing here runs on a timer and nothing opens a question by
-#   itself. The pre-leave pass, the long-away check-in and work planning are
-#   later increments (issues #2295, #2296).
+#   itself. The pre-leave pass and the long-away check-in are issue #2295
+#   (Ask now before the window; one daytime midpoint push). Work planning
+#   around the window is still a later increment (issue #2296).
 #   Contract and rationale: .claude/reference/presence-windows.md.
 #
 # USAGE
@@ -56,6 +57,15 @@
 #                                   ask-now round: ID=$(presence.sh declared-epoch)
 #   set ... --if-declared "$ID"     that captured identity, passed back unchanged: write only while it is
 #                                   still the stored declaration (exit 10 otherwise)
+#   presence.sh checkin            long-away midpoint (issue #2295). Silent until a timed away
+#                                   window of at least PRESENCE_LONG_AWAY_SEC (default 28800) is due and
+#                                   its midpoint falls in the daytime (local hour PRESENCE_DAY_START
+#                                   inclusive, PRESENCE_DAY_END exclusive; default 8 and 20). Overnight
+#                                   (--rest-of-day) and open-ended windows never qualify. One push: a
+#                                   second call prints nothing. Nothing parked: one line, no push.
+#   presence.sh checkin-result sent|missed --claim TOKEN [--reason TEXT]
+#                                   record the PushNotification outcome for the due check-in. missed
+#                                   needs --reason. Does not end the away window.
 #   presence.sh afk-parse --by <source> [--] <text>   read "afk" phrasing (issue #2418); pure, writes nothing.
 #                                   Prints the `set away` flags (--for 30m | --rest-of-day | --open-ended), exit 0;
 #                                   no or unreadable duration prints `ask`, exit 4 (ask how long once); not an afk
@@ -102,7 +112,13 @@ fi
 
 usage() { sed -n '2,/^# Bash 3.2/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 die_usage() { printf 'presence.sh: %s\n' "$1" >&2; exit 2; }
-now() { date +%s; }
+# PRESENCE_NOW is a test clock (digits only). Production leaves it unset.
+now() {
+  case "${PRESENCE_NOW:-}" in
+    ''|*[!0-9]*) date +%s ;;
+    *) printf '%s\n' "$PRESENCE_NOW" ;;
+  esac
+}
 fmt_time() { date -r "$1" '+%a %H:%M %Z' 2>/dev/null || date -d "@$1" '+%a %H:%M %Z' 2>/dev/null || printf '%s' "$1"; }
 
 # --- reading ----------------------------------------------------------------
@@ -334,6 +350,18 @@ cmd_set() {
   local until_json="null"
   [ -z "$until" ] || until_json="$until"
 
+  # timed: a clock end. overnight: away --rest-of-day. open: no end. none: here/closing.
+  local kind=none
+  if [ "$want" = away ]; then
+    if [ "$open" -eq 1 ]; then kind=open
+    elif [ "$rod" -eq 1 ]; then kind=overnight
+    else kind=timed
+    fi
+  fi
+
+  # Two operator declarations can land during one clock second with identical fields.
+  local checkin_window=null
+  [ "$kind" != timed ] || checkin_window="away-$n-$$-$RANDOM-$RANDOM"
   local sets
   sets=(--set ".presence.state=$([ "$want" = away ] && echo away || echo here)"
         --set ".presence.until_epoch=$until_json"
@@ -341,7 +369,10 @@ cmd_set() {
         --set ".presence.machine_on=$machine"
         --set ".presence.declared_by=$by"
         --set ".presence.dismissed_until=null"
-        --set ".presence.return=null")
+        --set ".presence.return=null"
+        --set ".presence.window_kind=$kind"
+        --set ".presence.checkin_window=$checkin_window"
+        --set ".presence.checkin=null")
   # A closing window remembers whose /leave-by deadline it follows, so a later evaluation can
   # compare it with that record (reconcile_closing); every other declaration forgets it.
   if [ -n "$closing_repo" ]; then
@@ -437,6 +468,9 @@ cmd_set() {
   if [ -n "$until" ] && [ "$want" != closing ]; then
     print_expiry_watch "$until"
   fi
+  if [ "$want" = away ]; then
+    print_checkin_watch "$n" "${until:-}" "$kind"
+  fi
   cmd_status
   if [ "$want" = closing ]; then
     printf 'closing: the /leave-by wind-down owns the stop at that time; nothing else is armed here.\n'
@@ -448,6 +482,159 @@ cmd_set() {
 # app ends one after about 30 minutes); the hooks evaluate expiry too, so a lost watch only delays it.
 print_expiry_watch() { # EPOCH
   printf 'window-end watch (persistent Monitor): until [ "$(date +%%s)" -ge %s ]; do sleep 60; done; echo "presence window ended: run %s expire and follow what it prints"\n' "$1" "$SELF_Q"
+}
+
+# --- long-away check-in (issue #2295) ---------------------------------------
+# One push at the midpoint of a long timed away window, and only when that
+# midpoint falls in the daytime. Overnight and open-ended windows never qualify.
+# The push lists saved questions that are still open; a reply does not end the
+# window (checkin-result writes only .presence.checkin).
+
+long_away_min() {
+  local v="${PRESENCE_LONG_AWAY_SEC:-28800}"
+  case "$v" in ''|*[!0-9]*) v=28800 ;; esac
+  if [ "$v" -lt 60 ] || [ "$v" -gt 1209600 ]; then v=28800; fi
+  printf '%s\n' "$v"
+}
+
+# DAY_START inclusive, DAY_END exclusive. Junk or an empty range falls back to 8 and 20.
+day_bounds() {
+  DAY_START="${PRESENCE_DAY_START:-8}"
+  DAY_END="${PRESENCE_DAY_END:-20}"
+  case "$DAY_START" in ''|*[!0-9]*) DAY_START=8 ;; esac
+  case "$DAY_END" in ''|*[!0-9]*) DAY_END=20 ;; esac
+  if [ "$DAY_START" -gt 23 ] || [ "$DAY_END" -lt 1 ] || [ "$DAY_END" -gt 24 ] || [ "$DAY_START" -ge "$DAY_END" ]; then
+    DAY_START=8
+    DAY_END=20
+  fi
+}
+
+local_hour() { # EPOCH -> 0-23, or empty
+  local h
+  h=$(date -r "$1" '+%H' 2>/dev/null) || h=$(date -d "@$1" '+%H' 2>/dev/null) || return 1
+  case "$h" in
+    [0-9]|[0-9][0-9]) printf '%s\n' "$((10#$h))" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Prints the midpoint epoch when this declaration should check in, else nothing.
+checkin_midpoint() { # DECLARED UNTIL KIND
+  local decl="$1" until="$2" kind="$3" min len mid hour
+  [ "$kind" = timed ] || return 0
+  case "$decl" in ''|*[!0-9]*) return 0 ;; esac
+  case "$until" in ''|*[!0-9]*) return 0 ;; esac
+  min=$(long_away_min)
+  len=$((until - decl))
+  [ "$len" -ge "$min" ] || return 0
+  mid=$((decl + len / 2))
+  hour=$(local_hour "$mid") || return 0
+  day_bounds
+  [ "$hour" -ge "$DAY_START" ] && [ "$hour" -lt "$DAY_END" ] || return 0
+  printf '%s\n' "$mid"
+}
+
+print_checkin_watch() { # DECLARED UNTIL KIND
+  local mid
+  mid=$(checkin_midpoint "$1" "$2" "$3") || return 0
+  [ -n "$mid" ] || return 0
+  printf 'long-away check-in watch (persistent Monitor): until [ "$(date +%%s)" -ge %s ]; do sleep 60; done; echo "long-away check-in: run %s checkin and follow what it prints"\n' "$mid" "$SELF_Q"
+}
+
+# One line of still-open saved questions, or empty. Exit 1 when the list cannot be read.
+parked_summary() {
+  local raw joined
+  raw=$("$UNATTENDED_SH" list --all --json 2>/dev/null) || return 1
+  joined=$(printf '%s' "$raw" | "$JQ" -er '
+    if type != "array" then empty
+    else [.[] | select(.status == "open" and (.id | type) == "string")
+          | .id
+            + (if (.repo | type) == "string" and .repo != "" then " (" + .repo + ")" else "" end)
+            + ": " + (.question // "")]
+         | join("; ")
+    end' 2>/dev/null) || return 1
+  printf '%s' "$joined" | LC_ALL=C tr -c '[:print:]' ' ' | sed -E 's/ +/ /g; s/^ //; s/ $//' | cut -c1-140
+}
+
+push_text() { # SUMMARY
+  printf 'Away check-in: %s. Reply in the thread; you stay away.' "$1" | LC_ALL=C tr -c '[:print:]' ' ' | sed -E 's/ +/ /g; s/^ //; s/ $//' | cut -c1-190
+}
+
+checkin_delivery_open() { # TIMED WINDOW END
+  local instant hour
+  instant=$(now)
+  [ "$instant" -lt "$1" ] || return 1
+  hour=$(local_hour "$instant") || return 1
+  day_bounds
+  [ "$hour" -ge "$DAY_START" ] && [ "$hour" -lt "$DAY_END" ]
+}
+
+cmd_checkin() {
+  local snapshot decl until mid now_s parked new text claim skipped
+  [ $# -eq 0 ] || die_usage "checkin takes no arguments"
+  [ -f "$STATE_FILE" ] || return 0
+  now_s=$(now)
+  # Keep the exact two records that justified this claim. The state writer checks
+  # them under its lock, including the identity of a same-second redeclaration.
+  snapshot=$("$JQ" -ce -L "$LIB_DIR" --argjson n "$now_s" "$JQ_DECIDE_INCLUDE"'
+    {presence, unattended} | select(.presence.state == "away" and .presence.window_kind == "timed")
+    | select((.presence.until_epoch | type) == "number" and .presence.until_epoch > $n)
+    | select(decide(.presence; .unattended // {}; $n) | .state == "away" and .lapse == null)
+    | select(.presence.checkin == null)' "$STATE_FILE" 2>/dev/null) || return 0
+  decl=$(printf '%s' "$snapshot" | "$JQ" -r '.presence.declared_epoch')
+  until=$(printf '%s' "$snapshot" | "$JQ" -r '.presence.until_epoch')
+  mid=$(checkin_midpoint "$decl" "$until" timed) || return 0
+  [ -n "$mid" ] && [ "$now_s" -ge "$mid" ] || return 0
+  parked=$(parked_summary) || {
+    printf 'long-away check-in: parked steps could not be read; run %s checkin again\n' "$SELF_Q"
+    return 0
+  }
+  # Recovery on a later prompt must still be both daytime and within the window.
+  checkin_delivery_open "$until" || return 0
+  local status=due reason=""
+  if [ -z "$parked" ]; then status=skipped; reason="nothing parked"; fi
+  claim="checkin-$decl-$$-$RANDOM-$RANDOM"
+  new=$("$JQ" -cn --argjson g "$decl" --argjson m "$mid" --arg st "$status" --arg why "$reason" --arg key "$claim" \
+    '{generation:$g, status:$st, midpoint_epoch:$m, reason:$why, claim:$key}') || return 0
+  "$SESSION_STATE_SH" --cas ".presence.checkin=$new" --expect null --expect-root "$snapshot" >/dev/null 2>&1 || return 0
+  if [ "$status" = skipped ]; then
+    printf 'long-away check-in: nothing is parked, so no push is sent.\n'
+    return 0
+  fi
+  text=$(push_text "$parked")
+  # The state writer may have waited on its lock across the delivery boundary.
+  if ! checkin_delivery_open "$until"; then
+    skipped=$(printf '%s' "$new" | "$JQ" -c '. + {status:"skipped",reason:"delivery window ended"}') || return 0
+    "$SESSION_STATE_SH" --cas ".presence.checkin=$skipped" --expect "$new" >/dev/null 2>&1 || true
+    return 0
+  fi
+  printf 'long-away check-in due: one push for the parked steps. Call PushNotification with exactly this text, then run %s checkin-result sent --claim %s (or %s checkin-result missed --claim %s --reason "<why>"). Do not run presence.sh return. A reply answers those steps and the away window stays: %s\n' \
+    "$SELF_Q" "$claim" "$SELF_Q" "$claim" "$text"
+}
+
+cmd_checkin_result() {
+  local res="${1-}" reason="" claim="" cur new
+  case "$res" in sent|missed) shift ;; *) die_usage "checkin-result takes sent or missed" ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --claim) [ $# -ge 2 ] || die_usage "--claim needs the issued token"; claim=$2; shift 2 ;;
+      --reason) [ $# -ge 2 ] && [ "$res" = missed ] || die_usage "--reason needs a missed result and a value"; reason=$2; shift 2 ;;
+      *) die_usage "unknown argument to checkin-result: $1" ;;
+    esac
+  done
+  [ -n "$claim" ] || die_usage "checkin-result needs --claim"
+  [ "$res" != missed ] || [ -n "$reason" ] || die_usage "checkin-result missed needs --reason"
+  cur=$("$JQ" -ce --arg token "$claim" '
+    .presence | select(.declared_epoch == .checkin.generation) | .checkin
+    | select(.status == "due" and .claim == $token)' "$STATE_FILE" 2>/dev/null) || {
+    printf 'presence.sh: no matching check-in is due\n' >&2; return 1; }
+  new=$("$JQ" -cn --argjson cur "$cur" --arg st "$res" --arg why "$reason" \
+    '$cur + {status:$st, reason:$why}') || { printf 'presence.sh: cannot record the check-in\n' >&2; return 1; }
+  if ! "$SESSION_STATE_SH" --cas ".presence.checkin=$new" --expect "$cur" >/dev/null 2>&1; then
+    printf 'presence.sh: the check-in changed while recording; nothing written\n' >&2
+    return 10
+  fi
+  printf 'long-away check-in recorded: %s.\n' "$res"
 }
 
 GEN_HELD=""
@@ -968,6 +1155,8 @@ case "$sub" in
   dialog-claim) cmd_dialog_claim ;;
   dialog-ready) cmd_dialog_ready "$@" ;;
   push-result) cmd_push_result "$@" ;;
+  checkin) cmd_checkin "$@" ;;
+  checkin-result) cmd_checkin_result "$@" ;;
   probe) cmd_probe ;;
   afk-parse) cmd_afk_parse "$@" ;;
   declared-epoch) cmd_declared_epoch ;;
