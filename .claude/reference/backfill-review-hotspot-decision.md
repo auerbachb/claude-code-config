@@ -27,7 +27,7 @@ The file documents one runner with two modes, and both modes run through the sam
 
 The churn is a feature arriving and settling, not competing edits. Range mode was added and finished in one evening (#2331, then #2357), and the two later range edits were one-line corrections. Nothing has touched the file since 2026-11-19. Outside range mode, the edits came from two separate features on the file's first day (the installer in #1955, the hardening pass in #1957), and each stayed in its own sections.
 
-The file is 4,094 words and 134 lines after this change. "Range mode" is the largest section at about 1,740 words, then "Capacity and fail-closed behavior" at about 490.
+The file is 4,105 words and 134 lines after this change. "Range mode" is the largest section at about 1,750 words, then "Capacity and fail-closed behavior" at about 490.
 
 Rejected alternatives:
 
@@ -41,11 +41,11 @@ The review compared the file with `backfill-review.sh` and `lib/backfill_review.
 
 - **Textless findings.** The file said a finding with no path or no text is `dropped: no file anchor or no text`. The runner drops only a bug with no path, as `dropped: no file anchor`. A bug with a path but no text is kept and filed with placeholder text, in both modes. The normalizer passes such a finding through, and both the per-PR and range paths of `backfill-review.sh` fill in "the reviewer flagged this location as a bug but gave no description".
 - **Why a row is `skipped`.** The ledger section said `skipped` means no usable merge commit. A row is also `skipped` when it reaches `--max-row-attempts`, with `skip_reason: gave up after N failed review attempts`. The "Capacity and fail-closed behavior" section already said so, so the two sections disagreed.
-- **When the range marker moves.** The "Start" paragraph said the marker is written "only after a verified run whose findings were all parsed and filed". That holds for a reviewed stretch. The uncovered-commit and net-empty-stretch writes, described later in the same section, also move it with no review. The paragraph now says so and points to them.
+- **When the range marker moves.** The "Start" paragraph said the marker is written "only after a verified run whose findings were all parsed and filed". That holds for a reviewed stretch. The uncovered-commit and net-empty-stretch writes, described later in the same section, also move it with no review. And "filed" covers only the bugs, since findings below bug severity are never filed. The paragraph now says both and points to the two writes.
 
 The runner's `--help` text repeated two of these, so it was corrected to match. It said rows run oldest merge first (they run fewest failed attempts first, then oldest merge). It said the marker advances only after a verified run, without the uncovered and net-empty exceptions. It also carried a sentence fragment, "a lowered bound yields", left over from an earlier edit, which now reads that a commit over a lowered bound is reviewed alone, in full. The `# catalog:` header of `tests/backfill-range-review.test.sh` said the suite checks an "oversized commit recorded partial". The suite asserts the opposite (no partial record), so the header was corrected and `scripts/docs/tests.md` regenerated from it.
 
-These corrections add 113 words to the reference. They change what the documents say, not how the code behaves.
+These corrections add 124 words to the reference. They change what the documents say, not how the code behaves.
 
 ## Contracts kept
 

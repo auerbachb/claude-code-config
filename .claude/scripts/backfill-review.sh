@@ -68,7 +68,7 @@
 #   in stretches bounded by distinct changed-file count per reviewer
 #   (CodeAnt 15, CodeRabbit 150; see the reference doc). Each stretch is one
 #   committed-range review; a reviewed stretch advances the marker only after
-#   a verified run whose findings were parsed and filed (the uncovered and
+#   a verified run whose findings were parsed and whose bugs were filed (the uncovered and
 #   net-empty cases below advance it with no review). Free reviewers only; no PR is
 #   opened, labelled or commented on, and the per-PR ledger is not read.
 #   --from SHA sets the start on a first run (no marker yet); without it the
@@ -967,7 +967,7 @@ fi
     done < <(jq -c '.[]' <<<"$BUGS")
     if [[ $ok -eq 0 ]]; then cleanup_worktree; summary range_filing_failed; exit 0; fi
 
-    # Marker last: only a verified run whose findings were all parsed and filed.
+    # Marker last: only a verified run whose findings were all parsed and bugs all filed.
     if ! range_marker_write "$cut" "$nfiles" "$bound" "$ch"; then
       cleanup_worktree; summary range_marker_write_failed; exit 5
     fi
