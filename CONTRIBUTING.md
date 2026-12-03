@@ -105,10 +105,11 @@ concurrently, ~202s under concurrent subagents — and it climbs from there. It 
 this on its first line of output, because silence from it is fixture construction, not a
 hang.
 
-Neither the runner nor CI bounds any suite today. **If you add a bound — in a runner, a CI
-job, or an ad-hoc invocation — keep it ≥420s for that suite.** A tighter bound does not
-detect a hang, it manufactures one: a ~240s alarm on a loaded machine is what produced a
-phantom hang report that parked real, already-correct work. The floor is enforced by
+CI sets no job timeout. The runner bounds every suite with its per-suite timeout, 900s by
+default (`HOOK_TEST_SUITE_TIMEOUT` overrides it). **If you lower that, or add any other
+bound — in a runner, a CI job, or an ad-hoc invocation — keep it ≥420s for that suite.**
+A tighter bound does not detect a hang, it manufactures one: a ~240s alarm on a loaded
+machine is what produced a phantom hang report that parked real, already-correct work. The floor is enforced by
 [`checkpoint-handoff-slow-bound.test.sh`](.claude/scripts/tests/checkpoint-handoff-slow-bound.test.sh).
 
 **Compact mode (`--json`)** — both runners also emit the one-line result contract from

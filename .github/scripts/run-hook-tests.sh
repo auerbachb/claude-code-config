@@ -34,11 +34,17 @@
 #   bash .github/scripts/run-hook-tests.sh --list               # print the suites it would run, no run
 #   bash .github/scripts/run-hook-tests.sh --help
 #
+# --list prints one "<pool|serial> <path>" line per suite; with --json it prints one
+# {"pool":[...],"serial":[...]} object instead. Once the arguments and any shard split are valid it
+# exits 0, even when discovery found nothing; only a failed JSON render exits 2.
+#
 # --shard i/n (issue #2207): the pool and the serial group (after --only-file) are each split by
 # weight: suites in descending weight go greedily to the currently lightest shard. Weights come
 # from .github/hook-test-weights.tsv (override: HOOK_TEST_WEIGHTS_FILE; an absent or empty file
-# gives every suite the same default weight). The n shards together run each selected suite
-# exactly once. --shard 1/1 is the default and keeps discovery order.
+# gives every suite the same default weight, and a suite missing from the file gets the file's
+# median weight). The n shards together run each selected suite exactly once. --shard 1/1 is the
+# default, keeps discovery order and never reads the weights file. With n > 1 a weights path that
+# exists but is not a readable regular file is a usage error, and so is a split that loses a suite.
 #
 # --timing-file <path> (issue #2207): writes one <seconds><TAB><pool|serial><TAB><path> row per
 # suite. Advisory: it never changes the exit status and is not written by --list.
@@ -51,13 +57,15 @@
 # An unreadable file is a usage error (exit 2), never a silent full or empty run.
 #
 # Parallel pool (issue #2176): selected suites run side by side, at most --jobs at a time
-# (default: the CPU count; HOOK_TEST_JOBS overrides, --jobs wins). Each suite gets its own
-# $TMPDIR under this run's work directory, its own captured output, and a per-suite
+# (default: the CPU count, or 2 when it cannot be read; HOOK_TEST_JOBS overrides, --jobs
+# wins). Each suite gets its own $TMPDIR under this run's work directory, its own captured
+# output, and a per-suite
 # timeout (HOOK_TEST_SUITE_TIMEOUT seconds, default 900). A suite that exceeds the timeout
 # has its whole process group killed and is reported as failed (rc 124). Every selected
 # suite runs exactly once. Suites listed in SERIAL_GROUP below cannot share the machine
-# with other suites; they run after the pool, one at a time. Output is reported in
-# discovery order, so the log and --json are the same shape whatever the concurrency.
+# with other suites; they run after the pool, one at a time. Output is reported in a fixed
+# order whatever the concurrency: discovery order, or under --shard with n > 1 this shard's pool
+# suites then its serial suites, each sorted with LC_ALL=C.
 #
 # --json (issue #782): emits the compact result contract from
 # .claude/reference/compact-result-contract.md as the ONLY thing on stdout:
@@ -65,6 +73,9 @@
 #   {"ok":false,"failed_tests":[".claude/scripts/tests/foo.test.sh"],
 #    "relevant_error":"foo.test.sh: FAIL: expects exit 3","log_path":"/tmp/run-hook-tests-....log",
 #    "total":94,"failed":1}
+#
+# With --only-file the object also carries "selection" (the selector's reason), "discovered"
+# and "skipped". "total" counts the suites this invocation ran (one shard's share under --shard).
 #
 # Compact mode silences PASSING suites — that is where the savings are. Failing
 # suites still print their captured output IN FULL, on stderr, because a failing
@@ -75,11 +86,17 @@
 # Log location: $RUN_TESTS_LOG_DIR, else $RUNNER_TEMP (GitHub Actions), else $TMPDIR, else /tmp.
 #
 # Exit codes:
-#   0  every discovered suite passed
-#   1  one or more suites failed (including a suite killed by the per-suite timeout)
-#   2  usage error (unknown flag, bad --jobs / HOOK_TEST_JOBS / HOOK_TEST_SUITE_TIMEOUT,
-#      or an unreadable --only-file)
+#   0  every suite this invocation ran passed (an empty selection runs none and exits 0)
+#   1  one or more suites failed (including a suite killed by the per-suite timeout, and a
+#      suite that failed its bash -n check); also when the script cannot cd to the repo root
+#   2  usage error (unknown flag, a flag missing its value, bad --jobs / HOOK_TEST_JOBS /
+#      HOOK_TEST_SUITE_TIMEOUT / --shard, an empty --timing-file path, an unreadable --only-file
+#      or one without the selector's '# reason:' header), an unusable weights file or a lost
+#      suite under --shard with n > 1, or a --list --json render failure
 #   3  discovery found no suites — a glob is broken (issue #681); never a silent green
+#  70  internal failure: --help extraction printed nothing, the work directory could not be
+#      created, or a suite could not be started
+#  130 / 143  interrupted (INT / TERM); suites still running are killed first
 #
 # Not `set -e`: the loop deliberately runs every suite and aggregates failures
 # so one red test does not hide the rest. The final check is the exit gate.
@@ -224,9 +241,9 @@ SUITE_TIMEOUT="${HOOK_TEST_SUITE_TIMEOUT:-900}"
 is_positive_int "$SUITE_TIMEOUT" || { echo "::error::run-hook-tests.sh: HOOK_TEST_SUITE_TIMEOUT must be a positive integer of seconds: $SUITE_TIMEOUT" >&2; exit 2; }
 
 # --shard i/n (issue #2207): run only shard i of n. Default 1/1 is the whole selection in
-# discovery order, exactly as before. For n > 1 the selected suites (pool and serial alike) are
-# sorted with LC_ALL=C and shard i takes every n-th entry starting at position i, so the shards
-# partition the selection: each suite runs in exactly one shard.
+# discovery order, exactly as before. For n > 1 the pool and the serial group are each split by
+# weight (weighted_slice, below): heaviest suite first, each to the currently lightest shard. The
+# shards partition the selection: each suite runs in exactly one shard.
 SHARD_I=1
 SHARD_N=1
 if [ "$SHARD_GIVEN" -eq 1 ]; then
@@ -342,7 +359,8 @@ on_signal() {
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
-# Discovery. SUITE_PATH is indexed by slot (the selected-suite position, in discovery order).
+# Discovery. SUITE_PATH is indexed by slot (the selected-suite position: discovery order, or
+# under --shard with n > 1 this shard's sorted pool suites then its sorted serial suites).
 discovered=0
 skipped=0
 n=0
