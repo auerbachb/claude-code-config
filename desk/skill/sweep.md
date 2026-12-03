@@ -43,7 +43,7 @@ After the card for an `eod` event's sweep (never a typed `sweep`), including the
 if [ "$(TZ=America/New_York date +%u)" = 5 ]; then echo "offer=report"; else echo "offer=none"; fi
 ```
 
-- **`offer=report`** → one more line under the card: `It's Friday: say report for this week's attention report.` The `eod` event comes once a day and a typed `sweep` never offers, so the offer comes once a week. When the operator says `report`, the router loads `attention.md` (`SKILL.md`, "Replies the operator types").
+- **`offer=report`** → one more line under the card: `It's Friday: say report for this week's attention report.` The `eod` event comes once a day and a typed `sweep` never offers, so the offer comes once a week. Add `Say “review stoppages” for the private seven-day stoppage review.` When the operator says `report`, the router loads `attention.md` (`SKILL.md`, "Replies the operator types").
 - **`offer=none`** → nothing more.
 
 ## `export`

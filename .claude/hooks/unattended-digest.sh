@@ -215,6 +215,13 @@ else
   fi
 fi
 
+# A live away window's midpoint check-in (issue #2295). Silent until it is due.
+# A lost Monitor is noticed here, on the next prompt, instead of never.
+if [ "$probe" = none ] && [ "$have_state" -eq 1 ]; then
+  notice=$("$PRESENCE_SH" checkin 2>/dev/null) || notice=""
+  [ -z "$notice" ] || add "LONG-AWAY CHECK-IN (presence-windows.md, issue #2295): $notice"
+fi
+
 [ -n "$ctx" ] || exit 0
 # On stdin, not --arg: a long digest must not hit the argument-size limit. Print first; only a
 # successful print is followed by the record of what was shown in full (a kill before it repeats the
