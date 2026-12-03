@@ -11,7 +11,7 @@
 .claude/scripts/dirty-main-guard.sh --quarantine  # preserve + reset
 ```
 
-`--check` reports `dirty:` for uncommitted tracked changes or unpushed commits on root main. Untracked files never block. The guard no-ops on worktrees and feature branches.
+`--check` reports `dirty:` for uncommitted tracked changes or unpushed commits on root main. Untracked files never block. A linked worktree resolves to its root checkout. The guard skips a root checked out on another branch.
 
 `--quarantine` preserves tracked changes and unpushed commits in `recovery/dirty-main-YYYYMMDD-HHMMSS` before resetting main to `origin/main`. Untracked files stay put. See `.claude/reference/dirty-main-guard.md` and `dirty-main-guard.sh --help`.
 
