@@ -185,7 +185,9 @@ log_event() {
 report_leftovers() (
   local projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
   local sweep="${SCRIPT_PATH%/*}/leftover-task-sweep.sh" session_dir notice scratch="" remaining
-  local deadline=$((SECONDS + 2)) # The full Stop hook has a five-second budget.
+  # The registered Stop timeout includes this scan’s two seconds, bounded-run's
+  # five seconds of worst-case termination/reaping, and the watch check itself.
+  local deadline=$((SECONDS + 2))
   # Never turn an untrusted session id into a path, or inspect a sibling session.
   if [[ "$RUNTIME_SESSION_ID" != "$SESSION_ID" || "$SESSION_ID" == "." || "$SESSION_ID" == ".." ]]; then
     echo "LEFTOVER TASKS UNKNOWN: cannot locate this session's transcripts."

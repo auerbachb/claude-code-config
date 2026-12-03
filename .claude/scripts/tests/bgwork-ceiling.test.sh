@@ -243,6 +243,12 @@ CLAUDE_BGCEILING_TICK_STALE_SECONDS=0086400 "$SCRIPT" --check --session "$SID2" 
 [[ -f "$CLAUDE_BGWORK_MARKER_DIR/claude-bgceiling-ticked-$SID2" ]] && fail "--clear must remove the tick marker"
 ok "--tick stamps liveness; --check exits 3 and --status reports a lapsed watch"
 
+# Keep the prior five-second watch budget after a two-second sweep and the
+# two-second TERM grace plus three-second bounded reap in bounded-run.sh.
+jq -e '[.hooks.Stop[].hooks[] | select(.command | endswith("/bgwork-ceiling-guard.sh")) | .timeout]
+       | length == 1 and .[0] >= (5 + 2 + 2 + 3)' "$REPO_ROOT/global-settings.json" >/dev/null ||
+  fail "registered Stop timeout must cover the watch plus sweep and bounded-reap budgets"
+
 # End-of-run advisories must reach Stop without changing the ceiling decision.
 # The sweep reads an actual transcript and real process table; only lsof is stubbed.
 (
