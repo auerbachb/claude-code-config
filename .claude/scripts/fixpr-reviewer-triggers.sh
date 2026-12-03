@@ -256,7 +256,7 @@ if [[ "$TRIGGER_MODE" == "legacy" ]]; then
   bugbot_cap_over() {   # exit 0 only on a validated `over`
     local rate rc=0
     if [[ -z "$REVIEW_DAILY_CAP_SH" ]]; then
-      echo "[REVIEWERS] DEGRADED: review-daily-cap.sh not found (checked all three paths) — BugBot daily cap unknown, posting"
+      echo "[REVIEWERS] DEGRADED: review-daily-cap.sh not found (checked all three paths) — BugBot daily cap unknown, no cap skip (the owner-approval check still decides)"
       return 1
     fi
     rate=$("$REVIEW_DAILY_CAP_SH" bugbot --rate 2>/dev/null) || rate=0
@@ -266,7 +266,7 @@ if [[ "$TRIGGER_MODE" == "legacy" ]]; then
       return 0
     fi
     [[ "$(jq -r '.status // ""' <<<"$BUGBOT_CAP_JSON" 2>/dev/null)" == "ok" ]] \
-      || echo "[REVIEWERS] BugBot daily cap unknown (rc=$rc) — posting; the vendor cap stays the hard stop"
+      || echo "[REVIEWERS] BugBot daily cap unknown (rc=$rc) — no cap skip (the owner-approval check still decides; the vendor cap stays the hard stop)"
     return 1
   }
   if [[ -n "$BUGBOT_TIER_SH" ]] && TIER_RESULT=$("$BUGBOT_TIER_SH" "$PR_NUMBER" --repo "$REPO_FULL" --why 2>/dev/null); then
