@@ -12,13 +12,13 @@ Helper (first one that exists): `~/.claude/skills-worktree/.claude/scripts/issue
 
 ```bash
 CLAIM=<the helper path>
-"$CLAIM" N --check      # mine / free / stale on an open issue: go on. claimed / unknown: STOP. A closed issue is not startable: no claim is `unknown` (exit 4). A stale marker on a closed issue still prints `stale` (exit 0) as a holder receipt; `--claim` refuses that takeover (`unknown`, exit 4) and writes nothing, so do not start.
+"$CLAIM" N --check      # mine / unclaimed / stale on an open issue: go on. claimed: STOP (exit 1). unknown: STOP, fail closed (exit 3 or 4). Default output is one verdict word; pass --json to read .holder. A closed issue is not startable: no claim is `unknown` (exit 4). A stale marker on a closed issue still prints `stale` (exit 0) as a holder receipt; `--claim` refuses that takeover (`unknown`, exit 4) and writes nothing, so do not start.
 "$CLAIM" N --claim --provider <codex|cursor|antigravity|...> --device <machine nickname>
 "$CLAIM" N --renew      # long work: at each phase change and before waiting on review or CI
 "$CLAIM" N --release    # on merge, close or abandon
 ```
 
-Planning a batch? Claim the whole batch up front with the sibling in the same folder, `issue-claim-batch.sh`: `"$(dirname "$CLAIM")/issue-claim-batch.sh" --claim N N N --provider <...> --device <...>` prints one JSON line per issue. Work only the issues that come back `mine`; drop the rest from your plan, naming the holder. `--release N` drops an issue you will not do. `--check` is only a planning screen (it reads the `in-progress` label index, so a claim whose label was lost can look free, and a missing or closed issue comes back `unknown`); only `--claim` is authoritative. No batch helper next to `issue-claim.sh`? Claim each issue one at a time with `issue-claim.sh`. Keep each claim's `holder` from the JSON and pass it as `--holder` when you renew or release.
+Planning a batch? Claim the whole batch up front with the sibling in the same folder, `issue-claim-batch.sh`: `"$(dirname "$CLAIM")/issue-claim-batch.sh" --claim N N N --provider <...> --device <...>` prints one JSON line per issue. Work only the issues that come back `mine`; drop the rest from your plan, naming the holder. `--release N` drops an issue you will not do. `--check` is only a planning screen (it reads the `in-progress` label index, so a claim whose label was lost can look free, and a missing or closed issue comes back `unknown`); only `--claim` is authoritative. No batch helper next to `issue-claim.sh`? Claim each issue one at a time with `issue-claim.sh`. To release one of those claims, confirm `--check --json` is `mine`, then `--release --expect-claim-id` with that object's `claim_comment_id`. A bare `--release` is account-scoped, not holder-scoped. Keep each claim's `holder` from the JSON and pass it as `--holder` when you renew or release.
 
 No helper installed (for example a cloud sandbox)? Use plain `gh`. This writes the same claim, and the helper reads it:
 
@@ -30,12 +30,12 @@ gh issue edit N --add-label in-progress --add-assignee @me
 gh api repos/{owner}/{repo}/issues/N/comments -f body="🔒 Claimed by \`$ME\` for active work. Held by <agent> on device <nickname>. It will be released when this issue's PR merges or when the issue closes; it becomes stale if not renewed within 4h.
 
 <!-- claude-claim: {\"holder\":\"$HOLDER\",\"login\":\"$ME\",\"since\":\"$NOW\",\"provider\":\"<agent>\",\"device\":\"<nickname>\"} -->"
-gh api --paginate repos/{owner}/{repo}/issues/N/comments --jq '.[] | [.id, .created_at, .body] | @tsv'   # re-read every page: an earlier live claim by another holder (equal times: lower id wins)? Delete your own comment (keep its id from the POST) and STOP. Unreadable? Same.
+gh api --paginate repos/{owner}/{repo}/issues/N/comments --jq '.[] | [.id, .created_at, .body] | @tsv'   # re-read every page. Proceed only if yours is the sole live holder. If any other live holder is visible, earlier or later, or the read fails, delete your own comment by its POST id and STOP. Concurrent fallback writers may both withdraw. The helper reads the newest marker (highest id on a timestamp tie).
 # Release: delete every claim comment you posted for this holder (a refreshed claim leaves two), then:
 gh issue edit N --remove-label in-progress --remove-assignee @me
 ```
 
-A fallback claim has no in-place renewal: each claim comment expires 4 hours after it is posted, and a newer one from the same holder restarts that clock. If you are still working, first re-read the issue and its comments: if it is closed, someone else's claim is newer, or the read fails, STOP; otherwise post a fresh claim comment. The state screen cannot stop the issue closing after you read it: if it closes while you work, release the claim.
+A fallback claim has no in-place renewal: each claim comment expires 4 hours after it is posted, and a newer one from the same holder restarts that clock. Four hours is the default; `CLAIM_STALE_HOURS` overrides it. If you are still working, first re-read the issue and its comments: if it is closed, someone else's claim is newer, or the read fails, STOP; otherwise post a fresh claim comment. The state screen cannot stop the issue closing after you read it: if it closes while you work, release the claim.
 
 Working across worktrees? A claim made with the default holder belongs to the checkout it was made in, so a later `gh pr create` from another worktree can be blocked by your own claim. Claim with an explicit `--holder` before you create the worktree and keep that holder. Run the claim as its own command, never in the same command as `git worktree add`, `git checkout -b` or `gh pr create`: the guard checks the whole command before any of it runs. If the guard says your own claim may not be visible from this checkout, rerun the command with the `export CLAUDE_CLAIM_HOLDER='...' && ` prefix it prints, but only if you made that claim. Never copy a holder from the GitHub marker.
 

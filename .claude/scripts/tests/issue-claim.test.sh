@@ -1864,6 +1864,8 @@ FB_BODY="🔒 Claimed by \`alice\` for active work. Held by codex on device fixt
 <!-- claude-claim: {\"holder\":\"codex-1700000000\",\"login\":\"alice\",\"since\":\"$FB_NOW\",\"provider\":\"codex\",\"device\":\"fixture-box\"} -->"
 check_contains "recipe: block carries the marker shape" '<!-- claude-claim: {\"holder\":\"$HOLDER\",\"login\":\"$ME\",\"since\":\"$NOW\",\"provider\":\"<agent>\",\"device\":\"<nickname>\"} -->' "$BLOCK_TEXT"
 check_contains "recipe: block carries the notice sentence" 'for active work. Held by <agent> on device <nickname>.' "$BLOCK_TEXT"
+check_contains "recipe: fallback yields to every visible live competitor" "any other live holder is visible, earlier or later" "$BLOCK_TEXT"
+check_contains "recipe: helper order is explicit" "newest marker (highest id on a timestamp tie)" "$BLOCK_TEXT"
 jq -n --arg b "$FB_BODY" --arg t "$FB_NOW" '[{id: 7001, user: {login: "alice"}, created_at: $t, body: $b}]' > "$STATE/comments.json"
 printf 'in-progress\n' > "$STATE/labels"
 printf 'alice\n' > "$STATE/assignees"
