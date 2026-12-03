@@ -33,8 +33,9 @@ class Browser(unittest.TestCase):
             with self.assertRaises(ValueError):
                 browser.validate(doc, 'fixture', email, now)
         doc['rows'][0]['used_pct'] = None
-        with self.assertRaises(ValueError):
-            browser.validate(doc, 'fixture', '', 1000)
+        # The matching email clears the identity check, so only the null usage can reject it.
+        with self.assertRaisesRegex(ValueError, r'^missing_usage$'):
+            browser.validate(doc, 'fixture', 'fixture@example.com', 1000)
 
     def test_cursor_email_optional_but_never_loosened_otherwise(self):
         """#1870: only Cursor may omit the email; it is then unverified. Claude and bad emails stay rejected."""

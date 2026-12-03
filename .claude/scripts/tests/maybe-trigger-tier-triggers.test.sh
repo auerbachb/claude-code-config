@@ -404,6 +404,14 @@ export FIXTURE_HEAD="$HEAD2" FIXTURE_ROUNDS=5
 checks success 7200
 run
 check_eq "a new push is eligible again: one more request, to the free reviewer (#2257)" "@codeant-ai review;@coderabbitai review;" "$(posted)"
+# A new, cadence-due CR round on that HEAD (not a duplicate poll tick) reaches the
+# recorded-HEAD branch: the request there went to CodeRabbit, so its line must name
+# no reviewer.
+export FIXTURE_ROUNDS=7
+run
+check_eq "same HEAD after a CodeRabbit request: still one request each" "@codeant-ai review;@coderabbitai review;" "$(posted)"
+check_eq "  stderr says a request was already posted (#2730)" "1" "$(grep -cF 'a review request was already posted for this HEAD (#2195)' <<<"$ERR")"
+check_eq "  stderr names no reviewer it may not have asked (#2730)" "0" "$(grep -c 'codeant-ai review already' <<<"$ERR")"
 export FIXTURE_HEAD="$HEAD"
 
 echo
