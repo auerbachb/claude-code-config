@@ -94,7 +94,7 @@ read_antigravity_backend() { # <label>
 # opens the controlling terminal itself and only when this process's stdin is a terminal, so an
 # agent's pipe-backed shell fails fast with terminal_unavailable instead of waiting on nobody.
 read_antigravity_terminal() { # <label>
-  local label="$1" obs agy result status error_class reason next_step candidate started waited
+  local label="$1" obs agy result status error_class reason next_step candidate started waited frozen
   obs="$(antigravity_observation_file)"
   if ! command -v python3 >/dev/null 2>&1 || [[ ! -r "$SELF_DIR/lib/quotas-antigravity.py" ]]; then
     set_outcome unreadable terminal reader_unavailable
@@ -109,11 +109,14 @@ read_antigravity_terminal() { # <label>
   # The capture time is when this session starts (NOW predates earlier accounts and the backend
   # attempt), keeping AI_QUOTAS_NOW as the test clock.
   started="${AI_QUOTAS_NOW:-}"
-  [[ "$started" =~ ^[0-9]+$ ]] || started="$(date +%s)"   # a malformed override is ignored, as for NOW
+  frozen=1
+  [[ "$started" =~ ^[0-9]+$ ]] || { started="$(date +%s)"; frozen=0; }   # a malformed override is ignored, as for NOW
   waited=$SECONDS
   result="$(python3 -I "$SELF_DIR/lib/quotas-antigravity.py" terminal "${agy:-agy-not-found}" "$started" "$obs" 2>/dev/null || true)"
   # The session can take minutes; the stale and reset checks that follow must use the time it ended.
-  NOW=$(( started + SECONDS - waited ))
+  # An AI_QUOTAS_NOW override is the whole run's clock: adding real seconds to it would move the
+  # countdowns, the history ts and the live/saved cut-off by however long the session took (#2524).
+  [[ "$frozen" -eq 1 ]] || NOW=$(( started + SECONDS - waited ))
   status="$(printf '%s' "$result" | jq -r '.status // "unreadable"' 2>/dev/null || echo unreadable)"
   if [[ "$status" == ok ]]; then
     # The figures just read are what the rows show; the earlier backend failure is already in the outcomes.
