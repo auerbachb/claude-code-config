@@ -61,7 +61,7 @@ class Browser(unittest.TestCase):
                 browser.validate(doc, 'fixture', 'fixture@example.com', 1000, 'claude')
 
     def test_verified_only_when_a_supplied_email_matched_a_known_expected_one(self):
-        """#1870: identity_verified is never claimed for a non-ok status or an unchecked email."""
+        """#1870: a Cursor identity_verified is True only when a supplied email matched a known expected one, whatever the status."""
         ok = browser.validate(observation(), 'fixture', 'fixture@example.com', 1000)
         self.assertIs(ok['identity_verified'], True)
         # No known expected email to compare against: nothing was matched.
@@ -375,7 +375,7 @@ class Browser(unittest.TestCase):
             self.assertEqual(err.getvalue(),'')
 
     def test_claude_organization_binding_and_provider_only_read(self):
-        """A Claude observation may verify identity by organization ID (#2337); Cursor's schema stays exact."""
+        """A Claude observation's organization ID is an extra check on the required email, never a substitute (#2337); Cursor's schema stays exact."""
         org = '6f1c2a4e-0d3b-4c5e-9a7b-123456789abc'
         other = '0a0a0a0a-0b0b-4c0c-8d0d-e1e1e1e1e1e1'
 
