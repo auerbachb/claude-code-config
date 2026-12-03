@@ -34,7 +34,7 @@ The file describes one decision, the order in which it is made, and what happens
 
 The churn comes from separate features that each touched their own section, not from competing edits to the same lines. Two sections took edits from more than one feature. "Verified live" took #2365's closing rule after the #2186/#2211 pair. "The ledger" took four PRs, but each edit was a single line, and three of them extended the same exit-code list.
 
-The file is 2,703 words and 143 lines after this change. The largest section, "What counts as a verdict on HEAD", is about 380 words.
+The file is 2,749 words and 143 lines after this change. The largest section, "What counts as a verdict on HEAD", is about 380 words.
 
 Rejected alternatives:
 
@@ -44,13 +44,14 @@ Rejected alternatives:
 
 ## The corrections made here
 
-The review compared the file with `no-review-override.sh` on `origin/main` at `3ec07095` and found three statements that no longer matched. Each was corrected in place:
+The review compared the file with `no-review-override.sh` on `origin/main` at `3ec07095` and found four statements that no longer matched. Each was corrected in place:
 
 - **Verdict inventory.** The file said a `COMMENTED` review always counts. The script counts one only when its body still has text after HTML comments are stripped. The file said an inline comment counts when `commit_id` *or* `original_commit_id` names HEAD. The script requires both, falling back to `commit_id` when `original_commit_id` is absent, and counts top-level comments only.
 - **Refusal notice.** The file said a same-second notice never counts. That holds only for a notice that does not name HEAD. A notice that names HEAD counts up to 60 seconds before the run start, and the same second is included.
 - **Gate output.** The `reason` list left out `no_reviewer_available_until <ISO>`. That reason applies the override at once, from a request skip recorded for the current HEAD that still holds (Issue #2256). The skip rules stay in `review-request-timing.md`, and the file now links to them.
+- **Helper failures.** The file said any helper failure leaves `missing[]` untouched. That holds for a missing apply library or a failed or unparseable `no-review-override.sh` run. A failed `review-availability.sh` call (`record`, `observe` or `check-skip`) only disables the immediate request skip; the window path still runs, so the override can still apply once the window elapses (CodeAnt nitpick on PR #2717).
 
-These corrections add 100 words. They change what the file says, not how the code behaves.
+These corrections add 146 words. They change what the file says, not how the code behaves.
 
 ## Contracts kept
 
