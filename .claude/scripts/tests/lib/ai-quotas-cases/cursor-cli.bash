@@ -10,6 +10,19 @@ CLI_TOKEN="$(b64url '{"alg":"none","typ":"JWT"}').$(b64url '{"sub":"cli-fixture"
 CLI_REFRESH="REFRESH-SENTINEL-NOT-A-TOKEN"
 CLI_LABEL="cursor-cli@example.com"
 
+# The installation-state cases own both CLI names. Keep the reader's fakes and
+# its ordinary command-line dependencies, without falling through to an actual
+# Agent installation after a case removes its temporary executable.
+cursor_tools="$TMP/cursor-cli-tools"
+mkdir -p "$cursor_tools" || exit 1
+for utility in awk base64 basename bash cat chmod cp cut date dirname env find grep head id jq \
+    ln ls mkdir mktemp mv od openssl perl ps python3 readlink rm sed sh shasum sleep sort sqlite3 \
+    stat tail touch tr uname wc; do
+  utility_path=$(type -P "$utility") || continue
+  ln -s "$utility_path" "$cursor_tools/$utility" || exit 1
+done
+export PATH="$BIN:$cursor_tools"
+
 # The signed-out cases below are about a machine that HAS the Agent CLI. A stub keeps
 # them independent of whether the host does.
 printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
@@ -93,16 +106,12 @@ assert_no_cli_leak "a signed-out cli read leaks nothing"
 # --- no Agent CLI installed, no Keychain item, no file: a standing condition --
 
 rm -f "$BIN/agent"
-if command -v agent >/dev/null 2>&1 || command -v cursor-agent >/dev/null 2>&1; then
-  echo "SKIP: a real agent is on PATH; the not-installed case needs a host without one"
-else
-  seed_cli_only
-  run --json
-  check_eq "$(rows_for "$CLI_LABEL")" "needs-login" "no Agent CLI and no login is still needs-login"
-  check_eq "$(jq -r 'select(.source == "cli") | .error_class' "$CASE_HOME/.claude/ai-quotas-history.outcomes.jsonl")" "cli_not_installed"     "a machine without the Agent CLI records the standing class"
-  for _ in 1 2 3; do run --json; done
-  check_eq "$(printf '%s' "$DOC" | jq -r '[.recommendations[]? | select(.source == "cli")] | length')" "0"     "a standing not-installed condition never becomes a source-failed recommendation"
-fi
+seed_cli_only
+run --json
+check_eq "$(rows_for "$CLI_LABEL")" "needs-login" "no Agent CLI and no login is still needs-login"
+check_eq "$(jq -r 'select(.source == "cli") | .error_class' "$CASE_HOME/.claude/ai-quotas-history.outcomes.jsonl")" "cli_not_installed"     "a machine without the Agent CLI records the standing class"
+for _ in 1 2 3; do run --json; done
+check_eq "$(printf '%s' "$DOC" | jq -r '[.recommendations[]? | select(.source == "cli")] | length')" "0"     "a standing not-installed condition never becomes a source-failed recommendation"
 printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
 chmod +x "$BIN/agent"
 
