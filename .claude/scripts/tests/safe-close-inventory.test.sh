@@ -432,6 +432,55 @@ ok "with both origin/main and origin/master and no origin/HEAD, main is not exem
 unset STUB_CALL_LOG
 echo '{}' > "$STATE"
 
+# ---- 13b. a finished subagent's background task still running is keeps_running (issue #2278)
+SDIR="$HOME/.claude/projects/proj/$SESSION"
+mkdir -p "$SDIR/subagents" "$TMP/tasks-root/proj/$SESSION/tasks"
+TFILE="$TMP/tasks-root/proj/$SESSION/tasks/bleft001.output"
+: > "$TFILE"
+sleep 300 >> "$TFILE" 2>&1 &
+LEFT_PID=$!
+python3 - "$SDIR/subagents/agent-a1234567.jsonl" "$TFILE" <<'PY'
+import json, sys
+path, out = sys.argv[1], sys.argv[2]
+rows = [
+    {"message": {"content": [{"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "sleep 300", "run_in_background": True}}]}},
+    {"message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "Command running in background with ID: bleft001. Output is being written to: %s. You will be notified." % out}]}},
+]
+with open(path, "w", encoding="utf-8") as handle:
+    for row in rows:
+        handle.write(json.dumps(row) + "\n")
+PY
+printf '%s\n' "$TFILE $LEFT_PID" > "$TMP/lsof-map"
+cat > "$TMP/stub-lsof" <<'EOF'
+#!/usr/bin/env bash
+[[ -n "${STUB_LSOF_FAIL:-}" ]] && { echo "lsof: stub failure" >&2; exit 1; }
+while [[ $# -gt 0 && $1 != -- ]]; do shift; done; shift
+rc=1
+for f in "$@"; do
+  while read -r file pid; do
+    if [[ "$file" == "$f" ]]; then printf 'p%s\nn%s\n' "$pid" "$f"; rc=0; fi
+  done < "$STUB_LSOF_MAP"
+done
+exit $rc
+EOF
+chmod +x "$TMP/stub-lsof"
+export LEFTOVER_TASK_SWEEP_PROJECTS_ROOT="$HOME/.claude/projects" LEFTOVER_TASK_SWEEP_TASK_ROOT="$TMP/tasks-root"
+export LEFTOVER_TASK_SWEEP_LSOF="$TMP/stub-lsof" STUB_LSOF_MAP="$TMP/lsof-map"
+printf '%s\n' '{"finished":false}' > "$SDIR/subagents/agent-a1234567.meta.json"
+OUT="$(run)"
+[[ "$(jqr '[.items[]|select(.category=="leftover_processes")]|length')" == 0 ]] || { echo "$OUT" >&2; fail "a running subagent's task was reported as leftover"; }
+printf '%s\n' '{"finished":true}' > "$SDIR/subagents/agent-a1234567.meta.json"
+OUT="$(run)"; rc=$?
+[[ $rc == 1 && "$(jqr '[.items[]|select(.category=="leftover_processes" and .consequence=="keeps_running" and .ref.task_id=="bleft001")]|length')" == 1 ]] \
+  || { jq -c '.categories.leftover_processes, [.items[] | select(.category == "leftover_processes")]' <<<"$OUT" >&2; fail "a finished subagent's leftover task was not keeps_running (rc=$rc)"; }
+kill -0 "$LEFT_PID" 2>/dev/null || fail "the inventory signalled the leftover process"
+OUT="$(STUB_LSOF_FAIL=1 run)"
+[[ "$(jqr .categories.leftover_processes.status)" == unknown ]] || { echo "$OUT" >&2; fail "an lsof failure was not unknown"; }
+kill "$LEFT_PID" 2>/dev/null
+rm -rf "$SDIR"
+unset LEFTOVER_TASK_SWEEP_PROJECTS_ROOT LEFTOVER_TASK_SWEEP_TASK_ROOT LEFTOVER_TASK_SWEEP_LSOF STUB_LSOF_MAP
+ok "a finished subagent's running background task is keeps_running; an unreadable check is unknown"
+
 # ---- 14. usage ---------------------------------------------------------------------------------
 help_out="$("$SCRIPT" --help)"
 grep -q 'safe-close-inventory.sh' <<<"$help_out" || fail "--help missing"

@@ -141,6 +141,7 @@ CEILING_SH="$(resolve_script bgwork-ceiling.sh)" || CEILING_SH=""
 HANDOFF_SH="$(resolve_script handoff-state.sh)" || HANDOFF_SH=""
 CLAIM_SH="$(resolve_script issue-claim.sh)" || CLAIM_SH=""
 GATE_SH="$(resolve_script merge-gate.sh)" || GATE_SH=""
+LEFTOVER_SH="$(resolve_script leftover-task-sweep.sh)" || LEFTOVER_SH=""
 
 # ---- accumulators (JSON held in shell variables; no temp files) -----------------
 ITEMS='[]'
@@ -701,6 +702,32 @@ if [[ -n "$SCRATCH" ]]; then
     fi
     cat_ok scratchpad
   fi
+fi
+
+# ---- 8. leftover processes of finished subagents (issue #2278) -----------------------
+# A background Bash task a finished subagent started, still running: its
+# transcript names the task's output file, and lsof shows who holds it.
+if [[ -z "$SESSION_ID" ]] || ! [[ "$SESSION_ID" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  cat_unknown leftover_processes "no session id: this thread's subagent transcripts cannot be found"
+elif [[ -z "$LEFTOVER_SH" ]]; then
+  cat_unknown leftover_processes "leftover-task-sweep.sh not found"
+else
+  for sdir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$SESSION_ID"; do
+    [[ -d "$sdir/subagents" ]] || continue
+    if ! lout="$("$LEFTOVER_SH" --report --json --finished-only --session-dir "$sdir" 2>/dev/null)" \
+      || ! jq -e '.ok == true and (.tasks | type == "array")' >/dev/null 2>&1 <<<"$lout"; then
+      cat_unknown leftover_processes "could not check the finished subagents' background tasks in $sdir"
+      continue
+    fi
+    while IFS= read -r row; do
+      [[ -n "$row" ]] || continue
+      add_item leftover_processes "leftover:$(jq -r '.task_id' <<<"$row")" \
+        "$(jq -r '"background task \(.task_id) of finished \(.agent) is still running (pid \(.holders | map(.pid | tostring) | join(", ")))"' <<<"$row")" \
+        keeps_running "its subagent has ended; leftover-task-sweep.sh --stop --agent-transcript stops it" \
+        "$(jq -c '{kind:"leftover_process",task_id:.task_id,agent:.agent,output_file:.output_file,transcript:.transcript,pids:[.holders[].pid]}' <<<"$row")"
+    done < <(jq -c '.tasks[]' <<<"$lout")
+  done
+  cat_ok leftover_processes
 fi
 
 # ---- agent checks (facts only the harness can see) -------------------------------------
