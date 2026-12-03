@@ -104,12 +104,17 @@ class PublisherTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(other)], check=True)
         nested = repo / "nested"
         nested.mkdir()
-        (self.config / "config.toml").write_text("".join(
+        (nested / "CLAUDE.md").write_text("CLAUDE_ONLY_FIXTURE_7491")
+        (repo / "AGENTS.md").write_text("CODEX_RULE_FIXTURE_7491")
+        (self.config / "config.toml").write_text('project_doc_fallback_filenames = ["CLAUDE.md"]\n' + "".join(
             "[projects." + json.dumps(str(d)) + ']\ntrust_level = "trusted"\n'
             for d in (repo, linked, other)))
         def names(cwd, *profile):
             result = subprocess.run(["codex", *profile, "debug", "prompt-input", "Hello"],
                                     env=self.env, cwd=cwd, check=True, capture_output=True, text=True, timeout=45)
+            if cwd == nested:
+                self.assertIn("CODEX_RULE_FIXTURE_7491", result.stdout)
+                self.assertNotIn("CLAUDE_ONLY_FIXTURE_7491", result.stdout)
             return {n: result.stdout.count("- " + n + ": ") for n in SKILLS}
 
         expected = dict.fromkeys(SKILLS, 1)

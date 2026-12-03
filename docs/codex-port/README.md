@@ -8,7 +8,11 @@ The [inventory](inventory.md) accounts for all **1,598 tracked paths** at [a3475
 
 Open a trusted checkout in Codex and start a new chat. The tracked
 `.agents/skills/` links load these packages directly from `.codex/skill-src/`.
-To constrain shell commands during a reporting session, start `codex --sandbox read-only`.
+The project configuration uses the Codex `AGENTS.md` hierarchy. For a reporting
+session, start `codex --sandbox read-only`. The Markdown analyzer streams its
+inputs through pipes and can run with filesystem writes disabled. GitHub reports
+need an authorized connector or a shell that permits authenticated GitHub reads.
+If access is unavailable, the reports identify the missing evidence.
 
 | Request | Result |
 | --- | --- |
