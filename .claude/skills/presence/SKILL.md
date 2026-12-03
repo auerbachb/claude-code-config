@@ -141,6 +141,22 @@ denies menus once it is armed), take one bounded round:
    and pass it as `set away … --if-declared <value>`: exit 10 means another thread stored a newer
    declaration while you asked; nothing was written, read `status` and say so in one line.
 
+## Long-away check-in (issue #2295)
+
+When `set away` prints a `long-away check-in watch` line, start that persistent Monitor. It is a
+timed away window of at least eight hours (`PRESENCE_LONG_AWAY_SEC`) whose midpoint falls in the
+daytime (local hour 8 inclusive through 20 exclusive, `PRESENCE_DAY_START` / `PRESENCE_DAY_END`).
+Overnight (`--rest-of-day`) and open-ended windows do not print one. A Monitor can end before a
+long midpoint; the prompt hook runs `presence.sh checkin` while the window is still live, so follow
+that line too.
+
+- Not yet the midpoint, or nothing parked: do what the line says. Do not call `PushNotification`.
+- A due line: call `PushNotification` once with exactly the text it gives, then
+  `presence.sh checkin-result sent --claim <claim>` using the claim in that same due line. If the tool is missing or the call fails,
+  run `presence.sh checkin-result missed --claim <claim> --reason "<why>"` with that claim and say so. A new away window gets its own claim.
+- A reply answers the parked steps (`unattended.sh answer U-<n> --answer … --by operator`). Do not
+  run `presence.sh return`. He is still away.
+
 While away, before recording a new question, check `unattended.sh list` for an answered one about
 the same decision and apply it instead. A question first known after he leaves is recorded and
 defaulted exactly as today. Rationale: `.claude/reference/presence-windows.md` §Stepping away.

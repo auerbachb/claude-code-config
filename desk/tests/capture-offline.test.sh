@@ -107,6 +107,14 @@ esac
 EOF
 chmod +x "$STUB"
 
+# An order that answers Q1. The capture hook must not queue that call:
+# the standing-order guard denies it, and a deny does not stop this hook.
+ORDERS="$TMP/standing-orders.json"
+CLAUDE_STANDING_ORDERS_FILE="$ORDERS" \
+  "$REPO_ROOT/.claude/scripts/standing-orders.sh" add --repo acme/widgets \
+  --decision "Ship the migration before the CLI" \
+  --match "ship the migration before the cli" >/dev/null
+
 # A git checkout for the asking thread's cwd: origin acme/widgets, branch
 # issue-77-capture (unborn: no commit needed for --show-current).
 REPO_DIR="$TMP/widgets"
@@ -284,6 +292,24 @@ for SH in $SHELLS; do
   check "[$SH] worker: one item queued" "$(n_calls add)" "1"
   check "[$SH] worker: add's arguments" "$(call_of add 1)" \
     "add|--kind|decision|--repo|acme/widgets|--key|issue-77|--question|Ship the migration before the CLI?|--session|worker-1|--context|Header: Rollout|--context|Options: Ship now (Recommended): Merges today; Wait for review: One more day|--option|Ship now (Recommended)|--option|Wait for review|--default|Ship now (Recommended)|"
+
+  # A standing order already answers Q1. Queue nothing, including Q2 in the
+  # same call. The guard denies the call; this hook must not write the item.
+  reset_stub
+  hook "$SH" "$(input worker-1 "$REPO_DIR" "$Q1")" "${STUBBED[@]}" STUB_STATUS="$LIVE" \
+    CLAUDE_STANDING_ORDERS_FILE="$ORDERS"
+  expect_allow_silent "[$SH] standing order"
+  check "[$SH] standing order: nothing queued" "$(n_calls add)" "0"
+  reset_stub
+  hook "$SH" "$(input worker-1 "$REPO_DIR" "$Q1" "$Q2")" "${STUBBED[@]}" STUB_STATUS="$LIVE" \
+    CLAUDE_STANDING_ORDERS_FILE="$ORDERS"
+  expect_allow_silent "[$SH] standing order beside an open question"
+  check "[$SH] standing order beside an open question: nothing queued" "$(n_calls add)" "0"
+  reset_stub
+  hook "$SH" "$(input desk-1 "$REPO_DIR" "$Q1")" "${STUBBED[@]}" STUB_STATUS="$LIVE" \
+    CLAUDE_STANDING_ORDERS_FILE="$ORDERS"
+  expect_allow_silent "[$SH] standing order in the desk session"
+  check "[$SH] standing order in the desk session: nothing queued" "$(n_calls add)" "0"
 
   # git (repo and key) runs without the store's URL; only the CLI gets it
   reset_stub

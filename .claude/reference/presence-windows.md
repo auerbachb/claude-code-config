@@ -16,8 +16,8 @@ asking would also be its own interruption.
 
 | Piece | What it does |
 |---|---|
-| `.claude/scripts/presence.sh` | `status [--json]`, `is-away`, `set here\|away\|closing`, `ask`, `release`. One call reads the state and time left. |
-| `~/.claude/session-state.json` `.presence` | `{state, until_epoch, declared_epoch, machine_on, declared_by, dismissed_until, reservation}`. Global, typed `object` in `session-state-schema.json`, written only through `session-state.sh`, read with `jq` directly (cheap enough for a hook). |
+| `.claude/scripts/presence.sh` | `status [--json]`, `is-away`, `set here\|away\|closing`, `ask`, `release`, `checkin`, `checkin-result`. One call reads the state and time left. |
+| `~/.claude/session-state.json` `.presence` | `{state, until_epoch, declared_epoch, machine_on, declared_by, dismissed_until, reservation, window_kind, checkin}`. Global, typed `object` in `session-state-schema.json`, written only through `session-state.sh`, read with `jq` directly (cheap enough for a hook). |
 | `prompt-reservation.sh --kind presence` | The one-asker slot, `.presence.reservation`. Same process-owner compare-and-set as the `leave` and `overrun` slots; global, so it takes no `--repo`. |
 | `unattended.sh on --open-ended` | Additive: an away window with no end. Every existing `unattended.sh` command is unchanged. |
 | `/presence` skill | Carries the dialog and routes the answer. |
@@ -277,11 +277,27 @@ question and Desk Decision as menus, his open human tasks, and a digest since th
 is named, never shown as empty. It starts nothing and dispatches nothing. The hook's return notice
 points at it in one line.
 
-## Left out (later increments)
+## Long-away check-in (issue #2295)
 
-- The pre-leave pass and the long-away check-in (issue #2295).
-- Planning work around the window (issue #2296).
-- Asking on a timer, or inferring absence from silence. Declared only.
+Ask now (above, under stepping away) is the pre-leave pass: one round before `set away`, including
+`/pm --away`, which captures `declared-epoch` first and passes `--if-declared`.
+
+A **timed** away window of at least `PRESENCE_LONG_AWAY_SEC` seconds (default 28800, eight hours)
+whose midpoint falls in the daytime sends **one** phone push. Daytime is the local hour of that
+midpoint, from `PRESENCE_DAY_START` inclusive to `PRESENCE_DAY_END` exclusive (default 8 and 20).
+That fixed range is the answer to the issue's open question about what counts as daytime. A
+midpoint before 08:00 or from 20:00 on is not daytime. An away window set with `--rest-of-day`
+(`window_kind` `overnight`) or an open-ended window never qualifies, whatever the hour is.
+
+`set away` prints a persistent Monitor that sleeps until the midpoint, then runs `presence.sh
+checkin`. A Monitor can end after about 30 minutes. The prompt hook runs `checkin` whenever the
+window is still live, so a lost watch is noticed on the next prompt instead of never. `checkin`
+is silent before the midpoint and from the end of that presence window onward, even when a newer unattended period keeps him away. At the midpoint it lists saved questions that are still open. None
+open: one line, no push, and that declaration does not ask again. Some open: it claims the push
+once and prints the `PushNotification` text with its delivery claim. The thread uses that same claim for
+`checkin-result sent --claim <claim>` or `checkin-result missed --claim <claim> --reason "<why>"`. A delayed result cannot mark a later window. A reply is `unattended.sh answer` and does not run `presence.sh return`.
+
+Presence changes on an operator declaration or the boundary of a declared window. Silence does not establish absence.
 
 ## Selecting work
 

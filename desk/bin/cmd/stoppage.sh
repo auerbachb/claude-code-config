@@ -28,6 +28,8 @@ USAGE
   human-queue.sh stoppage why     [--thread ID] [--json]
   human-queue.sh stoppage correct (ID | --thread ID) --cause CAUSE [--note TEXT]
   human-queue.sh stoppage list    [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
+  human-queue.sh stoppage review  [--through YYYY-MM-DD] [--threshold-hours N]
+                                  [--tick [--fix CAUSE=#N]...]
   human-queue.sh stoppage flush
 
 ENTRY FIELDS
@@ -70,6 +72,9 @@ COMMANDS
            idle time totalled, for the weekly review. An entry not yet resumed
            counts as a stoppage and adds no idle time. --json prints the
            grouped object.
+  review   privately review seven complete Desk calendar days, through yesterday
+           by default. --tick prints only a proposed tracker checkmark, dates,
+           entry count and same-repository issue numbers. Nothing is posted.
   flush    send every kept entry now.
 
 ENVIRONMENT
@@ -461,6 +466,8 @@ hq__stp_check_day() {
 }
 
 hq__stp_list() {
+  local mode="$1"
+  shift
   local from="" to="" json=0 out rc=0 errf rows grouped
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -477,7 +484,7 @@ hq__stp_list() {
     hq_die_validation "stoppage list: --from is after --to"
   fi
   hq_jq_find || hq_die_error "stoppage: jq not found (PATH, /opt/homebrew/bin/jq, or /usr/bin/jq)"
-  hq_stp_flush
+  if [ "$mode" = flush ]; then hq_stp_flush; fi
   hq_db_connect
   hq_mktemp errf
   rows=$(hq__stp_sql_list | hq_db_script -At -v "hq_from=$from" -v "hq_to=$to" -v "hq_tz=$(hq_desk_tz)" 2>"$errf") || rc=$?
@@ -505,6 +512,74 @@ hq__stp_list() {
   else
     printf '%s' "$grouped" | hq_jq -r -f "$HQ_BIN_DIR/lib/stoppages-text.jq"
   fi
+}
+
+hq__stp_review_queue_clear() {
+  local pending
+  hq__stp_kept_files pending
+  [ -z "$pending" ] || hq_die_error "stoppage review: local operations await a successful stoppage flush"
+}
+
+hq__stp_verify_review_fixes() {
+  local links="$1" number gh_out gh_err
+  local tracker_repo=auerbachb/claude-code-config
+  [ -n "$links" ] || return 0
+  hq_gh_find || hq_die_unavailable "stoppage review: gh is required to verify fix issues"
+  hq_mktemp gh_out
+  hq_mktemp gh_err
+  # Send only the target repository and issue numbers; a cause never leaves the Desk.
+  while IFS= read -r number; do
+    hq_gh "$gh_out" "$gh_err" issue view "$number" --repo "$tracker_repo" --json url --jq .url \
+      || hq_die_unavailable "stoppage review: could not verify fix issue #$number in the tracker repository"
+    [ "$(cat "$gh_out")" = "https://github.com/$tracker_repo/issues/$number" ] \
+      || hq_die_validation "stoppage review: #$number is not an issue in the tracker repository"
+  done < <(printf '%s' "$links" | sed -n 's/^[^=]*=#//p' | sort -u)
+}
+
+hq__stp_review() {
+  local through="" threshold="" tick=0 fix fixes="" cause valid today from report
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --through) hq__stp_need "$#" --through; through="$2"; hq__stp_check_day --through "$through"; shift 2 ;;
+      --threshold-hours)
+        hq__stp_need "$#" --threshold-hours
+        [[ "$2" =~ ^[0-9]+([.][0-9]+)?$ ]] && [ "${#2}" -le 12 ] || hq_die_validation "stoppage review: invalid --threshold-hours"
+        threshold="$2"; shift 2 ;;
+      --tick) tick=1; shift ;;
+      --fix)
+        hq__stp_need "$#" --fix
+        fix="$2"
+        [[ "$fix" =~ ^[a-z_]+=#[1-9][0-9]{0,9}$ ]] || hq_die_validation "stoppage review: --fix needs CAUSE=#N"
+        cause="${fix%%=*}"
+        hq_stp_check_cause valid "$cause"
+        [ "$cause" = "$valid" ] || hq_die_validation "stoppage review: unknown --fix cause"
+        fixes="$fixes$fix"$'\n'; shift 2 ;;
+      *) hq_die_validation "stoppage review: unknown option (run human-queue.sh stoppage --help)" ;;
+    esac
+  done
+  [ -z "$fixes" ] || [ "$tick" -eq 1 ] || hq_die_validation "stoppage review: --fix requires --tick"
+  hq_jq_find || hq_die_error "stoppage review: jq not found"
+  hq__stp_review_queue_clear
+  today=$(TZ="$(hq_desk_tz)" date +%Y-%m-%d) || hq_die_error "stoppage review: cannot read the clock"
+  # Use midnight UTC as arithmetic on ISO calendar dates; daylight-saving transitions
+  # never remove or duplicate a day. The current date above is on the Desk's clock.
+  if [ -z "$through" ]; then
+    through=$(hq_jq -nr --arg d "$today" '(($d+"T00:00:00Z"|fromdateiso8601)-86400)|strftime("%Y-%m-%d")') || hq_die_error "stoppage review: cannot compute the end date"
+  fi
+  [[ "$through" > "2000-01-06" ]] || hq_die_validation "stoppage review: the first complete seven-day period ends on 2000-01-07"
+  [[ "$through" < "$today" ]] || hq_die_validation "stoppage review: --through must be a completed calendar day"
+  from=$(hq_jq -nr --arg d "$through" '(($d+"T00:00:00Z"|fromdateiso8601)-6*86400)|strftime("%Y-%m-%d")') || hq_die_error "stoppage review: cannot compute the start date"
+  hq_mktemp report
+  hq__stp_list read --from "$from" --to "$through" --json > "$report" || return $?
+  hq__stp_verify_review_fixes "$fixes"
+  # Recheck after the database snapshot and any issue lookups. A concurrent
+  # writer might have queued an operation while either of those reads ran.
+  hq__stp_review_queue_clear
+  if [ "$tick" -eq 0 ]; then
+    hq_jq -r -f "$HQ_BIN_DIR/lib/stoppages-text.jq" "$report" || return 1
+  fi
+  hq_jq -r --arg threshold "$threshold" --arg fixes "$fixes" --argjson tick "$tick" \
+    -f "$HQ_BIN_DIR/lib/stoppages-review.jq" "$report" || return 1
 }
 
 hq__stp_flush_cmd() {
@@ -537,7 +612,8 @@ cmd_run() {
     withdraw) hq__stp_withdraw "$@" ;;
     why) hq__stp_why "$@" ;;
     correct) hq__stp_correct "$@" ;;
-    list) hq__stp_list "$@" ;;
+    list) hq__stp_list flush "$@" ;;
+    review) hq__stp_review "$@" ;;
     flush) hq__stp_flush_cmd "$@" ;;
     *) hq_die_validation "stoppage: unknown command (run human-queue.sh stoppage --help)" ;;
   esac
