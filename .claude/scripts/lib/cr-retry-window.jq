@@ -1,8 +1,10 @@
 # cr-retry-window.jq — the one parser for free-reviewer "next review available in N"
 # retry windows (issues #1199, #1364, #2256). *(library — loaded with `jq -L <lib> 'include "cr-retry-window"; …'`)*
 #
-# Consumers: escalate-review.sh (CodeRabbit retry-window grace), no-review-override.sh
-# and review-availability.sh (the account-wide availability record). Do not copy these
+# Consumers: escalate-review.sh (CodeRabbit retry-window grace) and
+# review-availability.sh (the account-wide availability record, which
+# no-review-override.sh uses only through that script's record, observe and
+# check-skip commands). Do not copy these
 # defs into another script: a second banner regex drifts silently (#1364).
 #
 # Wording drifts. Key on the stable anchors, never the whole sentence:

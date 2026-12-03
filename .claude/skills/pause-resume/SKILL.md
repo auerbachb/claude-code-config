@@ -16,7 +16,7 @@ Thin restorer for `/pause`. Reads the pause state, prints the board as it is **n
 
 Running this when no pause state exists is a clean no-op: `No parked session found — nothing to resume.`
 
-A machine-wide `/pause --all` writes one record per session into the same `.pauses` map this command already enumerates, so restoring one thread is unchanged and still does not relaunch a live task. `pause-all.sh --list` is the single list of every thread that pause parked.
+A machine-wide `/pause --all` writes one record per session into the same `.pauses` map this command already enumerates, so restoring one thread is unchanged and still does not relaunch a live task. `pause-all.sh --list` is the single list of every thread that pause parked. A repo-wide `/pause` (Issue #2707) writes the same records, one per thread in the repo. This command still restores one thread, its own; `/go-on --repo` is the entry that tells every other parked thread in the repo to run its own restore.
 
 ## Step 0: Resolve helpers
 
@@ -308,6 +308,23 @@ if [[ -z "$EXPLICIT_MARKER" && -n "$SESSION_STATE_SH" ]]; then
         echo "DEGRADED: $_damaged_slot is not a pause record, or holds a malformed record — its records were not consulted; the other pause slots still were" >&2
       done < <(jq -r '.degraded[]?' <<<"$PAUSE_SELECTION")
       PAUSE_RECORDS=$(jq -c '.records' <<<"$PAUSE_SELECTION")
+      # A repo-wide or machine-wide pause writes one record per thread (Issue
+      # #2707). A record another thread still registered on this computer owns
+      # is that thread's to restore: restoring it here would re-arm its watchers
+      # in the wrong session. A thread that has ended keeps the old behaviour.
+      _PA_REGISTRY="${CLAUDE_PAUSE_ALL_DIR:-${HOME:-}/.claude/pause-all}/registry"
+      _OTHERS='[]'
+      while IFS= read -r _owner; do
+        [[ -n "$_owner" ]] || continue
+        [[ "$_owner" == "${CLAUDE_SESSION_ID:-default}" || "$_owner" == "${CLAUDE_CODE_SESSION_ID:-}" ]] && continue
+        [[ -f "$_PA_REGISTRY/${_owner//[^[:alnum:]_.-]/_}.json" ]] || continue
+        _OTHERS=$(jq -c --arg s "$_owner" '. + [$s]' <<<"$_OTHERS")
+      done < <(jq -r '.[] | select(.state_key == "pauses" and ((.record.pause_all_generation // "") != "")) | .session_id' <<<"$PAUSE_RECORDS")
+      if [[ "$_OTHERS" != '[]' ]]; then
+        PAUSE_RECORDS=$(jq -c --argjson skip "$_OTHERS" 'map(select(.session_id as $s | ($skip | index($s)) == null))' <<<"$PAUSE_RECORDS")
+        echo "Left $(jq -r 'length' <<<"$_OTHERS") pause record(s) to the live thread(s) that own them; /go-on --repo tells each to restore its own."
+        RECORDS_SKIPPED_LIVE=true
+      fi
       # `RECORDS_TOTAL` counts only the slots that were READ, so on its own it
       # cannot tell "no records existed" from "a slot was discarded and its
       # records with it". PAUSES_DISCARDED keeps those two apart — only the first
@@ -329,6 +346,10 @@ RECORD_COUNT=$(jq -r 'length' <<<"$PAUSE_RECORDS" 2>/dev/null || echo 0)
 # would otherwise rediscover the retained marker of a board already restored and
 # restore it again. `--marker` never reaches here — it skips the enumeration, so
 # RECORDS_TOTAL is 0 and an explicitly named board is always honoured.
+if [[ "$RECORD_COUNT" -eq 0 && "${RECORDS_SKIPPED_LIVE:-false}" == true ]]; then
+  echo "Nothing of this thread's is parked in $REPO_KEY."
+  exit 0
+fi
 if [[ "$RECORD_COUNT" -eq 0 && "$RECORDS_TOTAL" -gt 0 && "$STATE_UNREADABLE" == false ]]; then
   echo "All $RECORDS_TOTAL pause record(s) for $REPO_KEY are already resumed. Run /pause to park a new session."
   exit 0
@@ -614,36 +635,14 @@ background commands, and Monitors use the recorded recovery path and owning
 skill, then mark the old entry `rearmed`. A missing recovery path is reported
 as pending, not guessed. Preserve the stopped entry for audit history.
 
-**Re-arm the table-freshness floor when a round resumes.** `/pause` disarms it by DATA (it clears the render record) and the shutdown stops its persistent Monitor — so both halves are gone after a pause. `/subagent` arms that watch **once per session**, on the reasoning that it stays alive for the rest of the round; a resumed round breaks that assumption, and nothing else re-arms it. Left out, the unprompted hourly pulse is simply absent for the remainder of the round: `--check` still answers correctly when a heartbeat asks, but the floor stops volunteering, which is the whole guarantee.
-
-Do this only when a round is actually being resumed (at least one pipeline re-armed above), and only with a resolved repo key:
+If pipelines resumed, set `ACTIVE_COUNT` to the board’s proven running plus queued count. Bind the caller identity below and run **Resuming a stopped round** in `.claude/reference/time-estimates.md` §Table freshness — the hourly floor. Its `--note-rendered` must succeed before passing `--arm-command` to the persistent Monitor.
 
 ```bash
-# `--repo-key` prints `_unknown` and exits 0 when it cannot resolve a repo, so
-# an emptiness test alone never fires — normalise the sentinel first, or the
-# watch gets armed on a scope no render will ever write to.
 [[ "$REPO_KEY" == "_unknown" ]] && REPO_KEY=""
 TABLE_FRESHNESS_SH=$(resolve_script table-freshness.sh) || TABLE_FRESHNESS_SH=""
-if [[ -n "$TABLE_FRESHNESS_SH" && -n "$REPO_KEY" ]]; then
-  # Record the board this resume just printed (Step 4), then re-arm. Recording
-  # first matters: arming over an absent record gives a watch that polls
-  # nothing and stays silent forever while looking armed.
-  ACTIVE_COUNT=<pipelines re-armed above, running + queued>
-  if [[ "${ACTIVE_COUNT:-}" =~ ^[0-9]+$ ]] && (( ACTIVE_COUNT > 0 )); then
-    if "$TABLE_FRESHNESS_SH" --note-rendered --active "$ACTIVE_COUNT" \
-         --repo "$REPO_KEY" --session "${CLAUDE_SESSION_ID:-default}" \
-         --surface pause-resume; then
-      # Hand `--arm-command` output to the Monitor tool with persistent: true.
-      "$TABLE_FRESHNESS_SH" --arm-command --repo "$REPO_KEY" \
-        --session "${CLAUDE_SESSION_ID:-default}"
-    else
-      echo 'DEGRADED: table-freshness clock not recorded on resume — floor not re-armed; re-render the "Running now" table on every heartbeat'
-    fi
-  fi
-fi
+TF_SESSION="${CLAUDE_SESSION_ID:-default}"
+TF_SURFACE=pause-resume
 ```
-
-Nothing to re-arm (an empty board) correctly leaves the floor disarmed — that is the idle exemption, not a gap.
 
 **Before delegating to any re-arm skill, disarm the usage-limit auto-wake Monitor if one is armed.** This prevents a double resume when the user runs `/pause-resume` manually while a limit-wake Monitor is still ticking (i.e. the rolling-window park from 2D.6 has not yet fired automatically). **One registry covers both wake shapes:** 2D.7's bounded probe Monitor (#1428) records its identity in these same fields, so the block below stops it too. **Retire the whole park record here — never restamp the `-1` sentinel** (#1595): `/pause-resume` *is* the manual resume that `/pm` 2D.1(b+) and 2D.5 name as the only way out of a `-1` park, and both of those branches stay parked on a `preemptive` cause with a `0`/`-1` bound **regardless of `parked_until`**, stopping recovery before 2D.2's init write — the only other place the park is cleared. A sentinel left standing here would leave the escape hatch its own message points at unable to open, so the resume clears `parked_until`, `limit_cause`, `limit_kind`, `park_claim_token`, `park_generation` and the bound in one write. The token goes with them (#1596): it is non-null only while a 2D.7 claim is mid-assembly, and this resume ends the park that claim belongs to. `/pause` keeps writing `-1`, and correctly: there the park is meant to stand. When `/pause-resume` is invoked **by the Monitor itself** (not manually), it carries `--generation <id>`; validate the generation before proceeding to reject stale or duplicate wakes.
 

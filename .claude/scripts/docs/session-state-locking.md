@@ -17,7 +17,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [handoff-state.sh](../handoff-state.sh) | Locked read/write helper for per-repo handoff files (`~/.claude/handoffs/`) |
 | [issue-completion.sh](../issue-completion.sh) | Independently verify merged-issue completion and reconcile one explicitly scope-verified issue |
 | [ownerless-state-retire.sh](../ownerless-state-retire.sh) | Repo-scoped, dry-run-first retirement of old ownerless subagent and pipeline records that can be shown finished (named PR merged or closed, or older than a stated age with no live runtime id); locked compare-and-set writes, nothing deleted |
-| [pause-all.sh](../pause-all.sh) | Discover every active session across repos, pause each one, and report any session whose stop is not confirmed |
+| [pause-all.sh](../pause-all.sh) | Discover the active sessions in a repo or across repos, pause each one sub-threads first, name the owner of every watcher, and report any session whose stop is not confirmed |
 | [recovery-evidence.sh](../recovery-evidence.sh) | Capture and classify raw recovery verdict evidence without turning parse/execution failure into success |
 | [safe-close-clean.sh](../safe-close-clean.sh) | Plans and applies /safe-close's cleanup from the read-only inventory's JSON: every removal except plain scratch files goes through an existing helper, work-holding things are kept and named, and it never states a verdict |
 | [safe-close-inventory.sh](../safe-close-inventory.sh) | Read-only inventory of everything a thread started or still owns, with a safe-to-close verdict; each item tagged lost / keeps_running / orphaned / harmless, unreadable categories reported unknown |
@@ -27,6 +27,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [session-state.sh](../session-state.sh) | Canonical read/write helper for `~/.claude/session-state.json` (atomic, scoped, field-typed) |
 | [state-lock-sweep.sh](../state-lock-sweep.sh) | Inventory (default) or remove leftover `<state>.lock.rel.*` / `.lock.stale.*` lock-aside directories (issue #2402) |
 | [state-lock.sh](../state-lock.sh) | *(library — source, do not execute)* Portable mkdir-based advisory lock for session-state writes |
+| [wrap-gate-audit.sh](../wrap-gate-audit.sh) | Capture a live /wrap merge-gate run and persist its recovery audit, each in one plain command |
 <!-- catalog:rows:end -->
 
 ---

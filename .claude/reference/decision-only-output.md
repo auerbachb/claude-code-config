@@ -24,6 +24,40 @@ A stopped pipeline must never disappear: when recovery ends, surface why and how
 
 Use one or two concise sentences for an ask: “Choose A (effect) or B (effect) so work can resume. Evidence: [PR/issue/log].” Include time only when it affects that choice, such as a real deadline or reset time. No timestamp prefixes for ceremony. Scheduled PM reports cover the invoking repository. Ordinary recap tables, file-write counters, refill announcements, and skill banners remain silent. A `TABLE FLOOR:` line is the exception: it means render the full table now, the same rule `/subagent` Step 8 and `time-estimates.md` apply. Explicit requests for status remain immediate. When `/pm` or `/pm day` dispatches a round, the full "Running now" table is shown once, running and queued rows together. While at least one pipeline is running or queued, the same full table is shown again at least once an hour even when nothing changed; recording any render, including `/board`, restarts the hour. Idle threads stay quiet, with no always-on pulse.
 
+## Multi-item chat replies
+
+When several items merit a reply, lead with those needing the operator. Give each a single headline containing the conclusion, one grounding fact and any useful link, issue number or path. Keep a decision, failure, risk or uncertainty visible with one extra line for the next step or unknown. Put `(unverified)` next to the specific unconfirmed claim. There is no word cap: keep the caveat even when it makes a line longer. When the operator quotes one headline and asks for detail, expand that item alone.
+
+The operator reported reading only the bold lead on five of seven items. Supporting prose stays available on demand. An explicit request for detail, a required board, a safety notice or an away window still follows the notification table above. Keep issue bodies, PR comments, handoffs and machine records complete.
+
+### Worked example from Issue #2756
+
+The seven items below paraphrase the actual December 3 sales-kit oversight reply that prompted [Issue #2756](https://github.com/auerbachb/claude-code-config/issues/2756). Customer identities, message text and locations are omitted. The example reports what was known at the time.
+
+**Before (original order, abridged)**
+
+1. **The five emails went out.** They went at noon Eastern, which was 9 a.m. Pacific for those recipients. That brought the day's first emails to 25.
+2. **The day-three follow-up was on schedule for the recipient checked.** Its time followed the first email, sent Monday at 12:48 p.m. Eastern. Only one of the 19 due was checked. The agent planned to verify the batch after 1 p.m.
+3. **The CLI works again.** Its launcher uses compiled output from the main checkout. A rebuild restored the missing output. The cause of its disappearance was unknown. The operator could request a separate installation.
+4. **A bounce stopped follow-ups.** The full mailbox raised a notice. There was no automatic retry. The operator needed to choose between text and a different email address.
+5. **An email rejection was classified as an opt-out.** The pursuit was marked stop requested. Suppression awaited confirmation even though the operator's rule called for an automatic opt-out.
+6. **Text replies were handled.** They had been answered, opted out or passed to a representative. Three calls remained with representatives.
+7. **The sole email reply was the same rejection.** It required no reply. Its outstanding suppression was already covered in item 5.
+
+**After (same snapshot, action items first)**
+
+1. The bounced mailbox has no automatic retry.<br>
+   Choose text or a different email address for follow-up.
+2. One clear email opt-out still awaits suppression.<br>
+   Confirm suppression; the standing rule called for this to happen automatically.
+3. Only 1 of 19 day-three follow-ups was checked, due at 12:48 p.m. Eastern.<br>
+   Batch delivery (unverified); the agent will check after 1 p.m.
+4. Rebuilding the missing compiled output restored the CLI.<br>
+   Deletion cause (unverified); a separate installation is available to request.
+5. All 25 first emails went out, including the final five at 9 a.m. Pacific.
+6. Text replies are handled; three calls remain with representatives.
+7. The sole email reply was the opt-out above; no reply is due.
+
 ## Evidence and recovery
 
 This policy does not alter stdout/stderr schemas, parser-required EXIT_REPORT/FIXPR footers, exit codes, CI artifacts, merge-gate missing sets, AC checkboxes, review findings, claim ownership, or monitor lifecycle. Machine reports remain complete between agents; only their redundant human-facing rendering is suppressed. Never redirect a failed gate to success or drop raw diagnostics to achieve silence.

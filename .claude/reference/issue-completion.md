@@ -74,7 +74,7 @@ in the commit messages, the title, and the body is a native
 `closingIssuesReferences` link. Anything else, or evidence that cannot be read,
 stops the merge. The refusal is named `unverified-closing-reference`. The ledger
 exits 10 and leaves its snapshot untouched. `admin-merge.sh` exits 9, writes no
-attempt marker, and prints no bypass command. Neither helper rewrites a closing
+attempt marker, and prints no bypass command. Nothing merged. Stop without rebasing or offering a bypass. Neither helper rewrites a closing
 keyword. An executed merge passes the title and body the guard accepted as the
 squash commit's subject and body, so a later edit of either one cannot enter
 that commit, and the repository's `COMMIT_MESSAGES` template is not used.

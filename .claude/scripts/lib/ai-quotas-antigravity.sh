@@ -11,8 +11,9 @@
 #                them, and saves the panel it prints. It never logs in: a sign-in prompt is left
 #                for the person to answer in that terminal. Unattended runs never open one.
 #   observation  read_antigravity_account: an observation file holding either that saved
-#                response or the text of the `agy` `/usage` panel, plus its capture time
-#                (quotas-antigravity-capture.sh). Stale rules apply to both.
+#                response or the text of the `agy` `/usage` panel (saved by the terminal source
+#                or by quotas-antigravity-capture.sh), plus its capture time. Stale rules apply
+#                to both.
 # Antigravity never feeds `quota-reserve.sh` (it keeps only Claude and Codex rows).
 # Contract and sample: .claude/reference/ai-quotas-antigravity.md.
 
@@ -36,9 +37,10 @@ antigravity_age() { # <seconds>
   else printf '%dm' "$m"; fi
 }
 
-# Fetch fresh figures from the backend, then show them. A saved reading younger than
+# Fetch fresh figures from the backend, then show them. A saved reading no older than
 # AI_QUOTAS_ANTIGRAVITY_REFRESH_SECONDS (default 300) is shown as is, so repeated runs do
-# not call Google each time (only a backend reading with no window past its reset counts). The failure reason is kept for the observation fallback.
+# not call Google each time (only a backend reading with no window past its reset counts).
+# The failure reason is kept for the observation fallback.
 read_antigravity_backend() { # <label>
   local label="$1" obs saved result status min_age next_step error_class reason
   ANTIGRAVITY_BACKEND_WHY=""
@@ -92,7 +94,7 @@ read_antigravity_backend() { # <label>
 # opens the controlling terminal itself and only when this process's stdin is a terminal, so an
 # agent's pipe-backed shell fails fast with terminal_unavailable instead of waiting on nobody.
 read_antigravity_terminal() { # <label>
-  local label="$1" obs agy result status error_class reason next_step candidate started waited
+  local label="$1" obs agy result status error_class reason next_step candidate started waited frozen
   obs="$(antigravity_observation_file)"
   if ! command -v python3 >/dev/null 2>&1 || [[ ! -r "$SELF_DIR/lib/quotas-antigravity.py" ]]; then
     set_outcome unreadable terminal reader_unavailable
@@ -107,11 +109,14 @@ read_antigravity_terminal() { # <label>
   # The capture time is when this session starts (NOW predates earlier accounts and the backend
   # attempt), keeping AI_QUOTAS_NOW as the test clock.
   started="${AI_QUOTAS_NOW:-}"
-  [[ "$started" =~ ^[0-9]+$ ]] || started="$(date +%s)"   # a malformed override is ignored, as for NOW
+  frozen=1
+  [[ "$started" =~ ^[0-9]+$ ]] || { started="$(date +%s)"; frozen=0; }   # a malformed override is ignored, as for NOW
   waited=$SECONDS
   result="$(python3 -I "$SELF_DIR/lib/quotas-antigravity.py" terminal "${agy:-agy-not-found}" "$started" "$obs" 2>/dev/null || true)"
   # The session can take minutes; the stale and reset checks that follow must use the time it ended.
-  NOW=$(( started + SECONDS - waited ))
+  # An AI_QUOTAS_NOW override is the whole run's clock: adding real seconds to it would move the
+  # countdowns, the history ts and the live/saved cut-off by however long the session took (#2524).
+  [[ "$frozen" -eq 1 ]] || NOW=$(( started + SECONDS - waited ))
   status="$(printf '%s' "$result" | jq -r '.status // "unreadable"' 2>/dev/null || echo unreadable)"
   if [[ "$status" == ok ]]; then
     # The figures just read are what the rows show; the earlier backend failure is already in the outcomes.
@@ -151,7 +156,11 @@ read_antigravity_account() { # <label> [<source-name>]
   # ANTIGRAVITY_SNAPSHOT: a reading the caller already validated, rendered as is (no re-read).
   result="${ANTIGRAVITY_SNAPSHOT:-}"
   live_read=false
-  [[ -z "$result" ]] || live_read=true   # read from the backend during this very run, not a saved copy
+  # True for every reading a caller hands over: a backend fetch made by this run, a saved backend
+  # reading reused inside the refresh window, or a terminal read. False when this function reads
+  # the observation file itself (the fallback). History keeps scheduled Antigravity rows only
+  # when they are backend rows with this flag set (lib/ai-quotas-report.sh).
+  [[ -z "$result" ]] || live_read=true
   [[ -n "$result" ]] || result="$(python3 -I "$SELF_DIR/lib/quotas-antigravity.py" show "$obs" "$NOW" 2>/dev/null || true)"
   status="$(printf '%s' "$result" | jq -r '.status // "unreadable"' 2>/dev/null || echo unreadable)"
   case "$status" in
