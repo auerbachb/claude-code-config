@@ -352,7 +352,7 @@ Check `WRAP_STOP` right after the block: `1` (exit 5) is a **genuine block** —
 
 **Loop exit:** gate exit `0` with no `WRAP_PHASE1_FINDINGS` → Step 2.2; gate exit `1` with `BEHIND` as the sole `missing[]` item and no `WRAP_PHASE1_FINDINGS` → Step 2.2, then the Step 2.4 clean-`BEHIND` path (issue #1425); gate exit `0` with `WRAP_PHASE1_FINDINGS` still pending → Branch B (findings unresolved despite clean gate). Iteration cap → stop with last `missing` + full `WRAP_RECOVERY_AUDIT`. Genuine block (human CR, `CONFLICTING`, rate-limit, hard `/fixpr` failure) → stop per branch above.
 
-**Re-entry from Step 2.4 (issue #1425).** Step 2.4's `BEHIND` fall-throughs rebase, which moves HEAD — invalidating the bot approval and restarting CI — so they must **return to this loop**, not merge and not end `/wrap`. Re-enter at the top of the next iteration against the **same** `i` counter and `WRAP_RECOVERY_MAX_ITERATIONS` cap, so a rebase/re-review cycle can never spin unbounded; on exhausting the cap, stop with the last `missing` and the audit. The re-entered loop re-runs the gate on the new SHA, waits out fresh CI and bot review via the branches above, and reaches Step 2.2 again — AC is re-verified on the new SHA before Step 2.4 retries the merge.
+**Re-entry from Step 2.4 (issue #1425).** Resume this loop after a rebase using [the same counter and cap](references/wrap-merge-gate-recovery.md#re-entry-from-step-24).
 
 ### Step 2.2: Verify acceptance criteria
 
@@ -368,24 +368,7 @@ commit messages and the title non-closing. The nine closing keywords, in any
 case, with an optional colon, count in those texts whether they use `#N`,
 `OWNER/REPO#N`, or an issue URL. See [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing).
 
-The ledger (`merge`, exit 10) and `admin-merge.sh` (`--auto-plain` and
-`--execute`, exit 9) block with `unverified-closing-reference` when a commit
-message, title, or body still closes an issue that is not a native closing
-link, or when that evidence cannot be read. Stop. Do not rebase and do not
-offer `/admin-merge`. Read stderr. When it names a reference, choose by
-scope. Partial, ambiguous, or foreign scope: rewrite that keyword to `Refs`
-in the field it names (`title`, `body`, or `commit <sha>`), including the PR
-title when that is the only place the keyword appears. Verified full scope:
-keep the closing keyword and make it a native link — put the same `Closes #N`
-in the PR body when that body only says `Refs`, then rerun after
-`closingIssuesReferences` lists the issue. Rewriting the commit to `Refs` in
-that case drops the close without a native link. Push when a
-commit changed, then re-enter the gate loop. Editing a commit leaves a title-only
-or body-only reference in place. When stderr says the guard is missing, a query
-failed, or the title or body changed after the check, there is no keyword to
-rewrite: surface that stderr, restore the guard or revalidate the current text,
-and rerun. The helpers do not rewrite a closing keyword. An executed merge
-passes the checked title and body as the squash commit message.
+Ledger exit `10` or admin-merge exit `9`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing).
 
 ```bash
 AC_VERIFIED_HEAD=$(printf '%s' "$GATE_JSON" | jq -er '.head_sha | select(type == "string" and test("^[0-9a-f]{40}$"))') || exit 4
@@ -441,7 +424,7 @@ MERGE_STATE=$(printf '%s' "$GATE_JSON" | jq -r '.merge_state // empty')
 
 `printf '%s'`, never `echo` — zsh's builtin corrupts the JSON payload (issue #574).
 
-- **`CLEAN`** (override not applied) → resolve the ledger helper, then run `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$AC_VERIFIED_HEAD"`. It clears unused override evidence and runs a head-pinned squash under the same lock. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Exit `10` means the closing-reference guard refused or could not read commit messages, the title, or the body (`unverified-closing-reference`). Stop. Do not rebase onto the base to clear this refusal, and do not offer `/admin-merge`. Read stderr. When it names a reference, choose by scope. Partial, ambiguous, or foreign scope: rewrite that keyword to `Refs` in the field it names (`title`, `body`, or `commit <sha>`), including the PR title when that is the only place the keyword appears. Verified full scope: keep the closing keyword and make it a native link — put the same `Closes #N` in the PR body when that body only says `Refs`, then rerun after `closingIssuesReferences` lists the issue. Rewriting the commit to `Refs` in that case drops the close without a native link. Push when a commit changed, then re-enter the gate. Editing a commit leaves a title-only or body-only reference in place. When stderr says the guard is missing, a query failed, or the title or body changed after the check, there is no keyword to rewrite: surface that stderr, restore the guard or revalidate the current text, and rerun. Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
+- **`CLEAN`** (override not applied) → resolve the ledger helper, then run `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$AC_VERIFIED_HEAD"`. It clears unused override evidence and runs a head-pinned squash under the same lock. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Ledger exit `10`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
 - **No-review override** (issue #1899) → after AC verification, run `wrap-capture-gate` and `wrap-persist-recovery-audit` again. Use the new full `GATE_JSON` only when the refreshed classification is `valid_pass`, the override still applies, and its refreshed `merge_state` still passes this same test (`CLEAN`, or `UNSTABLE` with nonempty `excluded_reviewer_checks`). Otherwise re-enter Step 2.1. An override on `BEHIND` never uses the admin path. Use /fixpr and return to Step 2.1 for the new HEAD.
 - **`BEHIND`** → the clean-`BEHIND` path below. A plain squash is **rejected** here by `required_status_checks.strict`.
 - **Anything else** → **not merge-ready** per `cr-merge-gate.md` Step 1d — stop with the state and the last `missing[]`. Never merge on an unenumerated state: `BLOCKED` and `UNSTABLE` add no `missing[]` entry, so a gate exit `0` does not by itself clear them.
@@ -488,9 +471,9 @@ Then run `"$CLEAN_BEHIND_SH" "$PR_NUM"` and branch on its exit code:
 | `1` (`safe_to_offer: false`) | Not clean — surface `reasons_not_safe`, then take the `/fixpr` non-clean `BEHIND` path (rebase + force-push, `fixpr/SKILL.md` Step 6) and **re-enter Step 2.1** (below). |
 | `2` / `3` / `4` | Tooling or usage failure — **stop** and surface stderr. Never merge on an indeterminate answer. |
 
-`admin-merge.sh`'s own exits after a clean probe: `8` → the shape needs a protection change, or an auto attempt already ran — **offer `/admin-merge <PR>`** and surface the printed command, never auto-run it. `1` → the clean-`BEHIND` state no longer held at merge time (main advanced) — take the `/fixpr` non-clean `BEHIND` path and **re-enter Step 2.1** (below). `9` → the closing-reference guard refused or could not read the merge text (`unverified-closing-reference`). Stop with that reason. Do not rebase onto the base to clear this refusal, and do not offer `/admin-merge`. Read stderr. When it names a reference, choose by scope. Partial, ambiguous, or foreign scope: rewrite that keyword to `Refs` in the field it names (`title`, `body`, or `commit <sha>`), including the PR title when that is the only place the keyword appears. Verified full scope: keep the closing keyword and make it a native link — put the same `Closes #N` in the PR body when that body only says `Refs`, then rerun after `closingIssuesReferences` lists the issue. Rewriting the commit to `Refs` in that case drops the close without a native link. Push when a commit changed, then rerun the gate. Editing a commit leaves a title-only or body-only reference in place. When stderr says the guard is missing, a query failed, or the title or body changed after the check, there is no keyword to rewrite: surface that stderr, restore the guard or revalidate the current text, and rerun. Any other exit → stop and surface stderr.
+`admin-merge.sh`'s own exits after a clean probe: `8` → the shape needs a protection change, or an auto attempt already ran — **offer `/admin-merge <PR>`** and surface the printed command, never auto-run it. `1` → the clean-`BEHIND` state no longer held at merge time (main advanced) — take the `/fixpr` non-clean `BEHIND` path and **re-enter Step 2.1** (below). `9` → Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Any other exit → stop and surface stderr.
 
-**Both fall-throughs re-enter the Step 2.1 recovery loop — they never merge from here and never end `/wrap` (issue #1425).** The rebase moves HEAD, which invalidates the bot approval that satisfied the gate and restarts CI, so the post-rebase SHA is unreviewed by construction: merging it would bypass the gate, and stopping would abandon a PR that is one review round from mergeable. Re-entry runs against the **same** `i` counter and `WRAP_RECOVERY_MAX_ITERATIONS` cap, so rebase → re-review → `BEHIND`-again cannot spin unbounded; exhausting the cap stops with the last `missing` and the full `WRAP_RECOVERY_AUDIT`. Because re-entry passes back through Step 2.2, AC is re-verified against the rebased SHA before Step 2.4 runs again — which is what keeps the later `--ac-verified` attestation truthful on the retry.
+Both rebase fall-throughs **re-enter Step 2.1**. Follow [Re-entry from Step 2.4](references/wrap-merge-gate-recovery.md#re-entry-from-step-24) for the shared iteration cap and fresh AC verification.
 
 `--ac-verified` is justified because **Step 2.2 already ran unconditionally** — every Test Plan checkbox was verified against the source at this SHA on both paths. `clean-behind-check.sh` counts unchecked boxes as `reasons_not_safe`, so running it before Step 2.2 would report exit `1` for bookkeeping rather than for a real blocker.
 
