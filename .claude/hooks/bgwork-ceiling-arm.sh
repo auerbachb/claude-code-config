@@ -103,7 +103,7 @@ register_runtime_task() {
   fi
   local -a args
   args=(--repo "$REPO_KEY" --register --session "$SESSION_ID" --task-id "$task_id"
-        --type "$task_type" --name "$name")
+        --type "$task_type" --name "$name" --owner-pid auto)
   [[ -n "$PARENT_AGENT_ID" ]] && args+=(--parent-agent "$PARENT_AGENT_ID")
   [[ -n "$OUTPUT_FILE" ]] && args+=(--output-file "$OUTPUT_FILE")
   [[ -n "$RECOVERY_PATH" ]] && args+=(--recovery-path "$RECOVERY_PATH")
