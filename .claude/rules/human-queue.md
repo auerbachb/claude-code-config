@@ -6,9 +6,9 @@
 
 ## After asking
 
-With a live desk, the capture hook stores the question and denies the menu. Print the receipt its denial names, exactly (`question D-<n> sent to human queue.`, plural for several), then proceed on the recommended default if reversible and no rule requires confirmation; else park that step until the wake-up.
+Live desk: the hook stores the question and denies the menu. Print its receipt exactly (`question D-<n> sent to human queue.`, plural for several); take the reversible default unless a rule requires confirmation, else park until the wake-up.
 
-No live desk, the desk's own session, or a failed hook: the menu renders as before. No question tool (headless, subagent): default or park, recorded in the handoff or exit report.
+No live desk, this desk's session, or a failed hook: the menu renders. Headless: default or park, recorded in the handoff.
 
 ## Wake-ups
 
@@ -20,7 +20,7 @@ One unlike your default applies while the PR is open; after merge, file an issue
 
 ## Unattended
 
-Armed only by the operator in chat (`unattended.sh on`). Then record each question (`unattended.sh record`), print `question U-<n> recorded for the operator's return`, default or park as above. Hooks enforce this and list them on his return. No `start_session`; use sub-agents. **Pre-leave:** list linked sessions; confirm none waits on the user. Every spawned session or sub-agent brief carries, beside SAFETY/MINDSET:
+Armed only in chat (`unattended.sh on`). Record each question (`unattended.sh record`), print `question U-<n> recorded for the operator's return`, default or park. No `start_session`; use sub-agents. **Pre-leave:** list linked sessions; confirm none waits on the user. Briefs carry, beside SAFETY/MINDSET:
 
 ```text
 QUESTIONS: never use a question tool, never wait on the operator; send decisions to the parent by message, take the recommended option, keep working.
@@ -29,7 +29,7 @@ Park only a step whose recommended option is not reversible or needs confirmatio
 Full rules: .claude/rules/human-queue.md.
 ```
 
-**Past decisions:** read memory note, brief and issue before asking; task beats memory (`.claude/reference/unattended-mode.md` §Past decisions).
+**Standing orders:** read `standing-orders.sh list`, memory, brief and issue before asking. An order that answers the question is the answer. An operator instruction is his approval of the change that carries it out, so ask-first steps do not fire for work he asked for. Due orders are one click list (`standing-orders.sh due`). Task beats memory (`.claude/reference/unattended-mode.md` §Past decisions).
 
 ## Operator-only tasks
 
