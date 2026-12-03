@@ -28,8 +28,9 @@ GAP_KINDS = ("tool", "context", "permissions")
 MODES = ("default", "speed", "cheap")
 TIERS = ("Light", "Standard", "Heavy")
 # Start preference per mode and issue tier; the first eligible entry wins.
-# Fable is never a starting tier. It is reached only as the speed-mode escalation
-# step above an Opus worker (see successor_for), and only by an explicit owner pin.
+# Fable is in no row: the ladder never starts there. It is reached only by an explicit
+# owner pin (any mode), by a parent choice in speed mode (blocked in default and
+# cheap), or as the speed-mode escalation step above an Opus worker (see successor_for).
 START_LADDER = {
     "default": {"Light": ("haiku", "sonnet", "opus"), "Standard": ("sonnet", "haiku", "opus"),
                 "Heavy": ("opus", "sonnet", "haiku")},
