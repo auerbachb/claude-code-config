@@ -245,6 +245,57 @@ mkdir -p "$lockdir"
 run note-merge --session "$sid" --issue 9 >/dev/null
 [[ -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "fresh pidless lock was not recovered"
 
+# With whole-second mtimes a difference of five ticks can be only four
+# elapsed seconds. Hold the clock there for multiple probes, then advance it.
+sid="lock-fraction"
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$TMP/clock-bin"
+python3 -c 'import os,sys; os.utime(sys.argv[1], (900.9, 900.9))' "$lockdir"
+export BOUNDARY_CLOCK="$TMP/clock" BOUNDARY_READS="$TMP/clock-reads" BOUNDARY_DATE
+BOUNDARY_DATE=$(command -v date)
+printf '905\n' > "$BOUNDARY_CLOCK"
+cat > "$TMP/clock-bin/date" <<'CLOCK'
+#!/usr/bin/env bash
+if [[ "$*" == +%s ]]; then
+  printf 'read\n' >>"$BOUNDARY_READS"
+  cat "$BOUNDARY_CLOCK"
+else
+  exec "$BOUNDARY_DATE" "$@"
+fi
+CLOCK
+chmod +x "$TMP/clock-bin/date"
+PATH="$TMP/clock-bin:$PATH" "$SCRIPT" note-merge --session "$sid" --issue 9 >/dev/null &
+waiter=$!
+for ((i=0;i<100;i++)); do
+  [[ -f "$BOUNDARY_READS" ]] && [[ $(wc -l <"$BOUNDARY_READS") -ge 2 ]] && break
+  kill -0 "$waiter" 2>/dev/null || fail "pidless lock reclaimed before five full seconds"
+  sleep 0.05
+done
+[[ -f "$BOUNDARY_READS" && ! -f "$THREAD_BOUNDARY_DIR/$sid.json" ]] || fail "fractional grace not observed"
+printf '906\n' > "$BOUNDARY_CLOCK"
+wait "$waiter"
+jq -e '.last_merged_issue == 9' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null || fail "old pidless lock not recovered"
+
+# Observe every jq call in the mkdir-only transaction, including calls from
+# command substitutions. Leave all kernel lock frontends off this PATH.
+sid="fallback-owner"
+run note-merge --session "$sid" --issue 10 >/dev/null
+mkdir "$TMP/no-kernel"
+for tool in bash basename cat chmod date mkdir mv rm sed sleep stat; do
+  ln -s "$(command -v "$tool")" "$TMP/no-kernel/$tool"
+done
+export BOUNDARY_MARKER="$TMP/lost-lock" BOUNDARY_LOCK="$THREAD_BOUNDARY_DIR/.lock-$sid" BOUNDARY_JQ
+BOUNDARY_JQ=$(command -v jq)
+cat > "$TMP/no-kernel/jq" <<'GUARDED'
+#!/usr/bin/env bash
+[[ -d "$BOUNDARY_LOCK" ]] || printf 'lost\n' >"$BOUNDARY_MARKER"
+exec "$BOUNDARY_JQ" "$@"
+GUARDED
+chmod +x "$TMP/no-kernel/jq"
+PATH="$TMP/no-kernel" "$SCRIPT" note-merge --session "$sid" --issue 11 >/dev/null
+[[ ! -e "$BOUNDARY_MARKER" && ! -d "$BOUNDARY_LOCK" ]] || fail "fallback released before commit or leaked its lock"
+jq -e '.last_merged_issue == 11' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null || fail "fallback lost its committed update"
+
 # A live owner keeps the lock. The waiter must not remove it or write state.
 sid="lock-live"
 lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"

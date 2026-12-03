@@ -205,7 +205,9 @@ lock_is_stale() {
     now=$(date +%s 2>/dev/null || true)
     if [[ "$mtime" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]]; then
       age=$((now - mtime))
-      [[ "$age" -ge 5 ]] && return 0
+      # Both timestamps truncate fractional seconds. Six ticks are needed
+      # to establish that at least five full seconds have elapsed.
+      [[ "$age" -gt 5 ]] && return 0
     fi
     return 1
   fi
@@ -412,7 +414,10 @@ else
   [[ "$?" -eq 125 ]] || exit 0
 fi
 PATH_OUT="$(acquire "$ROOT" "$SESSION")" || exit 0
-trap 'release_lock "$ROOT" "$SESSION"' EXIT
+# Only the acquiring shell may clean up. The mkdir-only fallback relies on
+# this ownership throughout all read and write command substitutions.
+LOCK_SHELL_DEPTH=$BASH_SUBSHELL
+trap 'if [[ "$BASH_SUBSHELL" == "$LOCK_SHELL_DEPTH" ]]; then release_lock "$ROOT" "$SESSION"; fi' EXIT
 
 CURRENT="$(read_state "$PATH_OUT")"
 
