@@ -11,6 +11,7 @@ registers globally at the next session start.
 | Live desk, the desk's own session | The menu | One Decision per question, except a question in the desk's set format (`1. [D-43] …`), which is a queued item shown again and adds nothing |
 | Live desk, any other session | The call denied with the reason below | One Decision per question |
 | The hook cannot do its job | The menu, plus one warning line on stderr | Whatever was written before the failure |
+| A question an active standing order already answers | Nothing from this hook. The standing-order guard denies the call | Nothing. The other questions in that call are not queued either; they are asked again on their own |
 
 - **Live desk.** A control session is registered (`register-control`) and
   `control-status` says the last tick is at most **15 minutes** old: three
