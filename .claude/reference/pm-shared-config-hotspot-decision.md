@@ -8,7 +8,7 @@ PR #2389 created the file on 2026-11-14 by moving the PM config bootstrap and re
 
 | PR | Change | Where | Lines (+/-) | Words after |
 |---|---|---|---|---|
-| #2414 | Refresh runs automatically at every cold or resumed start (Issue #2405) | Intro, Step 1, one sentence after the Step 2d template, Step 3 intro, Steps 3c–3g | +52/-18 | 4,488 |
+| #2414 | Refresh runs automatically at every cold or resumed start (Issue #2405) | Intro, Step 1, one sentence after the Step 2d template, Step 3 intro, a scan-health note for 3c and 3d, Steps 3e–3g | +52/-18 | 4,488 |
 | #2451 | Run modes set the pipeline width | One line of the Step 2d template (`## Active work` notes) | +1/-1 | 4,500 |
 | #2480 | `refresh config` matches only as the whole argument (Issue #2417) | Intro line | +1/-1 | 4,527 |
 | #2505 | Bootstrap publishes through a stage file without replacing a concurrent winner (Issue #2401) | Step 1 probe, Step 2d, new Step 2e | +60/-4 | 4,955 |
@@ -29,7 +29,7 @@ Only one line churned twice for the same reason: the intro line, which restates 
 
 The module is one route. `dispatch-module.sh` maps `shared:config` to this file alone, and every caller enters it at Step 1, which picks bootstrap, refresh or return. Steps 2b and 2c hold the infrastructure and architecture scans; Steps 3c and 3d reuse them by reference (3c names Step 2b's signal table as "the single copy of those rules"). Splitting bootstrap from refresh would make that reuse a cross-file link.
 
-The file is 5,020 words and 444 lines. By measured span: intro 169 words, Step 1 340, Steps 2a–2c 381, the template 839, Step 2e 555, and Step 3 2,736. Step 3 is the largest, and it grew once, in #2414.
+The file is 5,020 words and 444 lines. By measured span: intro 169 words, Step 1 340, Step 2 through 2c 288, Step 2d 932 (840 of them the template), Step 2e 555, and Step 3 2,736. Step 3 is the largest, and it grew once, in #2414.
 
 Rejected alternatives:
 
