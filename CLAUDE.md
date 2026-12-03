@@ -38,7 +38,7 @@ Whenever referencing a GitHub number in human-facing prose, you **must** prefix 
 
 **Before editing files, identify or create and claim the issue, sync local `main` and enter its worktree. The `stale-worktree-warn.sh` hook warns when the branch doesn't match the task issue.**
 
-1. **Pull remote main into local main, quarantining dirty state first** — resolve the root repo with `.claude/scripts/repo-root.sh` (abort if it does not resolve), run `.claude/scripts/dirty-main-guard.sh --check` and `--quarantine` on a dirty report, then `git -C "$ROOT_REPO" pull origin main --ff-only`. Name any `quarantined: recovery/dirty-main-*` branch to the user. If the pull fails, tell the user — never force-pull or reset. Guard contract: `main-hygiene.md`.
+1. **Pull remote main into local main, quarantining dirty state first** — resolve the root repo with `.claude/scripts/repo-root.sh` and verify its checked-out branch is `main` before pulling or quarantining. Stop if either check fails. Run `.claude/scripts/dirty-main-guard.sh --check` and `--quarantine` on a dirty report, then `git -C "$ROOT_REPO" pull origin main --ff-only`. Name any `quarantined: recovery/dirty-main-*` branch to the user. If the pull fails, tell the user — never force-pull or reset. Guard contract: `main-hygiene.md`.
 2. **Create a worktree** via the `EnterWorktree` tool for isolated work. The branch must include the issue number (`issue-N-*`).
 
 **Do not write code, edit files, stage changes, commit, or push while on `main`. Ever.** If you cannot create a worktree, fall back to `git checkout -b issue-N-short-description`.
@@ -97,7 +97,7 @@ Each file's own header block states its scope.
 | Orchestration | `subagent-orchestration.md` `phase-protocols.md` `monitor-mode.md` `scheduling-reliability.md` `handoff-files.md` `chip-spawn.md` `skill-first.md` `ask-menu.md` `human-queue.md` |
 | Safety & hygiene | `safety.md` `main-hygiene.md` `repo-bootstrap.md` `trust-dialog-fix.md` `skill-symlinks.md` |
 
-These files auto-load for the parent session. **Custom `subagent_type` agents inherit them; only built-in Explore/Plan agents omit the project hierarchy.** Spawn prompts follow `subagent-orchestration.md`.
+These files auto-load for the parent session. Registered custom agents inherit them. For every launch, follow the prompt blocks and inheritance rules in `subagent-orchestration.md`.
 
 When changing this corpus, follow [Adding a New Rule](CONTRIBUTING.md#adding-a-new-rule) for the budget, ratchet and required word count. Put mechanism, rationale and compatibility notes in `.claude/reference/`.
 
