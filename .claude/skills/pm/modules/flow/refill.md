@@ -158,7 +158,9 @@ Only on `PM_QUEUE_TOP_UP=true`, run the incremental re-scan and total re-score
 in the finish housekeeping below. Reuse 1B.2's `pm-1b2-new-issues` block and
 retain the `New since the last scan: #N (Tier)` line when it finds new issues.
 Apply scope before ranking and all existing gates per pick. Fill verified
-remaining vacancies through 3.1 before extending the plan. Set
+remaining vacancies through 3.1 before extending the plan. Standing-plan and
+backlog refill picks are `extend` launches: declare `ROUND_MODE=extend` so
+Step 7.0 unions them onto the live round and never drops earlier members. Set
 `PM_QUEUE_ADDITIONS` to the remaining ranked, inline-eligible issue numbers,
 excluding running work, accepted successors and definitive rejections. Use
 an empty array when no scan ran. Carry over deferred picks in their saved

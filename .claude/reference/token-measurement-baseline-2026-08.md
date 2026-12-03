@@ -98,7 +98,7 @@ npm install -g ccusage
 
 ### Skill-listing duplicate, 2026-12-01 UTC (issue #2609)
 
-The two baseline rows above are paired before/after readings for the skill listing. Both live `/context` readings are **unavailable**. The measuring environment had no `claude` binary and no `~/.claude/skills` directory, so the skills category, the four-category floor, and the session total were not read. Unavailable is not zero. Session conditions: no desktop thread, no terminal thread, no model, no MCP mode, no active `CLAUDE_CONFIG_DIR` profile.
+The two baseline rows above are paired before/after readings for the skill listing. Both December 1 live `/context` readings were **unavailable**. The measuring environment had no `claude` binary and no `~/.claude/skills` directory, so the skills category, the four-category floor, and the session total were not read. Unavailable is not zero. Session conditions: no desktop thread, no terminal thread, no model, no MCP mode, no active `CLAUDE_CONFIG_DIR` profile.
 
 What was measured is source size at commit `4a0703e0`, from the frontmatter `description` of each `.claude/skills/*/SKILL.md`. This is source size, not tokens. One plain listing line is `- /<name>: <description>`.
 
@@ -109,6 +109,19 @@ What was measured is source size at commit `4a0703e0`, from the frontmatter `des
 | Extra copy when each skill is listed twice | 40 | 15,213 | 2,275 |
 
 Every description is shorter than the 1,536-character listing cap (longest: `quotas-setup`, 912), so a prefixed entry that includes the description repeats it in full. The duplicate is the personal symlink plus this repo's skill tree. No setting in this repo drops one of them. The upstream report, which carries this cost, is [anthropics/claude-code#113346](https://github.com/anthropics/claude-code/issues/113346). Full record: [`skill-double-listing.md`](skill-double-listing.md).
+
+### Terminal skill discovery, 2026-12-03 UTC
+
+Fresh macOS Claude Code CLI 2.1.311 sessions ran `/context` on Sonnet with the default personal configuration, hooks disabled and no MCP servers. The source checkout for the added-folder test was `b6cba3f6`, with 40 repository skills. Each run used a new session. Counts below come from its initialization record and token categories from its own context report.
+
+| Working directory | Extra directory | Registered skills | Repo names, plain + prefixed | Skills tokens | Total tokens |
+|---|---|---:|---:|---:|---:|
+| Second Git repository | Config checkout | 98 | 40 + 40 | 10k | 44.5k |
+| Same second repository | None | 58 | 40 + 0 | 7.2k | 41.7k |
+| Config checkout | None | 58 | 40 + 0 | 7.2k | 44.8k |
+| Same config checkout | Same working directory again | 58 | 40 + 0 | 7.2k | 44.8k |
+
+Removing the extra directory from the second repository removed all 40 prefixed entries. The displayed difference was about 2.8k tokens per fresh context. The CLI rounds both category and total counts. This comparison measures terminal discovery only. No Desktop saved-folder setting was changed or observed.
 
 ---
 

@@ -160,6 +160,17 @@ reads away; a flag turned off by hand under a live away reads here; a window wit
 never lapses. The full table is the header of the library, and `presence-delivery.test.sh` checks
 every combination against it.
 
+**Unknown is not "not away" (issue #2706).** `presence.sh is-away` and `unattended.sh is-active`
+exit **21** when the state cannot be evaluated: no `jq`, no `lib/presence-decision.jq`, a state path
+that exists but is not a readable regular file (a dangling link included), a file that is not exactly
+one JSON object, a `jq` run that fails or prints no single Boolean, or (is-away) a closing-window
+correction still pending after its retries. Only a confirmed absent file reads as unset (exit 1)
+without evaluation. The strict read is `strict_away` in the library; `status --json` stays
+best-effort. A caller that opens a menu opens it only on exit 1: the unattended guard hook denies on
+21 and records nothing, `presence.sh ask` returns 20, and `unattended.sh status` prints `unknown`.
+Callers that only act on exit 0 (the silence detector, `question-leak-warn.sh`) are unchanged.
+Tests: `.claude/hooks/tests/away-state-unknown.test.sh`.
+
 **Listing the saved questions (issue #2352).** A saved question is listed on every return and every
 digest until it is **answered or dismissed** (`unattended.sh answer U-<n> --answer ...`, `dismiss U-<n>
 ...`, both explicit and recorded, `unattended.sh` header). Listing alone never hides it, so a hook that

@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# pause-all-relay.sh — SessionStart / UserPromptSubmit / PostToolUse / SessionEnd hook (issue #2631).
+# pause-all-relay.sh — SessionStart / UserPromptSubmit / PostToolUse / SessionEnd hook (issues #2631, #2707).
 #
-# Carries a machine-wide `/pause --all` to every other thread on this computer
-# without anyone typing in that thread.
+# Carries a pause order to every thread it names without anyone typing in that
+# thread: a repo-wide one (plain `/pause`, one order file per repo) or the
+# machine-wide `/pause --all`. Carries a repo-wide `/go-on --repo` the same way.
 #
 #   SessionStart       register this session in the pause-all registry under the
 #                      hook-native session_id (the id pause-launch-gate.sh
-#                      matches on) and the repo of its working directory.
+#                      matches on), the repo of its working directory, and the
+#                      app's own id for it (CLAUDE_CODE_HOST_SESSION_ID) when
+#                      the hook's environment carries one. That second id is
+#                      how recorded parent/child lineage and a wake message
+#                      find this session.
 #   SessionEnd         remove that registry entry.
 #   UserPromptSubmit   register if missing, else refresh the entry's mtime (a
 #   PostToolUse        session that stops refreshing is reported stale); when
@@ -26,8 +31,9 @@
 #
 # Fails open: any missing helper, unreadable payload, or failed read exits 0
 # with no output. Prints nothing unless an order is pending for this session.
-# A thread that takes no further turn and makes no tool call is not reached;
-# the launch gate `--dispatch` already armed for it still blocks its launches.
+# A thread that takes no further turn and makes no tool call is not reached by
+# this hook; the invoking thread wakes it with a message, and the launch gate
+# `--dispatch` already armed for it still blocks its launches.
 # Mechanism: .claude/reference/pause-all.md
 
 set -uo pipefail
@@ -53,6 +59,9 @@ STATE_DIR="${CLAUDE_PAUSE_ALL_DIR:-${HOME:-}/.claude/pause-all}"
 [[ "$STATE_DIR" != /.claude/pause-all ]] || exit 0
 SAFE="${SID//[^[:alnum:]_.-]/_}"
 
+HOST="${CLAUDE_CODE_HOST_SESSION_ID:-}"
+[[ ${#HOST} -le 256 && "$HOST" =~ ^[A-Za-z0-9_.:-]+$ ]] || HOST=""
+
 register() {
   local args=(--register --session "$SID" --tasks-unknown)
   if [[ -n "${CWD:-}" && -d "$CWD" ]]; then
@@ -60,6 +69,7 @@ register() {
   else
     args+=(--cwd "${PWD:-/}")
   fi
+  [[ -n "$HOST" ]] && args+=(--host-session "$HOST")
   "$PA" "${args[@]}" >/dev/null 2>&1 || true
 }
 
@@ -72,58 +82,101 @@ esac
 
 # A session that predates this hook registers on its first prompt or tool
 # call; a registered one refreshes its mtime, which discovery reads as last seen.
+# An entry written before the host id was recorded is rewritten once.
 REG="$STATE_DIR/registry/$SAFE.json"
 if [[ -f "$REG" ]]; then
-  touch "$REG" 2>/dev/null || true
+  if [[ -n "$HOST" ]] && { ENTRY="$(<"$REG")"; } 2>/dev/null && [[ "$ENTRY" != *'"host_session_id"'* ]]; then
+    register
+  else
+    touch "$REG" 2>/dev/null || true
+  fi
 else
   register
 fi
 
-# Fast silent path, without jq: no order, an order that does not name this
-# session, or an order that is no longer open.
-CURRENT="$STATE_DIR/current.json"
-[[ -f "$CURRENT" ]] || exit 0
-ORDER="$(<"$CURRENT")" 2>/dev/null || exit 0
-[[ "$ORDER" == *"\"$SID\""* ]] || exit 0
 HEAD_RE='^\{"generation":"([A-Za-z0-9_.:-]+)","created_at":"[^"]*","status":"([a-z]+)"'
-[[ "$ORDER" =~ $HEAD_RE ]] || exit 0
-GEN="${BASH_REMATCH[1]}"
-[[ "${BASH_REMATCH[2]}" == open ]] || exit 0
-
-# This session already confirmed or resumed: nothing to say.
-RECEIPT="$STATE_DIR/receipts/$GEN/$SAFE.json"
-if [[ -f "$RECEIPT" ]]; then
-  R="$(<"$RECEIPT")" 2>/dev/null || exit 0
-  [[ "$R" =~ \"(confirmed|resumed)\":true ]] && exit 0
-fi
-
-NOTE_DIR="$STATE_DIR/notified/$GEN"
-if [[ "$EVENT" == PostToolUse && -e "$NOTE_DIR/$SAFE" ]]; then
-  exit 0
-fi
-
-PENDING="$("$PA" --pending --session "$SID" 2>/dev/null)" || exit 0
-[[ "$PENDING" == "$GEN" ]] || exit 0
-
-if [[ "$EVENT" == PostToolUse ]]; then
-  # The marker is what keeps this once per order; without it, stay silent
-  # rather than repeat the notice on every tool call.
-  { mkdir -p "$NOTE_DIR" && : >"$NOTE_DIR/$SAFE"; } 2>/dev/null || exit 0
-fi
-
 INVOKER_RE='"invoker_session":"([A-Za-z0-9_.:-]+)"'
-INVOKER=""
-[[ "$ORDER" =~ $INVOKER_RE ]] && INVOKER="${BASH_REMATCH[1]}"
 
-if [[ "$SID" == "$INVOKER" ]]; then
-  MSG="PAUSE-ALL: this thread ran /pause --all (order $GEN). Finish /pause Steps 1-8 for this session's own Monitors and background tasks, then run \`pause-all.sh --confirm-stops --session $SID\` once every owned stop succeeded, so the report lists this thread as paused. Mechanism: .claude/reference/pause-all.md"
-else
-  MSG="PAUSE-ALL: the operator ran /pause --all in another thread, and order $GEN targets this session ($SID). Before other work, run this session's own pause: \`pause-all.sh --apply --session $SID\` (no --live, no --from-text; exit 4 means the order is no longer current — say nothing and continue), then /pause Steps 2-8 for this session's own Monitors and background tasks only, then \`pause-all.sh --confirm-stops --session $SID\` once every owned stop succeeded. If this session owns nothing to stop, print nothing. The merge gate and authorship rules bind as in a plain /pause. Mechanism: .claude/reference/pause-all.md"
+emit() {
+  if [[ "$EVENT" == PostToolUse ]]; then
+    jq -cn --arg m "$1" '{hookSpecificOutput:{hookEventName:"PostToolUse", additionalContext:$m}}' 2>/dev/null || true
+  else
+    printf '%s\n' "$1"
+  fi
+  exit 0
+}
+
+# Once per order on PostToolUse: without the marker, stay silent rather than
+# repeat the notice on every tool call. Returns 1 when the notice must not print.
+mark_notified() {
+  [[ "$EVENT" == PostToolUse ]] || return 0
+  { mkdir -p "$STATE_DIR/notified/$1" && : >"$STATE_DIR/notified/$1/$SAFE"; } 2>/dev/null
+}
+
+# A live /go-on --repo that names this session outranks any pause still
+# pending for it: a thread told to resume is never told to pause again.
+# resume_pending [quiet]: prints the generation of a resume order still in
+# force for this session. Without "quiet" it skips an order this PostToolUse
+# was already told about, so the check costs nothing on later tool calls.
+resume_pending() {
+  local file order gen pending
+  for file in "$STATE_DIR/resume.d"/*.json; do
+    [[ -f "$file" ]] || continue
+    order="$(<"$file")" 2>/dev/null || continue
+    [[ "$order" == *"\"$SID\""* ]] || continue
+    [[ "$order" =~ $HEAD_RE ]] || continue
+    gen="${BASH_REMATCH[1]}"
+    [[ "${BASH_REMATCH[2]}" == open ]] || continue
+    [[ -e "$STATE_DIR/resume-done/$gen/$SAFE" ]] && continue
+    [[ "${1:-}" != quiet && "$EVENT" == PostToolUse && -e "$STATE_DIR/notified/$gen/$SAFE" ]] && continue
+    pending="$("$PA" --resume-pending --session "$SID" --generation "$gen" 2>/dev/null)" || continue
+    [[ "$pending" == "$gen" ]] || continue
+    printf '%s' "$gen"
+    return 0
+  done
+  return 1
+}
+
+if GEN="$(resume_pending)"; then
+  mark_notified "$GEN" || exit 0
+  emit "RESUME: the operator ran /go-on --repo in another thread, and resume order $GEN names this session ($SID). Run /go-on for this session only: it restores this thread's own parked work from its own pause record, and re-arms nothing that is still live. The merge gate and authorship rules bind unchanged. If this session has nothing parked, print nothing. Mechanism: .claude/reference/pause-all.md"
 fi
 
-if [[ "$EVENT" == PostToolUse ]]; then
-  jq -cn --arg m "$MSG" '{hookSpecificOutput:{hookEventName:"PostToolUse", additionalContext:$m}}' 2>/dev/null || true
-else
-  printf '%s\n' "$MSG"
-fi
+# Fast silent path, without jq, for each order on disk: an order that does not
+# name this session, one that is no longer open, a confirmed or resumed
+# receipt, or an already-notified PostToolUse.
+for FILE in "$STATE_DIR/current.json" "$STATE_DIR/current.d"/*.json; do
+  [[ -f "$FILE" ]] || continue
+  ORDER="$(<"$FILE")" 2>/dev/null || continue
+  [[ "$ORDER" == *"\"$SID\""* ]] || continue
+  [[ "$ORDER" =~ $HEAD_RE ]] || continue
+  GEN="${BASH_REMATCH[1]}"
+  [[ "${BASH_REMATCH[2]}" == open ]] || continue
+
+  RECEIPT="$STATE_DIR/receipts/$GEN/$SAFE.json"
+  if [[ -f "$RECEIPT" ]]; then
+    R="$(<"$RECEIPT")" 2>/dev/null || continue
+    [[ "$R" =~ \"(confirmed|resumed)\":true ]] && continue
+  fi
+  [[ "$EVENT" == PostToolUse && -e "$STATE_DIR/notified/$GEN/$SAFE" ]] && continue
+
+  PENDING="$("$PA" --pending --session "$SID" --generation "$GEN" 2>/dev/null)" || continue
+  [[ "$PENDING" == "$GEN" ]] || continue
+  # About to speak: stay silent while a resume order is still in force for
+  # this session, whether or not this tool call was the one told about it.
+  resume_pending quiet >/dev/null && exit 0
+  mark_notified "$GEN" || continue
+
+  INVOKER=""
+  [[ "$ORDER" =~ $INVOKER_RE ]] && INVOKER="${BASH_REMATCH[1]}"
+  if [[ "$ORDER" == *'"scope":"repo"'* ]]; then
+    RAN="/pause"; WHAT="a repo-wide pause"
+  else
+    RAN="/pause --all"; WHAT="/pause --all"
+  fi
+  if [[ "$SID" == "$INVOKER" ]]; then
+    emit "PAUSE-ALL: this thread ran $RAN (order $GEN). Finish /pause Steps 1-8 for this session's own Monitors and background tasks, then run \`pause-all.sh --confirm-stops --session $SID\` once every owned stop succeeded, so the report lists this thread as paused. Mechanism: .claude/reference/pause-all.md"
+  fi
+  emit "PAUSE-ALL: the operator ran $WHAT in another thread, and order $GEN targets this session ($SID). Before other work, run this session's own pause: \`pause-all.sh --apply --session $SID --generation $GEN\` (no --live, no --from-text; exit 4 means the order is no longer current — say nothing and continue), then /pause Steps 2-8 for this session's own Monitors and background tasks only, then \`pause-all.sh --confirm-stops --session $SID\` once every owned stop succeeded (exit 6 names a task the registry still lists as live: stop it, then confirm again). If this session owns nothing to stop, print nothing else. The merge gate and authorship rules bind as in a plain /pause. Mechanism: .claude/reference/pause-all.md"
+done
 exit 0

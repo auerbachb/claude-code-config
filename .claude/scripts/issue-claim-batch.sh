@@ -26,7 +26,9 @@
 #       `unclaimed` straight away; a CLOSED or nonexistent one is `unknown`
 #       (exit 4, not startable), never a startable `unclaimed`;
 #     - an issue in the index is checked in full by `issue-claim.sh --check`
-#       (that is the usual handful, not the whole batch);
+#       (that is the usual handful, not the whole batch) - but only when the
+#       same state read says it is open: an indexed issue whose state read
+#       failed is `unknown` too, never delegated (#2691);
 #     - so is an open issue labelled `human-tasks` (the owner's to-do list,
 #       #2539; the same read returns labels), which therefore reads `claimed`,
 #       never a startable `unclaimed`.
@@ -336,7 +338,10 @@ batch_check() {
     st="$(cat "$WORK/state.$issue" 2>/dev/null || echo err)"
     # An indexed issue, or a `human-tasks` one anywhere, gets the full
     # single-issue check (the latter reads `claimed`, not startable — #2539).
-    if [[ ( "$INDEX_NUMBERS" == *" $issue "* && "$st" != closed ) || "$st" == open-human-tasks ]]; then
+    # Only an issue read as open is delegated: a closed, missing or unreadable
+    # (`err`) one is `unknown` below even when indexed, because the single
+    # check can still call a closed `mine` or `stale` issue startable (#2691).
+    if [[ ( "$INDEX_NUMBERS" == *" $issue "* && "$st" == open ) || "$st" == open-human-tasks ]]; then
       run_one "$i" "$issue" --check ${COMMON[@]+"${COMMON[@]}"}
       continue
     fi

@@ -466,10 +466,40 @@ records the ordered whole round in `.repos["<key>"].rounds["<session>"]`:
 | `session` | The stable dispatch owner, matching the slot key |
 
 `/subagent` Step 7.0 writes only its own slot before the first spawn; `/wave`
-writes nothing. Whole-record CAS protects the read/write gap. Step 8 teardown
-checks the ended membership and session before storing null, and never clears a
-sibling. Unidentified sessions degrade without writing a shared default slot.
+writes nothing. Whole-record CAS protects the read/write gap. The caller
+declares `ROUND_MODE`. `new` (the initial `/pm` batch) replaces a different
+member set and stamps a fresh `dispatched_at`. `extend` (a refill, and a launch
+after `/pm resume`) keeps the recorded order, appends issue numbers that are
+not already members, and preserves `dispatched_at` plus any unknown fields.
+A supplied set that is already contained does not shrink the record. When
+`ROUND_MODE` is unset, a live record is treated as `extend` and a missing
+record is a fresh write. The same-set rules are unchanged: identical order
+writes nothing; a reorder updates `members` only and keeps `dispatched_at`.
+
+A failed teardown leaves that record in place. The next initial batch has to
+declare `new`, or the default `extend` unions the new picks onto the finished
+round. Step 8 teardown clears the slot only when `ENDED_ROUND_ISSUES` is the
+full recorded membership shown on the terminal board, including finished
+members from earlier refills. The order is: emit that board, record
+`--note-rendered --active 0`, then store null. A list of only the latest picks
+does not match, and the slot stays. Teardown never clears a sibling.
+Unidentified sessions degrade without writing a shared default slot.
 No heartbeat age supplies permission to overwrite another owner.
+
+`/board` renders every selected running, merged, and queued row. There is no
+row cap; a 15-row round is normal. Each row is one physical Markdown source
+line. Titles collapse CR, LF, and tab to spaces before the 40-character Scope
+cut, then escape `\` and `|`. Terminal visual wrapping is not a second row.
+
+A cold row costs a title lookup and an estimate lookup, and a PR-backed row
+also reads live PR status. Titles and estimates for the rendering session's
+own round are cached by `board-meta-cache.sh`, keyed by session, then
+`dispatched_at`, then issue. Stored estimate exits are 0 (body), 1 (tier
+fallback), and 2 (`unestimated`). Empty titles and exits 3 and 4 are not
+stored, so the next render looks them up again. A new `dispatched_at` drops
+the previous round's entries. A corrupt file or a failed write is a miss;
+the live lookup still runs. Observers with no own round do not read the cache.
+Live PR `state`, `mergedAt`, start times, and freshness are never cached.
 
 `round-membership.sh` selects the invoking session's own ordered queue/completed
 membership. A separate observer reads a deterministic, deduplicated union labelled
@@ -613,6 +643,20 @@ tick reads `active_pipelines` and exits silently at `0`, so a watch whose `TaskS
 failed, or that no step held an ID for, goes quiet anyway. A teardown that only
 stopped the task would leave the opposite failure — a stale `active_pipelines > 0`
 waiting to fire the moment anything re-armed.
+
+**Resuming a stopped round.** After at least one pipeline resumes, record the board first, then re-arm the persistent Monitor. Each caller supplies its helper, resolved repo key, session, surface and the proven count of running plus queued pipelines. With an empty board, unknown repo or unavailable helper, leave the watch disarmed.
+
+```bash
+if [[ -n "$TABLE_FRESHNESS_SH" && -n "$REPO_KEY" && "${ACTIVE_COUNT:-}" =~ ^[0-9]+$ ]] && (( ACTIVE_COUNT > 0 )); then
+  if "$TABLE_FRESHNESS_SH" --note-rendered --active "$ACTIVE_COUNT" \
+       --repo "$REPO_KEY" --session "$TF_SESSION" --surface "$TF_SURFACE"; then
+    # Hand the returned command to the Monitor tool with persistent: true.
+    "$TABLE_FRESHNESS_SH" --arm-command --repo "$REPO_KEY" --session "$TF_SESSION"
+  else
+    echo 'DEGRADED: table-freshness clock not recorded on resume — floor not re-armed; re-render the "Running now" table on every heartbeat'
+  fi
+fi
+```
 
 **Every call names the same repo and session.** Pass `--repo <owner/name>` and
 `--session <id>` explicitly on `--note-rendered`, `--check`, and `--arm-command`

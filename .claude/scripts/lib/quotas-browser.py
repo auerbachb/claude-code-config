@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Read Cursor usage through an explicitly requested, read-only Chrome bridge."""
-# catalog: token-measurement — Validate private Cursor browser observations and explicitly invoke the supported Claude in Chrome bridge
+"""Validate private Cursor and Claude usage observations, or read Cursor usage through an explicitly requested, read-only Chrome bridge."""
+# catalog: token-measurement — Validate private Cursor and Claude browser observations and explicitly invoke the supported Claude in Chrome bridge (Cursor only)
 import json
 import math
 import os
@@ -52,8 +52,9 @@ CLAUDE_EXTRA_PROPS = {'extra_usage': {'type': 'object'}, 'limit_resets': {'type'
 CLAUDE_SCHEMA['properties'].update(CLAUDE_EXTRA_PROPS)
 SCHEMAS = {'cursor': SCHEMA, 'claude': CLAUDE_SCHEMA}
 
-# How an agent takes a Cursor reading (#1870). The IDE keeps its token encrypted, so the
-# observation route is the supported way to a figure. The built-in browser pane is the
+# How an agent takes a Cursor reading (#1870). The IDE keeps its token encrypted, so when
+# the signed-in Cursor Agent CLI (the default first source since #2629) gives no figure either, the
+# observation route is the supported way to one. The built-in browser pane is the
 # default; Chrome is the alternative. Printed by `--print-instructions cursor`.
 CURSOR_INSTRUCTIONS = '''Cursor usage observation (read-only).
 Page:    https://cursor.com/dashboard/spending  (the Spending tab, not /dashboard/usage)

@@ -71,7 +71,23 @@ exec "$REAL_STATE" "$@"
     def test_changed_set_replaces_only_own_round_without_merging(self):
         for old,new in [(['1','2'],['1']),(['1'],['1','2']),(['1','2'],['3'])]:
             with self.subTest(old=old,new=new):
-                other=record('sess-b',['99'],unknown={'keep':False});self.seed({'sess-a':record('sess-a',old,old_only=True),'sess-b':other});p=self.write('sess-a',new);self.assertEqual(p.returncode,0,p.stderr);v=self.repo()['rounds'];self.assertEqual(v['sess-a']['members'],new);self.assertNotIn('old_only',v['sess-a']);self.assertEqual(v['sess-b'],other)
+                other=record('sess-b',['99'],unknown={'keep':False});self.seed({'sess-a':record('sess-a',old,old_only=True),'sess-b':other});p=self.write('sess-a',new,{'ROUND_MODE':'new'});self.assertEqual(p.returncode,0,p.stderr);v=self.repo()['rounds'];self.assertEqual(v['sess-a']['members'],new);self.assertNotIn('old_only',v['sess-a']);self.assertEqual(v['sess-b'],other)
+    def test_extend_keeps_finished_members_timestamp_and_unknown_fields(self):
+        data=copy.deepcopy(self.data);data['repos'][REPO]['rounds']={'sess-a':record('sess-a',['1','2'],unknown=False)};data['repos'][REPO]['pipelines']={'1':{'pr':10,'state':'MERGED'}};self.save(data)
+        p=self.write('sess-a',['3'],{'ROUND_MODE':'extend'});self.assertEqual(p.returncode,0,p.stderr)
+        got=self.repo()['rounds']['sess-a'];self.assertEqual(got['members'],['1','2','3']);self.assertEqual(got['dispatched_at'],STAMP);self.assertIs(got['unknown'],False);self.assertEqual(got['session'],'sess-a');self.assertEqual(self.repo()['pipelines']['1']['state'],'MERGED')
+    def test_undeclared_mode_with_a_record_unions(self):
+        self.seed({'sess-a':record('sess-a',['1','2'],unknown=False)});p=self.write('sess-a',['3']);self.assertEqual(p.returncode,0,p.stderr);got=self.repo()['rounds']['sess-a'];self.assertEqual(got['members'],['1','2','3']);self.assertEqual(got['dispatched_at'],STAMP);self.assertIs(got['unknown'],False)
+    def test_extend_subset_performs_no_write(self):
+        self.seed({'sess-a':record('sess-a',['1','2'],unknown=False)});before=self.state.read_bytes();p=self.write('sess-a',['1'],{'ROUND_MODE':'extend'});self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(self.state.read_bytes(),before);self.assertFalse((self.home/'calls').exists())
+    def test_extend_cas_loss_is_retained_without_retry(self):
+        self.seed({'sess-a':record('sess-a',['1','2'],unknown=False)});winner=record('sess-a',['7'],winner=True);extra=self.race('sess-a',winner);extra['ROUND_MODE']='extend';p=self.write('sess-a',['3'],extra);self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(self.repo()['rounds']['sess-a'],winner);self.assertIn('changed',p.stdout);self.assert_cas_once()
+    def test_teardown_accepts_the_full_union_and_refuses_latest_picks(self):
+        self.seed({'sess-a':record('sess-a',['1','2','3'])});before=self.state.read_bytes();p=self.clear('sess-a',['3']);self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(self.state.read_bytes(),before)
+        p=self.clear('sess-a',['1','2','3']);self.assertEqual(p.returncode,0,p.stderr);self.assertIsNone(self.repo()['rounds']['sess-a'])
+    def test_queue_fence_keeps_earlier_union_members_and_derives_the_queue(self):
+        self.seed({'sess-a':record('sess-a',['1','2'])});p=self.write('sess-a',['3'],{'ROUND_MODE':'extend'});self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(self.members('sess-a')['members'],['1','2','3'])
+        code=QUEUE+'\nprintf "%s" "$QUEUED_ISSUES"';p=self.run_block(code,extra=dict(ROW_ROUND_MEMBERS=json.dumps(['1','2','3']),ROW_PIPELINES=json.dumps({'1':{'started_at':STAMP,'pr':10}}),ROW_ROUND_PLANNED='[]',ROW_RUNNING_IDS='[]'));self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(p.stdout,'2\n3')
     def test_same_session_cas_loss_is_retained_without_retry(self):
         winner=record('sess-a',['999'],winner=True);p=self.write('sess-a',['1'],self.race('sess-a',winner));self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(self.repo()['rounds']['sess-a'],winner);self.assertIn('changed',p.stdout);self.assert_cas_once()
     def test_different_session_publication_does_not_lose_own_slot(self):

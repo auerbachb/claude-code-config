@@ -17,7 +17,10 @@
 #
 # USAGE
 #   presence.sh status [--json]     one call: state, end, time left. State is here | away | unset.
-#   presence.sh is-away             exit 0 when away (an active unattended window counts), else 1
+#   presence.sh is-away             exit 0 when away (an active unattended window counts), 1 not away,
+#                                   21 unknown: the state could not be evaluated (no jq, no decision library,
+#                                   an unreadable or corrupt state file, a pending closing correction); a
+#                                   caller that gates a menu treats 21 as "do not open" (issue #2706)
 #   presence.sh set here|away|closing --by operator-message|operator-dialog
 #                  [--for <N>m|<N>h | --until-epoch <E> | --rest-of-day | --open-ended]
 #                  [--generation <token>]
@@ -29,7 +32,7 @@
 #                refuses (exit 3) when none is armed — run /leave-by first
 #       --rest-of-day  here: until local midnight; away: until 08:00 local (overnight)
 #       --generation   the token `ask` printed; released after the write
-#   presence.sh ask [--afk]         claim the one dialog; see exit codes. --afk: the operator just said "afk"
+#   presence.sh ask [--afk]         claim the one dialog; see exit codes (20 also when the state is unknown). --afk: the operator just said "afk"
 #                                   with no duration, so a live declaration or recent dismissal does not block;
 #                                   refused (12) while he already reads as away (the unattended guard denies menus)
 #   presence.sh release --generation <token> [--dismissed]
@@ -82,7 +85,8 @@
 #   5 afk-parse refused words that did not come from the operator; 10 another thread holds the dialog, or a set used a stale token (read `status`);
 #   12 a live declaration exists, or a window ran out and the operator has not spoken since (printed; do not ask);
 #   13 the dialog was dismissed in the last hour;
-#   20 the claim could not be verified (do not ask).
+#   20 the claim could not be verified, or the away state could not be read (do not ask);
+#   21 is-away could not evaluate the state (unknown: never read it as "not away").
 #
 # Bash 3.2 compatible (macOS /bin/bash).
 set -uo pipefail
@@ -182,10 +186,59 @@ cmd_status() {
   if [ "$json" -eq 1 ]; then printf '%s\n' "$j"; else status_line "$j"; fi
 }
 
+# The STRICT read behind the predicates (is-away, ask; issue #2706). effective_json above is
+# best-effort for `status` and turns any failure into "unset"; a predicate that gates a menu must not.
+# Sets STRICT_AWAY to yes|no and returns 0, or sets STRICT_WHY and returns UNKNOWN_RC when the state
+# cannot be evaluated: no jq, no decision library, a state path that exists but is not a readable
+# regular file, a file that is not exactly one JSON object, or a jq run that fails or prints anything
+# but one Boolean. Only a CONFIRMED absent file (no entry, no dangling link, a searchable directory)
+# is "unset" without evaluation. Readable states give exactly what effective_json gives.
+# A missing state path is CONFIRMED absent only when the deepest existing ancestor is a searchable
+# directory: below a non-searchable one (HOME itself, say) every test reads "missing" (issue #2706).
+absence_blocked_by() { # prints the blocking directory and returns 0, or returns 1 when absence is confirmed
+  local d
+  d=$(dirname "$STATE_FILE")
+  while [ ! -e "$d" ] && [ ! -L "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do d=$(dirname "$d"); done
+  if [ -d "$d" ] && [ -x "$d" ]; then return 1; fi
+  printf '%s\n' "$d"
+}
+UNKNOWN_RC=21
+STRICT_AWAY=""
+STRICT_WHY=""
+strict_away() {
+  local out rc dir
+  STRICT_AWAY=""; STRICT_WHY=""
+  if [ ! -e "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
+    if dir=$(absence_blocked_by); then STRICT_WHY="$dir cannot be searched"; return "$UNKNOWN_RC"; fi
+    STRICT_AWAY=no; return 0
+  fi
+  [ -n "$JQ" ] || { STRICT_WHY="jq not found"; return "$UNKNOWN_RC"; }
+  [ -f "$LIB_DIR/presence-decision.jq" ] && [ -r "$LIB_DIR/presence-decision.jq" ] ||
+    { STRICT_WHY="decision library $LIB_DIR/presence-decision.jq is missing"; return "$UNKNOWN_RC"; }
+  [ -f "$STATE_FILE" ] || { STRICT_WHY="$STATE_FILE is not a regular file"; return "$UNKNOWN_RC"; }
+  [ -r "$STATE_FILE" ] || { STRICT_WHY="$STATE_FILE is not readable"; return "$UNKNOWN_RC"; }
+  rc=0
+  out=$("$JQ" -L "$LIB_DIR" -s -r --argjson now "$(now)" "$JQ_DECIDE_INCLUDE"' strict_away($now)' "$STATE_FILE" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || { STRICT_WHY="$STATE_FILE could not be evaluated (jq exit $rc)"; return "$UNKNOWN_RC"; }
+  case "$out" in
+    true) STRICT_AWAY=yes ;;
+    false) STRICT_AWAY=no ;;
+    *) STRICT_WHY="the decision printed no single Boolean"; return "$UNKNOWN_RC" ;;
+  esac
+  return 0
+}
+
 # Away, or a window that ran out unanswered (threads handle questions as in away mode).
+# Exit 0 away, 1 not away, UNKNOWN_RC (21) when the state cannot be evaluated (issue #2706): a caller
+# that gates a menu treats 21 as "do not open", never as "not away".
 cmd_is_away() {
-  reconcile_closing
-  [ "$(effective_json | "$JQ" -r 'if .away == true then "yes" else "no" end')" = yes ]
+  if [ -e "$STATE_FILE" ] || [ -L "$STATE_FILE" ]; then
+    [ -n "$JQ" ] || { printf 'presence.sh: away state unknown: jq not found\n' >&2; return "$UNKNOWN_RC"; }
+    # A closing window's end may be stale while its /leave-by correction is pending: no answer then.
+    reconcile_closing || { printf 'presence.sh: away state unknown: a closing-window correction is still pending\n' >&2; return "$UNKNOWN_RC"; }
+  fi
+  strict_away || { printf 'presence.sh: away state unknown: %s\n' "$STRICT_WHY" >&2; return "$UNKNOWN_RC"; }
+  [ "$STRICT_AWAY" = yes ]
 }
 
 # --- time helpers -----------------------------------------------------------
@@ -606,6 +659,8 @@ ask_blocker() {
   # guard denies every menu, so the question could never reach him: refuse (12) and let the caller
   # keep the stored window instead of granting a claim nobody can answer.
   n=$(now)
+  # Issue #2706: a state that cannot be evaluated may hide an away window; never grant the dialog then.
+  strict_away || { printf 'presence.sh: cannot read the away state (%s); not asking\n' "$STRICT_WHY" >&2; return 20; }
   j=$(effective_json)
   if [ "$ASK_AFK" -eq 1 ]; then
     if [ "$(printf '%s' "$j" | "$JQ" -r '.away == true')" = true ]; then
@@ -1068,7 +1123,15 @@ cmd_afk_parse() {
 [ $# -gt 0 ] || { usage; exit 2; }
 sub="$1"; shift
 case "$sub" in -h|--help|help) usage; exit 0 ;; esac
-[ -n "$JQ" ] || { printf 'presence.sh: jq not found\n' >&2; exit 1; }
+# Without jq the predicates answer "unknown", never "not away" (issue #2706): is-away handles it
+# itself (a confirmed absent state file needs no jq), ask cannot verify (20), the rest fail (1).
+if [ -z "$JQ" ]; then
+  case "$sub" in
+    is-away) ;;
+    ask) printf 'presence.sh: jq not found; cannot read the away state, not asking\n' >&2; exit 20 ;;
+    *) printf 'presence.sh: jq not found\n' >&2; exit 1 ;;
+  esac
+fi
 
 args=()
 while [ $# -gt 0 ]; do

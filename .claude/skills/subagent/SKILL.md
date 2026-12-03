@@ -4,7 +4,7 @@ description: Run issues inline as subagents directly from a PM thread — any ti
 argument-hint: "#42 [#55 #61 ...] (one or more issue numbers)"
 ---
 
-> **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Explicit status/verbose requests retain tables and reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery.
+> **Human output:** Apply `.claude/reference/decision-only-output.md` to the examples below.
 
 Execute one or more issues as subagents within the current thread. Each issue goes through the full Phase A/B/C orchestration protocol (fix, review, merge prep) while this skill monitors progress and manages transitions. Inline execution is the default for issues of any tier. Only two of Step 4's three too-big criteria route an issue out to a separate thread; the third — "should be split into multiple PRs" — is decomposed into an inline increment chain instead (Step 5.1).
 
@@ -107,7 +107,7 @@ For each valid issue, extract and record:
 
 ## Step 2: Detect Implementation Plan
 
-For each issue, first try the shared CR plan detector — it encapsulates the canonical substantive-plan filter (`cr-plan-filter.py`: CR author, reject issue-enrichment/Issue-Planner boilerplate and "actions performed" ack lines, then require >200 chars of stripped content plus a heading or numbered step — issue #541) behind a stable CLI. Branch on the exit code explicitly — don't swallow it with `|| true`, or a closed issue (exit 3) and a gh API outage (exit 4) look the same as "no plan" (exit 1):
+For each issue, try the shared CR plan detector first. `cr-plan.sh --help` defines its plan filter, polling options and exit statuses.
 
 ```bash
 PLAN=""
@@ -133,7 +133,6 @@ else
 fi
 ```
 
-Exit codes: `0` plan found on stdout, `1` no plan, `3` issue not found/closed, `4` gh/env error (network, missing `python3`, or filter failure). Run `"$CR_PLAN" --help` for full usage.
 
 **If `$PLAN` is empty (no CR plan), fall back to scanning comments for a human-authored plan** — a tech lead or teammate may have written one directly on the issue. The script intentionally only matches `coderabbitai`, so the human-only fallback scan is the agent's job. Explicitly filter out bot accounts so automated comments can't become `$PLAN`:
 
@@ -1197,7 +1196,7 @@ if [[ -n "$ACTIVE_WORK_CAP_SH" ]]; then
 fi
 ```
 
-- Treat each issue's A→B→C run as one **pipeline**. Keep at most `LIMIT` running at once. `LIMIT` is the run mode's width from `"$ACTIVE_WORK_CAP_SH" --width` (default and speed read 15 unless configured, cheap `CHEAP_MODE_WIDTH` which defaults to the repo's `PIPELINE_CEILING` and may be set lower), already clamped to the repo-wide cap, so a mode never raises that cap (`active-work-cap.md` §Per-mode width). Use the resolved number; do not invent a new one. The count is **your own pipelines** — the ones this skill launches, all authored by you. Per `subagent-orchestration.md` (the canonical author-scoped ceiling), a collaborator's open PRs never enter it, so they can never block you from launching a queued pipeline.
+- Treat each issue's A→B→C run as one **pipeline**. Keep at most `LIMIT` running at once. `LIMIT` is the run mode's width from `"$ACTIVE_WORK_CAP_SH" --width`, already clamped to the repo cap (`.claude/reference/active-work-cap.md` §Per-mode width). The count is **your own pipelines** — the ones this skill launches, all authored by you. Per `subagent-orchestration.md` (the canonical author-scoped ceiling), a collaborator's open PRs never enter it, so they can never block you from launching a queued pipeline.
 - **Default mode judges the width.** `LIMIT` is a maximum, not a target. Read the mode silently with `run-mode.sh get`. In default mode, launch fewer than `LIMIT` when the ready, unqueued issues, the overlap-chain heads, the open PRs still waiting on a bot verdict, or GitHub request headroom say so. Launch that judged number, then write the reason to the repo's `width_judgment` object in `session-state.json` (`mode`, `width`, `limit`, `ready`, `chain_heads`, `awaiting_review`, `reason`), via `session-state.sh --set` as in Step 6.2. A failed write launches nothing.
 - **Cheap mode launches nothing new** while any running pipeline is waiting on a retry or a review round it can still finish first. Running pipelines are untouched. Launch the next queued pipeline only once none is waiting.
 - **One-time notes, keyed in `width_judgment`.** (a) When `LIMIT` is below the mode width because the repo cap binds, print once: `Mode <mode> would run <width> wide; ACTIVE_WORK_CAP holds it at <LIMIT>.` Set `cap_note_printed` true. (b) The first time the running width exceeds the free reviewer's hourly capacity (5 reviews an hour, `active-work-cap.md` §Per-mode width), print once: `Running <N> wide: expect roughly two in three PRs in a busy hour to merge without a bot review.` Set `reviewer_note_printed` true. Never reprint either on a later tick. No paid review is triggered to cover the gap.
@@ -1871,7 +1870,7 @@ Issue #{NUMBER} is already claimed for this pipeline with holder `{CLAIM_HOLDER}
 4. Run the local dual-CLI review per `cr-local-review.md`: resolve `local-review.sh` per RESOLVE, then run it `--tool coderabbit` AND `--tool codeant` (each emits `{"ok":…,"findings":N,"verified_run":…,"failure_mode":…,"log_path":…}`; raw output stays at `log_path`)
    - Union the findings; fix all valid findings.
    - Run all available CLIs again. Repeat until each remaining CLI has one clean pass. Exception: CodeAnt findings counted in `contentless_findings` get the flagged-scope review and **no rerun** — when only contentless findings remain, stop and treat CodeAnt as dropped (`.claude/reference/local-review-cli-failure-modes.md` §Contentless CodeAnt findings).
-   - If a CLI trips a `local-review.sh` bound (`failure_mode: timeout` — idle or ceiling, per `cr-local-review.md`) or errors twice, drop it for the session, resolve or explicitly waive its pre-drop findings in the PR body, gate on the remaining one, and note the drop.
+   - If a CLI trips a `local-review.sh` bound (`failure_mode: timeout` — idle or ceiling; a run whose log shows `heartbeat` + `complete` gets one larger-bound retry first, per `cr-local-review.md` §Timeout & fallback) or errors twice, drop it for the session, resolve or explicitly waive its pre-drop findings in the PR body, gate on the remaining one, and note the drop.
    - If both are down, do one self-review and note it in the PR body — it exits the local loop but never satisfies the GitHub merge gate.
    - **Before committing/pushing**, classify coverage: `both | cr-only | codeant-only | none` (per `cr-local-review.md` "Coverage classification"). Print `[COVERAGE] <level> — <reason>` in-thread. For any degraded state (`none`, `cr-only`, or `codeant-only`), this line is mandatory and must be visible before the push.
 5. Commit all changes in ONE commit.
@@ -1976,6 +1975,9 @@ evidence (`session-state-schema.json` `_rounds_comment`).
 REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
 [[ "$REPO_KEY" == "_unknown" ]] && REPO_KEY=""
 ROUND_ISSUES=(<every issue number in this round, execution order>)
+# Caller-declared: new replaces a different set; extend unions onto this
+# session's record and keeps dispatched_at. Unset with a live record is extend.
+# Unset with no record writes a fresh record, the same as new.
 ROUND_MEMBERS=$(printf '%s\n' "${ROUND_ISSUES[@]:-}" | jq -R . | jq -s -c .)
 ROUND_NOW=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
 # This is an ownership key, unlike table_render's observer/default clock.
@@ -2001,20 +2003,44 @@ else
   else
     WRITE_ROUND=true
     REORDER_ONLY=false
+    EXTEND_UNION=false
     if printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '
       . != null and (((.members - $now) | length) == 0)
       and ((($now - .members) | length) == 0)' >/dev/null; then
       WRITE_ROUND=false
       if ! printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '.members == $now' >/dev/null; then REORDER_ONLY=true; fi
+    else
+      ROUND_MODE_RAW="${ROUND_MODE:-}"
+      if [[ -z "$ROUND_MODE_RAW" ]]; then
+        if [[ "$EXISTING_ROUND" == null ]]; then EFFECTIVE_MODE=new; else EFFECTIVE_MODE=extend; fi
+      elif [[ "$ROUND_MODE_RAW" == extend || "$ROUND_MODE_RAW" == new ]]; then
+        EFFECTIVE_MODE=$ROUND_MODE_RAW
+      else
+        echo 'DEGRADED: ROUND_MODE must be extend or new — round membership not recorded'
+        WRITE_ROUND=false
+        EFFECTIVE_MODE=""
+      fi
+      # extend keeps earlier members, including finished ones, in recorded order.
+      # A supplied set that is already contained makes no write and does not shrink.
+      # The first member stays the recorded one; stoppage notes use it.
+      if [[ "$WRITE_ROUND" == true && "$EXISTING_ROUND" != null && "$EFFECTIVE_MODE" == extend ]]; then
+        if printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '(($now - .members) | length) == 0' >/dev/null; then
+          WRITE_ROUND=false
+        else
+          EXTEND_UNION=true
+        fi
+      fi
     fi
     if [[ "$WRITE_ROUND" == true || "$REORDER_ONLY" == true ]]; then
+      CAS_RC=0
       if [[ "$REORDER_ONLY" == true ]]; then
         # Re-planned order is the same round: keep its original dispatch time.
         ROUND_NOW=$(printf '%s' "$EXISTING_ROUND" | jq -r '.dispatched_at')
-      fi
-      CAS_RC=0
-      if [[ "$REORDER_ONLY" == true ]]; then
         ROUND_VALUE=$(printf '%s' "$EXISTING_ROUND" | jq -c --argjson members "$ROUND_MEMBERS" '.members=$members') || CAS_RC=$?
+      elif [[ "$EXTEND_UNION" == true ]]; then
+        ROUND_VALUE=$(printf '%s' "$EXISTING_ROUND" | jq -c --argjson add "$ROUND_MEMBERS" '
+          .members as $have
+          | .members = ($have + [$add[] | select(. as $m | ($have | index($m)) == null)])') || CAS_RC=$?
       else
         ROUND_VALUE=$(jq -cn --argjson members "$ROUND_MEMBERS" --arg at "$ROUND_NOW" --arg session "$ROUND_SESSION" \
           '{members:$members,dispatched_at:$at,session:$session}') || CAS_RC=$?
@@ -2050,9 +2076,10 @@ from `pipelines`, it owns **no** record — and Step 8's teardown will therefore
 round that is not its own and leave it alone. The one thing a loser must never do is
 write or clear `.round`; everything else about its round is unchanged.
 
-And **do not re-write this record on a refill** — Step 8 promotes a queued member by
-writing that issue's own `started_at`, and that alone flips the row from the derived
-queued view to the running view. `members` describes the round, not what has started.
+A refill dispatch of new picks sets `ROUND_MODE=extend` and unions those picks
+onto the recorded members. It never removes earlier members, including finished
+ones, and it keeps `dispatched_at`. Promoting a member that is already queued
+still writes only that issue's `started_at` (7.1) and does not shrink `members`.
 
 ### 7.1: Record each pipeline's launch time (once, at spawn)
 
@@ -2528,9 +2555,12 @@ Cadence: `"$ACTIVE_WORK_CAP_SH" --poll-interval <running pipelines>` prints 120 
 
    ```bash
    # ENDED_ROUND_ISSUES is CALLER-DECLARED and you assign it right here, exactly
-   # as 7.0's ROUND_ISSUES is: the round that just ended, in 7.0's order. You
-   # know it from the terminal board you just emitted; it is re-declared here
-   # rather than remembered because a compaction wipes 7.0's shell variables.
+   # as 7.0's ROUND_ISSUES is. Redeclare the full recorded membership shown on
+   # the terminal board, including earlier finished members from refills, in
+   # that recorded order. A list of only the latest picks does not match the
+   # union, and the slot stays. Re-declare it rather than remembering 7.0's
+   # shell variables, because a compaction wipes them. Emit the terminal board,
+   # record --note-rendered --active 0, then clear the slot.
    ENDED_ROUND_ISSUES=(<every issue number in the round that just ended, 7.0's order>)
    # An unfilled placeholder is not an empty round — `"${arr[@]}"` on an unset
    # array yields ONE empty string, so ENDED_MEMBERS would be `[""]`, no record
@@ -2570,11 +2600,12 @@ Cadence: `"$ACTIVE_WORK_CAP_SH" --poll-interval <running pipelines>` prints 120 
    fi
    ```
 
-   **Only the round's END clears it.** A refill inside a live round writes the
-   promoted issue's `started_at` (7.1) and nothing else: `members` still describes
-   the same round, and the promoted issue simply stops matching /board's "member
-   with no `started_at`" queued test. Clearing on a refill would delete the queue
-   the board is reading.
+   **Only the round's END clears it.** A refill dispatch of new picks uses
+   `extend` and keeps every earlier member. Promoting one that is already queued
+   writes that issue's `started_at` (7.1) and nothing else: it stops matching
+   /board's "member with no `started_at`" queued test. Clearing on a refill
+   would delete the finished rows the terminal board is showing. The clear
+   list is the full union from that board, not the latest picks alone.
 7. **Check for stale agents.** >15 min for Phase A, >10 min for Phase B, >5 min for Phase C without reporting — investigate.
 8. **Renew due claims (Step 8.1, with `DUE_ONLY=1`).** For each pipeline with a recorded `claim_holder` — running **or queued** (Step 6.0 claims and records queued issues too) — renew only when its `claim_renewed_at` is **≥30 minutes** old. **Never renew on every tick** — a 60-second cadence would cost a GitHub round trip per pipeline per minute for no gain, since the helper itself writes nothing until renewal is due.
 

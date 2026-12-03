@@ -1392,6 +1392,23 @@ HOME="$WINDOW_HOME" "$WINDOW_STATE_SH" --set "$WINDOW_PATH={\"deadline_epoch\":\
 [[ "$(read_refill_window)" == WINDOW_STATE=unverified ]] || fail 'malformed persisted deadline must hold'
 ok_group 'refill checks persisted windows without an invocation flag'
 
+# Issue #2349: other sessions wind down from the recorded declaration, and a relay
+# must not be able to arm, change, or cancel it.
+require_text "$LEAVE_SKILL" 'leave-relay.sh prove' \
+  'a relay check-in must prove the generation before it pauses'
+require_text "$LEAVE_SKILL" 'declaration_generation' \
+  'the proof copy must survive the declarer disarm'
+require_text "$LEAVE_SKILL" 'Do not null `declaration_generation` in this disarm' \
+  'Step 8.5 must not clear the token relays prove against'
+require_text "$LEAVE_SKILL" '--role declarer' \
+  'the declaring session must record itself as the declarer'
+require_text "$PAUSE_SKILL" 'A relay `/pause` skips this entry' \
+  'a relay pause must not tear down the declaring session monitor'
+require_text .claude/rules/scheduling-reliability.md 'leave-relay.sh prove' \
+  'the source-gate rule must name the proved-relay exemption'
+require_text .claude/reference/leave-time.md 'One declaration, a watch per session' \
+  'the relay mechanism lives in leave-time.md'
+
 if [ "$FAILURES" -ne 0 ]; then
   printf 'FAIL: %d leave-time assertion(s) failed\n' "$FAILURES" >&2
   exit 1

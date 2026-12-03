@@ -23,7 +23,10 @@ if [ "${1:-}" = declared-epoch ]; then
   printf '%s\n' "${PRESENCE_EPOCH:-none}"
   exit 0
 fi
-if [ "${1:-}" = is-away ]; then [ "${PRESENCE_AWAY:-0}" = 1 ]; exit; fi
+if [ "${1:-}" = is-away ]; then
+  [ "${PRESENCE_STATUS_FAIL:-0}" = 1 ] && exit 21
+  [ "${PRESENCE_AWAY:-0}" = 1 ]; exit
+fi
 if [ "${1:-}" = status ]; then
   [ "${PRESENCE_STATUS_FAIL:-0}" = 1 ] && exit 1
   if [ "${PRESENCE_AWAY:-0}" = 1 ]; then echo '{"away":true}'; else echo '{"away":false}'; fi

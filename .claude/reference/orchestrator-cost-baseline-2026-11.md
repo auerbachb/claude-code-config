@@ -79,4 +79,24 @@ Two sessions are the minimum the acceptance criterion asks for. They do not esta
 
 ## After-change measurement (Issue #2435)
 
-The lean-orchestrator change (`lean-orchestrator.md`) is merged, but no after-numbers are recorded here yet: the two premium-model `/pm` sessions of five or more pipelines that the comparison needs could not be run from the isolated worktree that implemented it. They are measured after merge with the same report and added to this file, whichever way they come out.
+The change merged on November 18, 2026. Sessions C and D were the earliest two locally retained `/pm` sessions that started after the merge, used the same Fable parent model as the baseline, and had successful Phase A launches for at least five distinct issues. Selection used the skill-usage log, parent message model fields and launch receipts before examining costs. Each issue counted once per session.
+
+| Measure | Session C | Session D |
+|---|---:|---:|
+| Parent transcript dates (UTC) | Nov 19 | Nov 19–30 |
+| Parent model | claude-fable-5-2 | claude-fable-5-2 |
+| Distinct issues with confirmed Phase A launches | 22 | 30 |
+| Parent assistant messages | 522 | 1,002 |
+| Parent tokens (4 fields, known_subtotal) | 211,239,577 | 560,668,246 |
+| Worker tokens (4 fields, known_subtotal) | 499,448,313 | 1,232,999,604 |
+| Workers observed | 95 | 111 |
+| Partial parent share (`parent_share_known_subtotal`, label known_subtotal) | 29.7% | 31.3% |
+| Complete parent share | unknown (`partial_data:unsupported_worker_row`) | unknown (`partial_data:unsupported_worker_row`) |
+| Unsupported worker rows counted | 85 | 336 |
+| Parent turns | 168 | 419 |
+| Changed-nothing turns | 0 | 67 |
+| Ambiguous turns | 1 | 0 |
+
+Both observed parent shares fall between the two baseline values (27.6% and 54.7%). Changed-nothing turns accounted for 0 of 168 turns in C and 67 of 419 in D, compared with 22 of 189 and 23 of 144 before. The reporter classified 160 turns in C and 298 in D as worker-result handling. These totals span different workloads and do not separate the cost of a brief direct lookup from the cost of launching a worker for that lookup. They provide no basis for moving the delegation floor.
+
+**Wake checks.** The retained premium-model PM sessions include notifications mentioning CI failures. The available records did not establish either requested controlled check: a deliberately stopped Phase B worker with no exit report waking the parent within one ceiling tick, or a throwaway PR with a deliberately failed required check waking the parent with a blocker and record pointer. Both remain open in [issue #2457](https://github.com/auerbachb/claude-code-config/issues/2457).

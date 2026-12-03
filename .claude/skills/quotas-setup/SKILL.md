@@ -159,13 +159,7 @@ credential. Full behavior: `.claude/reference/ai-quotas-setup.md`.
   a credential. Signed out prints the sign-in step (`run agy and sign in with your Google
   account`) and `add` still registers the slot; `list` shows `needs-login`. A lapsed access
   token with a refresh token still counts as signed in (it renews the next time `agy` runs).
-  `/quotas` reads the figures itself from Google's quota service with
-  the sign-in `agy` holds (Issue #2465; source `backend`, used in memory only, never stored). If
-  that fails, the fallback is the `/usage` panel text: tell the user to run `agy` and sign in, or
-  to run `agy`, type `/usage`, copy the panel, then run `pbpaste | quotas-antigravity-capture.sh --stdin` (`--stdin` reads piped input, not the
-  clipboard itself; or `--from-file <file>`); `--live` tries
-  `agy -p "/usage"` and is unverified. `/quotas` shows whether a saved panel exists and how old it
-  is. Display only.
+  For the Antigravity read order and provenance, see `.claude/skills/quotas/SKILL.md` under **Antigravity rows**. To capture a panel manually, run `agy`, sign in, type `/usage`, copy the panel and run `pbpaste | quotas-antigravity-capture.sh --stdin` (or use `--from-file <file>`). `--live` tries `agy -p "/usage"` and is unverified. The account is display only.
 
 The `claude` and `codex` logins are interactive and blocking. Tell the user one is about
 to open, and let it run — a magic link or SSO round trip can take a minute. Adding a
