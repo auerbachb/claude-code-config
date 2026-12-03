@@ -127,8 +127,12 @@ hint=$(sed -n 's/^argument-hint: "\(.*\)"$/\1/p' "$skill/SKILL.md")
 [[ -n "$hint" && ${#hint} -le 160 && "$hint" == *menu* ]]
 menu="$skill/modules/shared/menu.md"
 grep -Fq 'unattended.sh is-active' "$menu"
-grep -Fq 'jq -e . ~/.claude/session-state.json' "$menu"
-grep -Fq 'a file that exists but fails to parse is unknown, never inactive' "$menu"
+grep -Fq 'exit 21' "$menu"
+grep -Fq 'leaves the away state unknown, never inactive' "$menu"
+if grep -Fq 'jq -e . ~/.claude/session-state.json' "$menu"; then
+  printf '%s\n' 'FAIL: menu guard still parses the state file itself (issue #2706)' >&2
+  exit 1
+fi
 grep -Fq 'Equivalent command: /pm' "$menu"
 grep -Fq 'cold-start only' "$menu"
 
