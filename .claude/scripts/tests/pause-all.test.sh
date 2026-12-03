@@ -74,10 +74,10 @@ check "$(grep -q 'cr-merge-gate.md' "$PAUSE_SKILL" && echo true || echo false)" 
   "pause skill still binds the merge gate"
 check "$(grep -q 'authored by `@me`' "$PAUSE_SKILL" && echo true || echo false)" \
   "authorship rule is unchanged"
-check "$(grep -q 'plain /pause does not invoke pause-all.sh' "$PAUSE_SKILL" && echo true || echo false)" \
-  "plain /pause does not call the machine-wide script"
-check "$(grep -Fq 'if [[ "$PAUSE_ALL" == true ]]' "$PAUSE_SKILL" && echo true || echo false)" \
-  "dispatch runs only on the --all branch"
+check "$(grep -q -- '--this-thread does not invoke pause-all.sh' "$PAUSE_SKILL" && echo true || echo false)" \
+  "a this-thread pause does not call the script (issue #2707 made the repo the default)"
+check "$(grep -Fq 'if [[ "$PAUSE_SCOPE" == repo || "$PAUSE_SCOPE" == machine ]]' "$PAUSE_SKILL" && echo true || echo false)" \
+  "dispatch runs only for the repo and machine scopes"
 check "$(grep -q 'pause-all.sh --list' "$GO_ON" && echo true || echo false)" \
   "go-on names the machine-wide list"
 check "$(grep -q 'pause-all.sh --list' "$PAUSE_RESUME" && echo true || echo false)" \

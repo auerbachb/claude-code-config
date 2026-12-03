@@ -352,12 +352,13 @@ Registered on **`SessionStart`** with a 5 s timeout and **`SessionEnd`** with a 
 
 ## pause-all-relay.sh
 
-Carries a machine-wide `/pause --all` to every other thread on this computer (Issue #2631).
+Carries a pause order to every thread it names: the repo-wide plain `/pause`, or the machine-wide `/pause --all` (Issues #2631, #2707).
 
-- **SessionStart:** registers the session in `~/.claude/pause-all/registry/` under the hook-native `session_id` (the id `pause-launch-gate.sh` matches on) and its working directory's origin repo. **SessionEnd** removes the entry.
-- **UserPromptSubmit / PostToolUse:** registers a session that predates the hook, then, only when the current pause-all order targets this session and its pause is not confirmed or resumed, tells the thread to run `pause-all.sh --apply`, its own `/pause` Steps 2–8, and `--confirm-stops` (every prompt while pending; once per order on PostToolUse).
+- **SessionStart:** registers the session in `~/.claude/pause-all/registry/` under the hook-native `session_id` (the id `pause-launch-gate.sh` matches on), its working directory's origin repo, and the app's own id for the session (`CLAUDE_CODE_HOST_SESSION_ID`) when the hook's environment carries one; that id is how recorded lineage and a wake message find the session (Issue #2707). **SessionEnd** removes the entry.
+- **UserPromptSubmit / PostToolUse:** registers a session that predates the hook, then, only when an open pause order (the machine-wide one, or the session's repo's own under `current.d/`) targets this session and its pause is not confirmed or resumed, tells the thread to run `pause-all.sh --apply`, its own `/pause` Steps 2–8, and `--confirm-stops` (every prompt while pending; once per order on PostToolUse).
 
 Silent when no order is pending; fails open on any missing helper or bad payload. A thread with no further turn and no tool call is not reached — it stays not confirmed, and the gate `--dispatch` armed still blocks its launches. Mechanism: `.claude/reference/pause-all.md`. Tests: `.claude/scripts/tests/pause-all.test.sh`.
+- **Repo-wide resume:** when a `/go-on --repo` resume order names this session and its pause from that order is still parked, tells the thread to run its own `/go-on`. A pending resume outranks a pending pause, so a thread told to resume is not told to pause again.
 
 ## spend-subagent-tracker.sh
 
