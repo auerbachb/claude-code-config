@@ -75,12 +75,12 @@ reset_issue() {
   export FAKE_COMMENTS_MODE="json"
   echo 0 > "$STATE/comment_reads"
   echo 0 > "$STATE/edit_calls"
-  rm -f "$STATE/delete_hook_done" "$STATE/hook_done" "$STATE/issue_state" "$STATE/edit_hook_done" "$STATE/read_hook_done"
+  rm -f "$STATE/delete_hook_done" "$STATE/hook_done" "$STATE/issue_state" "$STATE/edit_hook_done" "$STATE/read_hook_done" "$STATE/claim_comment_hook_done"
   unset CLAIM_STALE_HOURS CLAIM_RENEW_MINUTES
   unset FAKE_COMMENT_POST_MODE FAKE_COMMENT_DELETE_MODE FAKE_AFTER_DELETE_HOOK
   unset FAKE_COMMENTS_FAIL_AFTER FAKE_AFTER_POST_HOOK
   unset FAKE_EDIT_FAIL_AT FAKE_AFTER_EDIT_HOOK FAKE_AFTER_EDIT_AT
-  unset FAKE_AFTER_COMMENTS_READ_HOOK FAKE_AFTER_COMMENTS_READ_AT
+  unset FAKE_AFTER_COMMENTS_READ_HOOK FAKE_AFTER_COMMENTS_READ_AT FAKE_AFTER_CLAIM_COMMENT_HOOK
 }
 
 # ---- stub gh on PATH ----------------------------------------------------------
@@ -242,6 +242,10 @@ case "${1:-}" in
         jq --argjson id "$ID" --arg body "$BODY" --arg login "${FAKE_VIEWER:-}" --arg at "$CREATED" \
           '. + [{id: $id, body: $body, created_at: $at, user: {login: $login}}]' \
           "$S/comments.json" > "$S/c.tmp" && mv "$S/c.tmp" "$S/comments.json"
+        # Single-use hook after an acquisition's marker lands (#2691).
+        if [[ -n "${FAKE_AFTER_CLAIM_COMMENT_HOOK:-}" && ! -e "$S/claim_comment_hook_done" ]]; then
+          : > "$S/claim_comment_hook_done"; eval "$FAKE_AFTER_CLAIM_COMMENT_HOOK"
+        fi
         echo "commented"
         ;;
       *) echo "unexpected issue subcommand: $sub" >&2; exit 99 ;;
@@ -2010,6 +2014,104 @@ check_eq "closed unreadable marker: unknown" "unknown" "$(jq -r .verdict <<<"$OU
 check_eq "closed unreadable marker: exit 4" 4 "$RC"
 check_eq "closed unreadable marker: claim_state null" "null" "$(jq -r .claim_state <<<"$OUT")"
 check_eq "closed unreadable marker: issue_state closed" "closed" "$(jq -r .issue_state <<<"$OUT")"
+
+echo "== (2691) acquisition re-read and bare/guarded release interleavings =="
+holder_marker_count() {  # holder_marker_count <holder>: claim markers carrying that holder
+  jq --arg h "$1" '[ .[] | select(.body | contains("<!-- claude-claim:"))
+    | select((.body | capture("claude-claim: (?<p>.*) -->").p | fromjson | .holder) == $h) ] | length' "$STATE/comments.json"
+}
+# A concurrent writer's marker for holder threadB lands in the same second as
+# this run's, with the higher id, so it wins the (created_at, id) tie.
+inject_foreign_claim() {  # inject_foreign_claim <login> <created_at>
+  jq -n --arg l "$1" --arg at "$2" '{id: 999999, created_at: $at, user: {login: $l},
+    body: ("<!-- claude-claim: " + ({holder: "threadB", login: $l} | tojson) + " -->")}' > "$STATE/inject.json"
+}
+INJECT_HOOK='jq --slurpfile x "$S/inject.json" ". + \$x" "$S/comments.json" > "$S/h.tmp" && mv "$S/h.tmp" "$S/comments.json"'
+
+# Prediction 2: an ordinary acquisition whose re-read finds a readable foreign winner.
+for who in alice bob; do
+  reset_issue
+  AT="$(date -u +%FT%TZ)"
+  inject_foreign_claim "$who" "$AT"
+  FAKE_COMMENT_CREATED_AT="$AT" FAKE_AFTER_EDIT_HOOK="$INJECT_HOOK" run 873 --claim --holder threadA --json
+  check_eq "lost acquisition ($who wins): exit 1" 1 "$RC"
+  check_eq "lost acquisition ($who wins): verdict claimed, not mine" claimed "$(jq -r .verdict <<<"$OUT")"
+  check_eq "lost acquisition ($who wins): names the winner" threadB "$(jq -r .claimant_holder <<<"$OUT")"
+  check_contains "lost acquisition ($who wins): reason says the race was lost" "lost-race" "$(jq -r .reason <<<"$OUT")"
+  check_eq "lost acquisition ($who wins): this run's marker was withdrawn" 0 "$(holder_marker_count threadA)"
+  check_eq "lost acquisition ($who wins): the winner's marker is kept" 1 "$(holder_marker_count threadB)"
+  check_eq "lost acquisition ($who wins): the label stays for the winner" in-progress "$(cat "$STATE/labels")"
+  run 873 --check --holder threadA
+  check_eq "lost acquisition ($who wins): threadA now reads claimed" claimed "$OUT"
+done
+reset_issue
+AT="$(date -u +%FT%TZ)"
+inject_foreign_claim alice "$AT"
+FAKE_COMMENT_CREATED_AT="$AT" FAKE_AFTER_EDIT_HOOK="$INJECT_HOOK" run 873 --claim --holder threadA
+run 873 --check --holder threadB
+check_eq "lost acquisition: the winner still reads mine" mine "$OUT"
+# Control: with no concurrent writer the same acquisition is mine/0.
+reset_issue
+run 873 --claim --holder threadA --json
+check_eq "uncontested acquisition: mine/0" "mine 0" "$(jq -r .verdict <<<"$OUT") $RC"
+
+# Prediction 3: an ordinary acquisition whose re-read fails.
+reset_issue
+FAKE_COMMENTS_FAIL_AFTER=1 run 873 --claim --holder threadA --json
+check_eq "unverified acquisition: exit 4" 4 "$RC"
+check_eq "unverified acquisition: verdict unknown, not mine" unknown "$(jq -r .verdict <<<"$OUT")"
+check_contains "unverified acquisition: reason" "claim-unverified" "$(jq -r .reason <<<"$OUT")"
+check_eq "unverified acquisition: marker retained" 1 "$(holder_marker_count threadA)"
+check_eq "unverified acquisition: label retained" in-progress "$(cat "$STATE/labels")"
+run 873 --claim --holder threadA
+check_eq "unverified acquisition: a retry by the same holder reads mine" "mine 0" "$OUT $RC"
+# The re-read succeeds but this run's marker is gone (a concurrent release).
+reset_issue
+FAKE_AFTER_CLAIM_COMMENT_HOOK='echo "[]" > "$S/comments.json"' run 873 --claim --holder threadA --json
+check_eq "vanished marker: unknown/4, not mine" "unknown 4" "$(jq -r .verdict <<<"$OUT") $RC"
+check_contains "vanished marker: reason" "not found on re-read" "$(jq -r .reason <<<"$OUT")"
+
+# Prediction 4: interleavings of a bare (account-level) and a guarded release.
+BARE_RELEASE="\"$CLAIM_TEST_SHELL\" \"$SCRIPT\" 873 --release --holder threadA >/dev/null 2>&1"
+CLAIM_B="\"$CLAIM_TEST_SHELL\" \"$SCRIPT\" 873 --claim --holder threadB >/dev/null 2>&1"
+# 4a: a bare release lands between the guarded release's read and its delete.
+reset_issue
+run 873 --claim --holder threadA
+run 873 --check --holder threadA --json
+OBSERVED_CLAIM_ID=$(jq -r .claim_comment_id <<<"$OUT")
+FAKE_AFTER_COMMENTS_READ_AT=$(( $(cat "$STATE/comment_reads") + 1 )) FAKE_AFTER_COMMENTS_READ_HOOK="$BARE_RELEASE" \
+  run 873 --release --holder threadA --expect-claim-id "$OBSERVED_CLAIM_ID"
+check_eq "bare inside guarded: the bare release ran" yes "$([[ -e "$STATE/read_hook_done" ]] && echo yes || echo no)"
+check_eq "bare inside guarded: guarded release ends unclaimed/0" "unclaimed 0" "$OUT $RC"
+check_eq "bare inside guarded: no marker left" 0 "$(claim_comment_count)"
+check_eq "bare inside guarded: no label left" "" "$(cat "$STATE/labels")"
+# 4b: a bare release AND a new claim land between the guarded read and its delete.
+reset_issue
+run 873 --claim --holder threadA
+run 873 --check --holder threadA --json
+OBSERVED_CLAIM_ID=$(jq -r .claim_comment_id <<<"$OUT")
+FAKE_AFTER_COMMENTS_READ_AT=$(( $(cat "$STATE/comment_reads") + 1 )) FAKE_AFTER_COMMENTS_READ_HOOK="$BARE_RELEASE; $CLAIM_B" \
+  run 873 --release --holder threadA --expect-claim-id "$OBSERVED_CLAIM_ID"
+check_eq "bare+reclaim inside guarded: guarded release stops (exit 5)" 5 "$RC"
+check_eq "bare+reclaim inside guarded: the new claim's marker survives" 1 "$(holder_marker_count threadB)"
+check_eq "bare+reclaim inside guarded: the new claim keeps its label" in-progress "$(cat "$STATE/labels")"
+run 873 --check --holder threadB
+check_eq "bare+reclaim inside guarded: the new holder still reads mine" mine "$OUT"
+# 4c: a guarded release and a new claim land between a bare release's read and its delete.
+# The bare release deletes only the IDs it read, so the new marker survives; it
+# still drops the label from its own snapshot - the documented residual
+# metadata race (issue-claim.md), so the label is not asserted here.
+reset_issue
+run 873 --claim --holder threadA
+run 873 --check --holder threadA --json
+OBSERVED_CLAIM_ID=$(jq -r .claim_comment_id <<<"$OUT")
+GUARDED_RELEASE="\"$CLAIM_TEST_SHELL\" \"$SCRIPT\" 873 --release --holder threadA --expect-claim-id $OBSERVED_CLAIM_ID >/dev/null 2>&1"
+FAKE_AFTER_COMMENTS_READ_AT=$(( $(cat "$STATE/comment_reads") + 1 )) FAKE_AFTER_COMMENTS_READ_HOOK="$GUARDED_RELEASE; $CLAIM_B" \
+  run 873 --release --holder threadA
+check_eq "guarded+reclaim inside bare: bare release still exits 0" "unclaimed 0" "$OUT $RC"
+check_eq "guarded+reclaim inside bare: the new claim's marker is never deleted" 1 "$(holder_marker_count threadB)"
+run 873 --check --holder threadB
+check_eq "guarded+reclaim inside bare: the new holder still reads mine" mine "$OUT"
 
 echo
 echo "== summary: $PASS passed, $FAIL failed =="

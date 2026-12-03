@@ -249,7 +249,7 @@ The script caches `.prs["{{PR_NUMBER}}"].bugbot_installed` in `~/.claude/session
 
 Do not hand-roll fallback timing here. The mandatory Reviewer Escalation Gate above owns rate-limit fast-path handling, CR silence thresholds, BugBot installed-cache behavior, Greptile trigger eligibility, and self-review fallback. Polling cadence is the poll cycle above; a clean CR check-run completion short-circuits the wait, but Phase B must still verify the merge gate (explicit `APPROVED` review on current HEAD SHA per `cr-merge-gate.md` Step 1) before exiting — completion alone is not approval.
 
-> **Owner approval required (issue #1897).** Never post `@cursor review` or `@greptileai` by hand. A paid review the owner approved is recorded as a grant for one PR, HEAD, and vendor (issue #1898); spend it only with `run_script paid-review-grant.sh --trigger {{PR_NUMBER}} --vendor cursor|greptile` — `STATUS=triggered` is the only success, and any refusal means follow `no_reviewer`. Never ask the owner and never write a grant from this agent. Decline any vendor offer to pay for a review now unless `paid-review-grant.sh --offer-check` answers `STATUS=consumed`. Contract: `.claude/reference/paid-review-approval.md`.
+> Follow `.claude/reference/paid-review-approval.md` for every paid review or vendor offer. This agent can consume an existing grant with `run_script paid-review-grant.sh --trigger {{PR_NUMBER}} --vendor cursor|greptile`. It never asks the owner or writes a grant. On refusal, follow `no_reviewer`.
 
 ### CR Merge Gate
 
@@ -333,27 +333,14 @@ Merge-ready when: no findings (clean), all P1/P2 fixed with every thread resolve
 
 ## CI Health Check (MANDATORY — every poll cycle)
 
-Check ALL check-runs, not just CodeRabbit. The shared `$STATE` bundle (fetched once per cycle) already includes the full split — `.check_runs.all`, `.check_runs.failing_runs`, `.check_runs.in_progress_runs`:
-
-```bash
-# All runs
-jq '.check_runs.all' "$STATE"
-
-# Blocking conclusions (failure, timed_out, action_required, startup_failure, stale)
-jq '.check_runs.failing_runs' "$STATE"
-
-# Still running / queued
-jq '.check_runs.in_progress_runs' "$STATE"
-```
-
-**Blocking conclusions:** `failure`, `timed_out`, `action_required`, `startup_failure`, `stale`. Investigate immediately — fix, commit, push.
+Inspect `.check_runs.all`, `.check_runs.failing_runs` and `.check_runs.in_progress_runs` in the current `$STATE` bundle every cycle. Apply `.claude/rules/cr-github-review.md` §CI Health Check to all runs. Investigate a blocking conclusion immediately.
 
 ## Processing Findings (Either Reviewer)
 
 1. Verify each finding against actual code before fixing
 2. Fix ALL valid findings in one commit, push once
-3. Reply to every thread (CR: include `@coderabbitai`; BugBot: plain text only, no `@cursor`; Greptile: plain text only, no `@greptileai`) through `reply-thread.sh` **with the mandatory verdict flags** (issue #1842): `--verdict fixed|deferred|declined --defect real|not`. `--defect real` only when the finding named a behaviour the code would actually have gotten wrong; `not` for style, duplication, or a reviewer misreading. `--fix` is required with `--defect real` (issue #1843): `as-given` (suggestion applied as proposed), `adapted` (right direction, code rewritten), `wrong` (proposed fix incorrect), `none` (no fix suggested). Leave `--agent` at its default. Mapping: `.claude/reference/review-stack-audit.md` §The marker.
-4. Resolve threads via `resolve-review-threads.sh` — **NEVER call `resolveReviewThread` inline**; use `run_script resolve-review-threads.sh {{PR_NUMBER}} --thread-ids <id1,id2>` (or `--thread-ids-file`). Exit 2 with `ERROR: refused N non-thread ID(s)` means the set contains a non-thread ID (comment node ID or numeric `databaseId`) and nothing was mutated: correct the set to thread IDs (`reviewThreads.nodes[].id`, usually `PRRT_…`) and re-run — never an inline `resolveReviewThread` mutation. Exit 2 without that line is a usage error (malformed arguments, invalid PR number, conflicting options): fix the invocation
+3. Reply to every thread (CR: include `@coderabbitai`; BugBot: plain text only, no `@cursor`; Greptile: plain text only, no `@greptileai`) through `reply-thread.sh` **with the mandatory verdict flags**. Choose their values from `.claude/reference/review-stack-audit.md` §The marker and leave `--agent` at its default.
+4. Resolve threads via `resolve-review-threads.sh` — **NEVER call `resolveReviewThread` inline**; use `run_script resolve-review-threads.sh {{PR_NUMBER}} --thread-ids <id1,id2>` (or `--thread-ids-file`). For exit 2, correct the IDs or invocation using `resolve-review-threads.sh --help` and rerun the helper.
 5. Resume polling
 
 > **"Duplicate" findings are NOT resolved.** Always verify against actual code before dismissing.

@@ -3080,10 +3080,11 @@ share_desk_line() { # <profile_dir>
     fi
     rc=0
     hqb_lookup "$cfg" || rc=$?
+    # Balance the case patterns inside $(...) for the macOS Bash 3.2 parser.
     case "$rc" in
-      0) printf 'bound\t%s\t%s\n' "$HQB_NAME" "$HQB_SCHEMA" ;;
-      3) printf 'unbound\n' ;;
-      *) printf 'unknown\t%s\n' "$HQB_REASON" ;;
+      (0) printf 'bound\t%s\t%s\n' "$HQB_NAME" "$HQB_SCHEMA" ;;
+      (3) printf 'unbound\n' ;;
+      (*) printf 'unknown\t%s\n' "$HQB_REASON" ;;
     esac
   )" || res=$'unknown\tthe desk registry lookup failed'
   # First line only, same as `read`. A missing tab leaves the later fields empty

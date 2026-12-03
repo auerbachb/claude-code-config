@@ -33,8 +33,9 @@ class Browser(unittest.TestCase):
             with self.assertRaises(ValueError):
                 browser.validate(doc, 'fixture', email, now)
         doc['rows'][0]['used_pct'] = None
-        with self.assertRaises(ValueError):
-            browser.validate(doc, 'fixture', '', 1000)
+        # The matching email clears the identity check, so only the null usage can reject it.
+        with self.assertRaisesRegex(ValueError, r'^missing_usage$'):
+            browser.validate(doc, 'fixture', 'fixture@example.com', 1000)
 
     def test_cursor_email_optional_but_never_loosened_otherwise(self):
         """#1870: only Cursor may omit the email; it is then unverified. Claude and bad emails stay rejected."""
@@ -61,7 +62,7 @@ class Browser(unittest.TestCase):
                 browser.validate(doc, 'fixture', 'fixture@example.com', 1000, 'claude')
 
     def test_verified_only_when_a_supplied_email_matched_a_known_expected_one(self):
-        """#1870: identity_verified is never claimed for a non-ok status or an unchecked email."""
+        """#1870: a Cursor identity_verified is True only when a supplied email matched a known expected one, whatever the status."""
         ok = browser.validate(observation(), 'fixture', 'fixture@example.com', 1000)
         self.assertIs(ok['identity_verified'], True)
         # No known expected email to compare against: nothing was matched.
@@ -375,7 +376,7 @@ class Browser(unittest.TestCase):
             self.assertEqual(err.getvalue(),'')
 
     def test_claude_organization_binding_and_provider_only_read(self):
-        """A Claude observation may verify identity by organization ID (#2337); Cursor's schema stays exact."""
+        """A Claude observation's organization ID is an extra check on the required email, never a substitute (#2337); Cursor's schema stays exact."""
         org = '6f1c2a4e-0d3b-4c5e-9a7b-123456789abc'
         other = '0a0a0a0a-0b0b-4c0c-8d0d-e1e1e1e1e1e1'
 

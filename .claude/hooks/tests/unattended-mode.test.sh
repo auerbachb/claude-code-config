@@ -24,6 +24,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+source "$REPO_ROOT/.claude/scripts/tests/lib/unattended-question-fields.bash" || exit 1
 SCRIPT="$REPO_ROOT/.claude/scripts/unattended.sh"
 GUARD="$REPO_ROOT/.claude/hooks/unattended-question-guard.sh"
 DIGEST="$REPO_ROOT/.claude/hooks/unattended-digest.sh"
@@ -156,10 +157,10 @@ has "reason: asks for the plain-words fields at once (issue #2598)" "$REASON" "u
 
 # ---------------------------------------------------------------- script
 printf '== record / update / per repo\n'
-ID=$(U record --question "Rename the job?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "keep the name" --did "kept the name")
+ID=$(U record --question "Rename the job?" "${valid_question_fields[@]}" --recommended "keep the name" --did "kept the name")
 check "agent record gets the next id" "$ID" "U-3"
 U update U-2 --did "parked the merge" ; check "update exits 0" "$?" "0"
-IDB=$( (cd "$REPO_B" && "$SCRIPT" record --question "B?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" ) )
+IDB=$( (cd "$REPO_B" && "$SCRIPT" record --question "B?" "${valid_question_fields[@]}" ) )
 check "another repo has its own ids" "$IDB" "U-1"
 check "pending in repo A" "$(U pending)" "3"
 
@@ -182,7 +183,7 @@ has "the same session's next prompt gets a one-line summary with the count and i
 lacks "the summary is not the full list again" "$SCTX" "Recommended:"
 
 printf '== window end\n'
-U record --question "Late question?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "yes" >/dev/null
+U record --question "Late question?" "${valid_question_fields[@]}" --recommended "yes" >/dev/null
 OUT=$(prompt_payload "$REPO_A" "<ci-monitor-event>tick</ci-monitor-event>" | "$DIGEST")
 check "automated prompt before the end: nothing" "$OUT" ""
 # End the window: rewrite the flag through session-state.sh, as `on` does.
@@ -210,7 +211,7 @@ check "after the return: the menu renders" "$OUT" ""
 printf '== origin-less repos, failed writes\n'
 NO_A="$TMP/no-origin-a"; NO_B="$TMP/no-origin-b"
 git init -q "$NO_A"; git init -q "$NO_B"
-(cd "$NO_A" && "$SCRIPT" record --question "A only?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" >/dev/null)
+(cd "$NO_A" && "$SCRIPT" record --question "A only?" "${valid_question_fields[@]}" >/dev/null)
 check "two repos without an origin do not share a file" "$( (cd "$NO_B" && "$SCRIPT" pending) )" "0"
 check "the first still has its question" "$( (cd "$NO_A" && "$SCRIPT" pending) )" "1"
 # A jq that dies after printing partial JSON: no receipt, nothing appended.
@@ -222,13 +223,13 @@ exit 137
 FAKEJQ
 chmod +x "$FAKE/jq"
 BEFORE=$(wc -l <"$QF" | tr -d ' ')
-OUT=$( (cd "$REPO_A" && PATH="$FAKE:$PATH" "$SCRIPT" record --question "Killed?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" 2>/dev/null); echo "rc=$?")
+OUT=$( (cd "$REPO_A" && PATH="$FAKE:$PATH" "$SCRIPT" record --question "Killed?" "${valid_question_fields[@]}" 2>/dev/null); echo "rc=$?")
 check "a killed jq prints no receipt" "$OUT" "rc=1"
 check "and appends nothing" "$(wc -l <"$QF" | tr -d ' ')" "$BEFORE"
 
 printf '== off\n'
 U on --for 1h >/dev/null
-U record --question "Q at off?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" >/dev/null
+U record --question "Q at off?" "${valid_question_fields[@]}" >/dev/null
 PEND_BEFORE_OFF=$(U pending)
 OFF=$(U off)
 has "off: switches off" "$OFF" "unattended: off"
@@ -253,8 +254,8 @@ sprompt() { # CWD SESSION_OR_EMPTY — the hook's additionalContext for an opera
     + (if $sid == "" then {} else {session_id: $sid} end)' | "$DIGEST" | jq -r '.hookSpecificOutput.additionalContext // ""'
 }
 "$SCRIPT" on --for 6h >/dev/null
-UC record --question "Pick the region?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "us-east" >/dev/null
-UC record --question "Rename the table?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "keep" >/dev/null
+UC record --question "Pick the region?" "${valid_question_fields[@]}" --recommended "us-east" >/dev/null
+UC record --question "Rename the table?" "${valid_question_fields[@]}" --recommended "keep" >/dev/null
 BEFORE=$(wc -l <"$QC" | tr -d ' ')
 D1=$(UC digest); D2=$(UC digest --mark)
 has "digest lists both" "$D1" "U-2: Rename the table?"
@@ -273,7 +274,7 @@ has "same session: one summary line with the count and both ids" "$C2" "2 saved 
 lacks "same session: no second full listing" "$C2" "Recommended:"
 check "still pending after being shown twice" "$(UC pending)" "2"
 
-UC record --question "Third thing?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "yes" >/dev/null
+UC record --question "Third thing?" "${valid_question_fields[@]}" --recommended "yes" >/dev/null
 C3=$(sprompt "$REPO_C" s-c1)
 has "a question saved after the first listing appears in full" "$C3" "U-3: Third thing?"
 has "and the header counts only the new one" "$C3" "Questions recorded while you were away (1)"
@@ -325,8 +326,8 @@ check "dismiss another id" "$(UC dismiss U-3 --reason 'stale' | tr '\n' ' ')" "U
 check "all resolved: pending 0" "$(UC pending)" "0"
 check "all resolved: the hook lists nothing" "$(sprompt "$REPO_C" s-c10)" ""
 check "all resolved: digest prints nothing" "$(UC digest)" ""
-UC record --question "Fourth?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" >/dev/null
-UC record --question "Fifth?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" >/dev/null
+UC record --question "Fourth?" "${valid_question_fields[@]}" >/dev/null
+UC record --question "Fifth?" "${valid_question_fields[@]}" >/dev/null
 check "dismiss several ids in one act" "$(UC dismiss U-4 U-5 --reason 'bulk' | tr '\n' ' ')" "U-4 dismissed U-5 dismissed "
 check "and both are recorded" "$(jq -s '[.[] | select(.type == "dismissed" and .reason == "bulk")] | length' "$QC")" "2"
 
@@ -343,7 +344,7 @@ check "list --all --json: spans repos" "$(UC list --all --json | jq -r '[.[].rep
 
 printf '== issue #2352: records written before this change\n'
 REPO_D="$TMP/repo-d"; git init -q "$REPO_D"; git -C "$REPO_D" remote add origin https://github.com/acme/legacy.git
-(cd "$REPO_D" && "$SCRIPT" record --question "Old one?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" >/dev/null && "$SCRIPT" record --question "Old two?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" >/dev/null)
+(cd "$REPO_D" && "$SCRIPT" record --question "Old one?" "${valid_question_fields[@]}" >/dev/null && "$SCRIPT" record --question "Old two?" "${valid_question_fields[@]}" >/dev/null)
 printf '%s\n' '{"type":"listed","through":2,"at":1}' >>"$UDIR/acme__legacy.jsonl"
 check "an old listed watermark hides nothing: pending" "$( (cd "$REPO_D" && "$SCRIPT" pending) )" "2"
 has "and both are listed" "$( (cd "$REPO_D" && "$SCRIPT" digest) )" "U-2: Old two?"
@@ -353,8 +354,8 @@ check "dismiss clears the old ones" "$( (cd "$REPO_D" && "$SCRIPT" pending) )" "
 printf '== issue #2352: a hook killed at any point before it emits loses nothing\n'
 REPO_K="$TMP/repo-k"; git init -q "$REPO_K"; git -C "$REPO_K" remote add origin https://github.com/acme/killme.git
 UK() { (cd "$REPO_K" && "$SCRIPT" "$@"); }
-UK record --question "Kill A?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "a" >/dev/null
-UK record --question "Kill B?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "b" >/dev/null
+UK record --question "Kill A?" "${valid_question_fields[@]}" --recommended "a" >/dev/null
+UK record --question "Kill B?" "${valid_question_fields[@]}" --recommended "b" >/dev/null
 SEEN_K="$UDIR/seen/acme__killme"
 REAL_JQ=$(command -v jq); REAL_SCRIPT="$SCRIPT"
 export REAL_JQ REAL_SCRIPT KPID="$TMP/hook.pid" KMARK="$TMP/kill.marks"
@@ -441,7 +442,7 @@ check "and the questions file is untouched by all of it" "$(grep -c '"type":"que
 check "...with no other record type added" "$(jq -s '[.[] | select(.type != "question")] | length' "$UDIR/acme__killme.jsonl")" "0"
 
 printf '== issue #2352: answer text that looks like a global option is kept verbatim\n'
-UC record --question "Option-looking answer?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended "x" >/dev/null
+UC record --question "Option-looking answer?" "${valid_question_fields[@]}" --recommended "x" >/dev/null
 OPTQ=$(UC pending >/dev/null; jq -rs '[.[] | select(.type == "question")] | last | .id' "$QC")
 check "answer text starting with --repo is kept" "$(UC answer "$OPTQ" --answer '--repo oops' --by operator)" "$OPTQ answered"
 check "...and stored as the answer, not read as a global option" "$(jq -rs --arg i "$OPTQ" '[.[] | select(.type == "answered" and .id == $i)][0].answer' "$QC")" "--repo oops"

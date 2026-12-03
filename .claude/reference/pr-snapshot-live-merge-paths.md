@@ -12,7 +12,7 @@ Forced live:
 
 | Path | How |
 |---|---|
-| `/wrap` (every gate capture, including the post-AC re-run; Phase C runs `/wrap`) | `--live` in the `wrap-capture-gate` block |
+| `/wrap` (every gate capture, including the post-AC re-run; Phase C runs `/wrap`) | `--live` in `wrap-gate-audit.sh capture`, which the `wrap-capture-gate` block runs |
 | `/wrap` recovery loop (`wrap-merge-gate-recovery.md` gate refresh) | `--live` |
 | `/merge` (both gate runs) | `--live` |
 | `phase-c-merger` gate verification (both reviewer branches; its `ac-gate` re-run uses "the same invocation") | `--live` |

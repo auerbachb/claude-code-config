@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # /fixpr Step 3b consults the account daily cap last and notes a skip once per HEAD (issue #1812).
-# catalog: tests — Runs `/fixpr` Step 3b's real `@cursor review` decision (fixpr-reviewer-triggers.sh, legacy path) against stubs — the daily-cap skip appends its `## Review notes` line once per HEAD, ok/unknown/missing post, and the tier and refused-HEAD skips still win
+# catalog: tests — Runs `/fixpr` Step 3b's real `@cursor review` decision (fixpr-reviewer-triggers.sh, legacy path) against stubs — the daily-cap skip appends its `## Review notes` line once per HEAD, ok/unknown/missing fall through to the owner-approval check, and the tier and refused-HEAD skips still win
 #
 # WHAT IS UNDER TEST
 #   Step 3b's bash lives in fixpr-reviewer-triggers.sh since issue #1749. This
@@ -118,6 +118,9 @@ step3b() {   # <pushed sha>
 }
 cursor_posts() { grep -cFx "@cursor review" "$POSTED" | tr -d ' '; }
 note_lines() { grep -cF 'BugBot skipped: daily cap ($9.50 of $10.00 today)' "$GH_BODY" | tr -d ' '; }
+# A cap-fallback line that ends in "posting" claims a post the chain never makes
+# without a spent owner grant (#2743).
+no_cap_posting_claim() { grep -c -- "daily cap unknown.*posting" <<<"$STDOUT" | tr -d " "; }
 
 ############################################################################
 echo "== over: no @cursor review, and the note lands once across two runs on one HEAD =="
@@ -142,29 +145,32 @@ reset "$over" 1
 FIXTURE_RATE='1.58; rm -rf /' step3b "$SHA_A"
 check_eq "the cap was asked with 0" "cap bugbot --add-usd 0" "$(grep '^cap ' "$CALLS" | head -1)"
 
-echo "== ok: posts, writes nothing to the body =="
+echo "== ok: no cap skip, writes nothing to the body =="
 reset "$ok" 0
 step3b "$SHA_A"
 check_eq "the cap does not skip, the owner-approval skip does (#1897)" "0:yes" "$(cursor_posts):$( [[ "$STDOUT" == *"BugBot not invited — paid review requires owner approval"* ]] && echo yes || echo no )"
 check_eq "no note" "0" "$(grep -c 'Review notes' "$GH_BODY" | tr -d ' ')"
 
-echo "== unknown: posts and says the cap is unknown =="
+echo "== unknown: no cap skip, and it says the cap is unknown =="
 reset "$unknown" 0
 step3b "$SHA_A"
 check_eq "the cap does not skip, the owner-approval skip does (#1897)" "0:yes" "$(cursor_posts):$( [[ "$STDOUT" == *"BugBot not invited — paid review requires owner approval"* ]] && echo yes || echo no )"
-check_eq "it says so" "yes" "$( [[ "$STDOUT" == *"BugBot daily cap unknown"* ]] && echo yes || echo no )"
-echo "== over with a disagreeing exit code: posts =="
+check_eq "it says so: no cap skip, the owner-approval check decides (#2743)" "yes" "$( [[ "$STDOUT" == *"BugBot daily cap unknown (rc=0) — no cap skip (the owner-approval check still decides; the vendor cap stays the hard stop)"* ]] && echo yes || echo no )"
+check_eq "  and no cap line claims a post (#2743)" "0" "$(no_cap_posting_claim)"
+echo "== over with a disagreeing exit code: no cap skip =="
 reset "$over" 0
 step3b "$SHA_A"
 check_eq "the cap does not skip, the owner-approval skip does (#1897)" "0:yes" "$(cursor_posts):$( [[ "$STDOUT" == *"BugBot not invited — paid review requires owner approval"* ]] && echo yes || echo no )"
+check_eq "  and no cap line claims a post (#2743)" "0:yes" "$(no_cap_posting_claim):$( [[ "$STDOUT" == *"BugBot daily cap unknown (rc=0) — no cap skip"* ]] && echo yes || echo no )"
 
-echo "== the helper is missing: posts and says so =="
+echo "== the helper is missing: no cap skip, and it says so =="
 reset "$over" 1
 mv "$S/review-daily-cap.sh" "$TMP/cap.bak"
 step3b "$SHA_A"
 mv "$TMP/cap.bak" "$S/review-daily-cap.sh"
 check_eq "the cap does not skip, the owner-approval skip does (#1897)" "0:yes" "$(cursor_posts):$( [[ "$STDOUT" == *"BugBot not invited — paid review requires owner approval"* ]] && echo yes || echo no )"
-check_eq "DEGRADED line" "yes" "$( [[ "$STDOUT" == *"DEGRADED: review-daily-cap.sh not found"* ]] && echo yes || echo no )"
+check_eq "DEGRADED line: no cap skip, the owner-approval check decides (#2743)" "yes" "$( [[ "$STDOUT" == *"DEGRADED: review-daily-cap.sh not found (checked all three paths) — BugBot daily cap unknown, no cap skip (the owner-approval check still decides)"* ]] && echo yes || echo no )"
+check_eq "  and no cap line claims a post (#2743)" "0" "$(no_cap_posting_claim)"
 
 echo "== the note helper is missing: still skips, warns, body untouched =="
 reset "$over" 1

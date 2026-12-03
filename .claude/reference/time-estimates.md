@@ -644,6 +644,20 @@ failed, or that no step held an ID for, goes quiet anyway. A teardown that only
 stopped the task would leave the opposite failure — a stale `active_pipelines > 0`
 waiting to fire the moment anything re-armed.
 
+**Resuming a stopped round.** After at least one pipeline resumes, record the board first, then re-arm the persistent Monitor. Each caller supplies its helper, resolved repo key, session, surface and the proven count of running plus queued pipelines. With an empty board, unknown repo or unavailable helper, leave the watch disarmed.
+
+```bash
+if [[ -n "$TABLE_FRESHNESS_SH" && -n "$REPO_KEY" && "${ACTIVE_COUNT:-}" =~ ^[0-9]+$ ]] && (( ACTIVE_COUNT > 0 )); then
+  if "$TABLE_FRESHNESS_SH" --note-rendered --active "$ACTIVE_COUNT" \
+       --repo "$REPO_KEY" --session "$TF_SESSION" --surface "$TF_SURFACE"; then
+    # Hand the returned command to the Monitor tool with persistent: true.
+    "$TABLE_FRESHNESS_SH" --arm-command --repo "$REPO_KEY" --session "$TF_SESSION"
+  else
+    echo 'DEGRADED: table-freshness clock not recorded on resume — floor not re-armed; re-render the "Running now" table on every heartbeat'
+  fi
+fi
+```
+
 **Every call names the same repo and session.** Pass `--repo <owner/name>` and
 `--session <id>` explicitly on `--note-rendered`, `--check`, and `--arm-command`
 alike, resolving both **once** and reusing them. Left out, the repo derives from the
