@@ -70,3 +70,15 @@ def decide($p; $u; $now):
         machine_on: true, lapse: null}
      end)
   | . + {away: ((.state == "away" and ((.until_epoch == null) or .until_epoch > $now)) or .lapse != null)};
+
+# The strict predicate (issue #2706) for `presence.sh is-away` and `unattended.sh is-active`, run on
+# the SLURPED state file (`jq -s`): exactly one top-level JSON object, else an error, so a corrupt,
+# empty or multi-document file is "cannot evaluate" (exit 21 in both scripts), never "not away".
+# Returns the decision's `away` Boolean; the caller checks jq's exit status and that one line.
+def strict_away($now):
+  if length == 1 and (.[0] | type) == "object" then
+    .[0]
+    | (.presence | if type == "object" then . else {} end) as $p
+    | (.unattended | if type == "object" then . else {} end) as $u
+    | (decide($p; $u; $now).away == true)
+  else error("the state file must hold exactly one JSON object") end;
