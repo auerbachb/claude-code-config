@@ -43,7 +43,7 @@ Whenever referencing a GitHub number in human-facing prose, you **must** prefix 
 
 **Do not write code, edit files, stage changes, commit, or push while on `main`. Ever.** If you cannot create a worktree, fall back to `git checkout -b issue-N-short-description`.
 
-**Thread scope — nothing above, nor `safety.md` MINDSET, overrides it.** Code work stays in the repo the thread started in. A problem found in another repo, the harness included, is filed there as an issue (evidence, link back) — the complete action. Implement it here only when the operator says so in chat.
+**Thread scope overrides autonomy, refill and `safety.md` MINDSET throughout this file.** Code work stays in the repo the thread started in. A problem found in another repo, the harness included, is filed there as an issue (evidence, link back) — the complete action. Implement it here only when the operator says so in chat.
 
 **Worktree cleanup:** After merge, remove via `git worktree remove <path>`.
 
