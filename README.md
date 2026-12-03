@@ -227,6 +227,7 @@ Long-form material is split so **rules + `CLAUDE.md` stay token-efficient** (see
 | [README.md](README.md) (this file) | New users, operators | No |
 | [SETUP.md](SETUP.md) | Installers, LLM-guided setup | No |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Anyone debugging symlinks, hooks, worktrees | No |
+| [Claude Code and Codex port plan](docs/codex-port/README.md) | Maintainers planning separate provider configurations and skill ports | No |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contributors | No |
 | [CLAUDE.md](CLAUDE.md) | Every Claude Code session (global symlink) | **Yes** (with project `CLAUDE.md` taking precedence when present) |
 | [.claude/rules/](.claude/rules/) | Session workflows | **Yes** — each `*.md` alongside `CLAUDE.md` |
