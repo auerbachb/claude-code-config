@@ -183,7 +183,10 @@ cmd_status() {
       *) die_usage "unknown argument to status: $1" ;;
     esac
   done
-  reconcile_closing
+  if ! reconcile_closing && [ "$strict" -eq 1 ]; then
+    printf 'presence.sh: closing deadline reconciliation is pending\n' >&2
+    return "$UNKNOWN_RC"
+  fi
   j=$(effective_json "$strict") || return $?
   if [ "$json" -eq 1 ]; then printf '%s\n' "$j"; else status_line "$j"; fi
 }

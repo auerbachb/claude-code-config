@@ -638,48 +638,57 @@ digest_file() { # FILE LABEL SID SHOWN MODE CURRENT_WINDOW
 }
 
 cmd_digest() {
-  local all=0 rc=0 f key sid="" shown="" scope=local mode local_file="" window=null ended=""
+  local rc=0 f key sid="" shown="" scope=local mode local_file="" window=null ended=""
+  local probe window_read=0 files
   while [ $# -gt 0 ]; do
     case "$1" in
       --mark) shift ;;   # deprecated no-op (issue #2352): listing never marks anything
-      --all) all=1; scope=all; shift ;;
+      --all) scope=all; shift ;;
       --ended-here) [ -n "${2:-}" ] || die_usage "--ended-here needs a declaration identity"
-                    ended="$2"; all=1; scope=boundary; shift 2 ;;
-      --boundary-defaults) all=1; scope=boundary; shift ;;
-      --with-boundaries) all=1; scope=mixed; shift ;;
+                    ended="$2"; scope=boundary; shift 2 ;;
+      --boundary-defaults) scope=boundary; shift ;;
+      --with-boundaries) scope=mixed; shift ;;
       --session) [ $# -ge 2 ] || die_usage "--session needs a value"; sid="$2"; shift 2 ;;
       --shown-file) [ $# -ge 2 ] || die_usage "--shown-file needs a value"; shown="$2"; shift 2 ;;
       *) die_usage "unknown argument to digest: $1" ;;
     esac
   done
   [ -z "$shown" ] || : >"$shown" 2>/dev/null || shown=""
-  [ -d "$Q_DIR" ] || return 0
-  # Read the window once per digest, only when the store contains held rows.
-  # An unreadable snapshot cannot establish a boundary; leave held rows pending.
-  if grep -qF '"held_here":' "$Q_DIR"/*.jsonl 2>/dev/null; then
-    window=$(here_window) && [ -n "$window" ] || window='"unknown"'
-  elif [ "$scope" = mixed ]; then
-    all=0
-  elif [ "$scope" = boundary ]; then
-    return 0
+  if [ ! -d "$Q_DIR" ]; then
+    [ ! -e "$Q_DIR" ] && [ ! -L "$Q_DIR" ]; return
   fi
-  if [ "$all" -eq 1 ]; then
-    [ "$scope" != mixed ] || local_file=$(q_file)
-    for f in "$Q_DIR"/*.jsonl; do
-      [ -f "$f" ] || continue
-      mode=all
-      key=$(basename "$f" .jsonl)
-      key="${key/__//}"
-      if [ "$scope" = boundary ] || { [ "$scope" = mixed ] && [ "$f" != "$local_file" ]; }; then
-        grep -qF '"held_here":' "$f" || continue
-        mode=boundary
-      elif [ "$scope" = mixed ]; then key=""
-      fi
-      digest_file "$f" "$key" "$sid" "$shown" "$mode" "$window" "$ended" || rc=1
-    done
-    return "$rc"
-  fi
-  digest_file "$(q_file)" "" "$sid" "$shown" all "$window" ""
+  [ -r "$Q_DIR" ] && [ -x "$Q_DIR" ] || return 1
+  case "$scope" in
+    local) local_file=$(q_file); files=("$local_file") ;;
+    mixed) local_file=$(q_file); files=("$Q_DIR"/*.jsonl) ;;
+    *) files=("$Q_DIR"/*.jsonl) ;;
+  esac
+  for f in "${files[@]}"; do
+    if [ ! -f "$f" ]; then
+      if [ -e "$f" ] || [ -L "$f" ]; then rc=1; fi
+      continue
+    fi
+    mode=all
+    key=$(basename "$f" .jsonl)
+    key="${key/__//}"
+    if [ "$f" = "$local_file" ]; then key=""
+    elif [ "$scope" != all ]; then mode=boundary
+    fi
+    # grep 1 means no held rows. An I/O failure leaves this repo unknown;
+    # still render every readable repo and return partial-failure status.
+    probe=0
+    grep -qF '"held_here":' "$f" 2>/dev/null || probe=$?
+    case "$probe" in
+      0) if [ "$window_read" -eq 0 ]; then
+           window_read=1
+           if ! window=$(here_window) || [ -z "$window" ]; then window='"unknown"'; rc=1; fi
+         fi ;;
+      1) [ "$mode" != boundary ] || continue ;;
+      *) rc=1; continue ;;
+    esac
+    digest_file "$f" "$key" "$sid" "$shown" "$mode" "$window" "$ended" || rc=1
+  done
+  return "$rc"
 }
 
 # Record, after a hook emitted its list, which ids this session was shown in full.

@@ -77,6 +77,14 @@ printf '%s\n' '{' >"$state"
 if "$P" plan --complete <<<"$rows" >"$tmp/invalid"; then exit 1; else [[ $? == 21 && ! -s "$tmp/invalid" ]]; fi
 [[ -z "$("$U" digest --all)" ]]
 mv "$tmp/valid" "$state"
+# A concurrently moved leave deadline cannot be trusted while its guarded
+# correction keeps failing. Ordinary display can still expose the last state.
+cp "$state" "$tmp/here"
+jq '.presence.machine_on=false | .presence.closing_repo="example/first" |
+  .repos["example/first"]={leave:{active:true},window:{deadline_epoch:(.presence.until_epoch+60)}}'   "$tmp/here" >"$state"
+if PRESENCE_SESSION_STATE_SH=/usr/bin/false "$P" plan --complete <<<"$rows" >"$tmp/stale"; then exit 1
+else [[ $? == 21 && ! -s "$tmp/stale" ]]; fi
+mv "$tmp/here" "$state"
 # A parked step uses the usual live question tool during a here window.
 [[ -z "$("$guard" <<<'{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Approve the irreversible choice?"}]}}')" ]]
 payload=$(jq -cn --arg cwd "$PWD" '{cwd:$cwd,prompt:"hello",session_id:"fixture"}')
@@ -88,6 +96,24 @@ replacement=$("$P" set here --by operator-message --for 2h)
 [[ "$("$P" status --json | jq -r '.here_window')" != "$old" ]]
 result=$("$hook" <<<"$payload" | jq -r '.hookSpecificOutput.additionalContext')
 [[ "$result" == *"Keep the original heading?"* && "$result" == *"[example/other]"* && "$result" == *"Keep the original colors?"* ]]
+# One unreadable repo must not hide another repo's boundary or report success.
+ln -s "$tmp/absent" "$HOME/.claude/unattended/example__broken.jsonl"
+if "$U" digest --boundary-defaults >"$tmp/partial"; then exit 1; fi
+grep -Fq 'Keep the original heading?' "$tmp/partial"
+partial_hook=$("$hook" <<<"$payload" | jq -r '.hookSpecificOutput.additionalContext')
+[[ "$partial_hook" == *"Some saved questions could not be read"* ]]
+rm "$HOME/.claude/unattended/example__broken.jsonl"
+mkdir "$tmp/failed-probe"
+export REAL_BOUNDARY_GREP
+REAL_BOUNDARY_GREP=$(command -v grep)
+cat > "$tmp/failed-probe/grep" <<'PROBE'
+#!/usr/bin/env bash
+case "${!#}" in */example__other.jsonl) exit 2 ;; esac
+exec "$REAL_BOUNDARY_GREP" "$@"
+PROBE
+chmod +x "$tmp/failed-probe/grep"
+if PATH="$tmp/failed-probe:$PATH" "$U" digest --boundary-defaults >"$tmp/partial"; then exit 1; fi
+grep -Fq 'Keep the original heading?' "$tmp/partial"
 "$U" answer U-1 --repo example/first --answer 'The heading is fine.'
 "$U" dismiss U-1 --repo example/other --reason 'Keep these colors.'
 question example/other 'Retain the dark theme?' --hold-here --did 'Retained the dark theme.' >/dev/null

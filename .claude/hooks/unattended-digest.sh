@@ -185,10 +185,14 @@ else
     if [ "$failed" -eq 1 ]; then
       add "PRESENCE RETURN FAILED (presence-windows.md): the operator is back, but the state write that ends away handling failed, so away handling has NOT ended and menus are still denied. The saved questions of other repos have not been listed and the presence dialog has not been asked. Tell him so in your reply. His next message retries the return; this hook does not retry within the turn."
     fi
-    digest=$("$UNATTENDED_SH" digest --with-boundaries --cwd "$cwd" "${digest_args[@]}" 2>/dev/null) || digest=""
+    lrc=0
+    digest=$("$UNATTENDED_SH" digest --with-boundaries --cwd "$cwd" "${digest_args[@]}" 2>/dev/null) || lrc=$?
     if [ -n "$digest" ]; then
       add "$list_frame"
       add "$digest"
+    fi
+    if [ "$lrc" -ne 0 ]; then
+      add "Some saved questions could not be read. Retry '$UNATTENDED_SH' digest --with-boundaries for the remaining questions."
     fi
     # A return earlier left the dialog pending: ask it once, after he has had the list.
     if [ "$probe" = dialog ] && [ "$failed" -eq 0 ] && "$PRESENCE_SH" dialog-claim >/dev/null 2>&1; then
