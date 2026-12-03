@@ -75,7 +75,7 @@ The comments were compared with the code on `origin/main` at `d61e0430`. Only co
 - **"Before any state write".** Two comments said a held legacy request ends the tick before any state write. A non-dry run may already have written `review_request_seen_sha` and `review_request_seen_epoch`, which start the CI grace period. Both comments now say "before any trigger-step write".
 - **Exit codes.** The header listed exits 0, 2, 3, 4, 5 and 70. A non-zero exit from `cycle-count.sh` or `complexity-score.sh` is passed through as is. The header now says so.
 
-Two of the script's stderr lines are also misleading, but changing them would change runtime output, so they are left to Issue #2730. The daily-cap fallback lines end in "posting", but nothing is posted without approval. The "already requested" line names `@codeant-ai review` even when the request went to CodeRabbit.
+Two of the script's stderr lines were also misleading, but changing them would change runtime output, so they were left to Issue #2730. The daily-cap fallback lines ended in "posting", but nothing is posted without approval. The "already requested" line named `@codeant-ai review` even when the request went to CodeRabbit. Issue #2730 reworded both: the fallbacks now say "no cap skip", and the dedupe line names no reviewer. No posting decision changed.
 
 ## Contracts kept
 

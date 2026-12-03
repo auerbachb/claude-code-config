@@ -6,9 +6,11 @@
 # WHAT IS UNDER TEST
 #   Before posting `@cursor review`, the script asks review-daily-cap.sh whether
 #   one more BugBot review fits under the account's daily cap. Only a validated
-#   `over` skips; `unknown`, a missing helper, or a garbled answer posts. The
-#   tier skip (#1728) and the refused-HEAD skip (#1199) are asked first and
-#   still win. CodeAnt always posts.
+#   `over` skips; `unknown`, a missing helper, or a garbled answer is no cap
+#   skip, so the cursor step goes on to the owner-approval check (#1897) and,
+#   with no grant, posts nothing — its stderr must not claim a post (#2730).
+#   The tier skip (#1728) and the refused-HEAD skip (#1199) are asked first
+#   and still win. CodeAnt always posts.
 #
 # HOW IT IS OBSERVED
 #   The REAL maybe-trigger script runs from a stub SCRIPT_DIR whose
@@ -234,6 +236,8 @@ check_eq "bugbot_skipped: the approval skip, not the cap (#1897)" '{"reason":"ap
 check_eq "bugbot_daily_cap.status unknown" "unknown" "$(jq -r '.bugbot_daily_cap.status' <<<"$JSON_OUT")"
 check_eq "bugbot_daily_cap.spent_usd null" "null" "$(jq -r '.bugbot_daily_cap.spent_usd' <<<"$JSON_OUT")"
 check_contains "stderr says the cap is unknown" "daily cap is unknown today" "$ERR_OUT"
+check_contains "stderr says the unknown cap is no cap skip (#2730)" "daily cap is unknown today — no cap skip" "$ERR_OUT"
+check_eq "stderr claims no post the step never makes (#2730)" "0" "$(grep -c 'posting (the vendor cap' <<<"$ERR_OUT")"
 
 echo "== (f) FAILS OPEN: the helper is missing -> not a cap skip =="
 setup "$(cap_json over)" 1
@@ -248,9 +252,13 @@ echo "== (g) FAILS OPEN: garbled answers -> not a cap skip =="
 setup "not json" 1
 run_script
 check_eq "non-JSON output: the cap does not skip, the approval skip does (#1897)" "0:approval_required" "$(posted_cursor):$(jq -r ".bugbot_skipped.reason" <<<"$JSON_OUT")"
+check_contains "  and stderr says no cap skip, not posting (#2730)" "gave no usable answer (rc=1) — daily cap unknown, no cap skip" "$ERR_OUT"
+check_eq "  and no stderr line ends in a post claim (#2730)" "0" "$(grep -c -- '— posting$\|, posting$' <<<"$ERR_OUT")"
 setup "$(cap_json over)" 0
 run_script
 check_eq "status over but exit 0 (they disagree): the cap does not skip, the approval skip does (#1897)" "0:approval_required" "$(posted_cursor):$(jq -r ".bugbot_skipped.reason" <<<"$JSON_OUT")"
+check_contains "  and stderr says no cap skip, not posting (#2730)" "treating the cap as unknown, no cap skip" "$ERR_OUT"
+check_eq "  and no stderr line claims a post (#2730)" "0" "$(grep -c -- ', posting$\|— posting (the vendor cap' <<<"$ERR_OUT")"
 check_eq "  and reports the approval skip, not the cap" '{"reason":"approval_required","gate":null}' "$(jq -c '.bugbot_skipped' <<<"$JSON_OUT")"
 check_eq "  and reports the cap as unknown, never over beside a post" "unknown" "$(jq -r '.bugbot_daily_cap.status' <<<"$JSON_OUT")"
 setup "$(cap_json over)" 3
