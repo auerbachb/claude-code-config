@@ -196,8 +196,9 @@ trap 'rm -rf -- "$SUITE_TMP"' EXIT
 # On a 16-core Mac, 2026-12-03 (issue #2524), two bounded runs were killed at 52s with
 # zero assertion failures; unbounded runs passed in 81s (load 17-30) and 86s with
 # 16 CPU burners (load 27-113). That is CPU work, not waiting: claude-browser alone
-# took 36s wall for 32s user+sys, and the batch used 521s user+sys. 180 is about
-# twice the loaded pass; the bound only has to stop a hang.
+# took 36s wall for 32s user+sys, and the batch used 521s user+sys. Bash 3 launches
+# every group at once like Linux, so a host with fewer cores needs the same room as
+# the 1-core Linux pass below (239s): it takes the 300s default, which still stops a hang.
 # GitHub-hosted macOS exhausted 180s with
 # groups still active (issue #2137) and keeps 240. The Linux default is 300
 # (issue #2524). Run 46767883536 attempt 1 killed a passing batch at 180s:
@@ -207,9 +208,7 @@ trap 'rm -rf -- "$SUITE_TMP"' EXIT
 # completion. 300 is that pass plus headroom. Every group exits; the slowest
 # idle group was 63s, and the batch has no unbounded wait.
 SUITE_BUDGET=300
-if (( BASH_VERSINFO[0] <= 3 )); then
-  SUITE_BUDGET=180
-elif [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == macOS ]]; then
+if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == macOS ]]; then
   SUITE_BUDGET=240
 fi
 SUITE_RC=0
