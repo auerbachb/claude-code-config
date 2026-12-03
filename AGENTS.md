@@ -41,3 +41,10 @@ Working across worktrees? A claim made with the default holder belongs to the ch
 
 Opening a PR for a claimed issue? Put a hidden line in the PR body so the PR-side check can match it to the claim: `<!-- claim-holder: h-<12 hex> -->`. The value is the first 12 hex characters of the SHA-256 of your raw holder token, prefixed `h-`. Compute it with `printf '%s' "$HOLDER" | shasum -a 256 | cut -c1-12` (or `sha256sum`) and write `h-` in front of the result. A holder already shaped `h-<12 hex>` is used unchanged. Never paste the raw token, since it can carry a hostname or a path. `.claude/scripts/pr-claim-line.sh <N> --holder "$HOLDER"` prints the finished line.
 <!-- END agent-issue-claims -->
+
+## Local reporting skills
+
+Codex discovers the five read-only skills through `.agents/skills/`. Edit their
+sources under `.codex/skill-src/`, and run `python3 -m unittest discover -s tests -p 'test_codex*.py'`
+when changing them. Keep reports in the conversation. See
+[Codex installation and usage](docs/codex-port/README.md#using-the-five-local-skills).
