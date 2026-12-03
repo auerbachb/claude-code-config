@@ -74,10 +74,23 @@ def decide($p; $u; $now):
 # The strict predicate (issue #2706) for `presence.sh is-away` and `unattended.sh is-active`, run on
 # the SLURPED state file (`jq -s`): exactly one top-level JSON object, else an error, so a corrupt,
 # empty or multi-document file is "cannot evaluate" (exit 21 in both scripts), never "not away".
+# Every field `decide` reads for `away` must also hold a type the writers produce (absent or null is
+# fine): a wrong type is corruption, so it errors (unknown) instead of being read as "not set".
 # Returns the decision's `away` Boolean; the caller checks jq's exit status and that one line.
+def strict_fields_ok:
+  def nullor($t): . == null or type == $t;
+  (.presence | nullor("object"))
+  and (.unattended | nullor("object"))
+  and ((.presence // {}) as $p
+       | ($p.state == null or $p.state == "here" or $p.state == "away")
+         and ($p.declared_epoch | nullor("number")) and ($p.until_epoch | nullor("number")))
+  and ((.unattended // {}) as $u
+       | ($u.active | nullor("boolean"))
+         and ($u.since_epoch | nullor("number")) and ($u.until_epoch | nullor("number")));
 def strict_away($now):
   if length == 1 and (.[0] | type) == "object" then
     .[0]
+    | if strict_fields_ok then . else error("a presence or unattended field holds the wrong type") end
     | (.presence | if type == "object" then . else {} end) as $p
     | (.unattended | if type == "object" then . else {} end) as $u
     | (decide($p; $u; $now).away == true)

@@ -85,6 +85,24 @@ expect_unknown "two JSON documents"
 expect_unknown "empty file"
 printf '[1, 2]\n' >"$SF"
 expect_unknown "a top-level array"
+# A field the decision reads, holding a type no writer produces, is corruption: unknown, not "unset".
+for bad_state in \
+  '{"unattended":{"active":"true","since_epoch":1,"until_epoch":null}}' \
+  '{"unattended":{"active":1}}' \
+  '{"unattended":{"active":true,"since_epoch":"1"}}' \
+  '{"unattended":{"active":true,"until_epoch":"9999999999"}}' \
+  '{"unattended":"on"}' \
+  '{"presence":"away"}' \
+  '{"presence":{"state":"AWAY","declared_epoch":1}}' \
+  '{"presence":{"state":"away","declared_epoch":"1"}}' \
+  '{"presence":{"state":"away","until_epoch":"9999999999"}}'; do
+  printf '%s\n' "$bad_state" >"$SF"
+  expect_unknown "wrong type: $bad_state"
+done
+# Writer-produced shapes, nulls included, still evaluate (control).
+printf '{"presence":{"state":null,"declared_epoch":1,"until_epoch":null},"unattended":{"active":false,"since_epoch":1,"until_epoch":2}}\n' >"$SF"
+check "nulls and an off flag: is-away not away" "$(rc_out P is-away)" "1|"
+check "nulls and an off flag: local is-active inactive" "$(rc_out ULOCAL is-active)" "1|"
 reset_state
 ln -s "$HOME/.claude/no-such-target.json" "$SF"
 expect_unknown "dangling link"
@@ -168,6 +186,29 @@ FALLBACK=$(sed -n "s/^    unknown_reason='\(.*\)'$/\1/p" "$GUARD")
 [ -n "$FALLBACK" ] && ok "the fixed reason text is found" || bad "the fixed reason text is not found"
 case "$FALLBACK" in *'"'*|*'\'*) bad "the fixed reason holds a quote or backslash (the jq-free deny would be invalid JSON)" ;;
   *) ok "the fixed reason needs no JSON escaping" ;; esac
+AWAY_NOJQ=$(sed -n "s/^    away_nojq_reason='\(.*\)'$/\1/p" "$GUARD")
+case "$AWAY_NOJQ" in ''|*'"'*|*'\'*) bad "the away-without-jq reason is missing or needs JSON escaping" ;;
+  *) ok "the away-without-jq reason needs no JSON escaping" ;; esac
+
+# Away, but the hook itself finds no jq (unattended.sh may still find one): the menu is denied anyway.
+# A copy of the guard with its jq fallbacks pointed nowhere, a PATH without jq, and an is-active stub.
+NOJQ="$TMP/nojq"; mkdir -p "$NOJQ/hooks" "$NOJQ/bin"
+sed -e 's#/opt/homebrew/bin/jq#/nonexistent/jq#g; s#/usr/local/bin/jq#/nonexistent/jq#g; s#/usr/bin/jq#/nonexistent/jq#g' \
+  "$GUARD" >"$NOJQ/hooks/guard.sh"
+chmod +x "$NOJQ/hooks/guard.sh"
+for t in cat dirname; do ln -s "$(command -v "$t")" "$NOJQ/bin/$t"; done
+printf '#!/bin/sh\nexit "$STUB_RC"\n' >"$NOJQ/is-active-stub.sh"; chmod +x "$NOJQ/is-active-stub.sh"
+nojq_guard() { # RC — the guard's stdout with is-active answering RC and no jq anywhere
+  ask_payload | STUB_RC="$1" UNATTENDED_SH="$NOJQ/is-active-stub.sh" PRESENCE_SH="$TMP/no-such-presence.sh" \
+    PATH="$NOJQ/bin" "$BASH" "$NOJQ/hooks/guard.sh"
+}
+OUT=$(nojq_guard 0)
+check "no jq, away: AskUserQuestion is denied" "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+has "and the reason says away, nothing recorded" "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason')" "jq was not found, so nothing was recorded"
+OUT=$(nojq_guard 21)
+check "no jq, unknown: denied" "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+check "no jq, attended: the menu goes through" "$(nojq_guard 1)" ""
+
 # A readable attended state still lets the menu through (control).
 printf '{}\n' >"$SF"
 check "attended control: guard prints nothing" "$(ask_payload | "$GUARD")" ""
