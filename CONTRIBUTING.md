@@ -51,7 +51,7 @@ Rules live in `.claude/rules/<name>.md` and auto-load in every parent-agent sess
 1. **Create the file** at `.claude/rules/<name>.md`.
 2. **File size limits** (see CLAUDE.md "Rule File Size Guidelines"):
    - **Soft cap:** ~150 lines / ~1,500 words per file — consider splitting if exceeded.
-   - **Hard cap:** 200 lines / 2,000 words per file — must split.
+   - **Hard cap:** 200 lines / 2,000 words per file — must split. The per-file lint emits a warning above 2,000 words.
 3. **Total budget — the gate:** CLAUDE.md + all rule files ≤ **12,000 words** soft warning / **13,000** hard fail (matches `.coderabbit.yaml` and `rule-lint.sh`). These two numbers are absolute: nothing waives them.
 4. **Ratchet cap — visibility, not the gate:** `.claude/rules/.budget-soft-cap` holds `max(count + 750, 8500)` and `rule-lint.sh` fails when the corpus exceeds it. Its job is to make every increment show up as a deliberate line in a diff, not to freeze the corpus. Two ways to stay green:
    - **Pay for the addition with cuts** so the total stays under the committed cap — always available, and the right default when the growth is restatement you can compress away.
