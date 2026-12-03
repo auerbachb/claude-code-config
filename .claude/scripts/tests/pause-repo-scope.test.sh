@@ -325,6 +325,11 @@ check "$(grep -q -- '--stage-resume --live' "$GO_ON" && echo true || echo false)
 check "$(grep -q 'never restores another thread' "$GO_ON" && echo true || echo false)" "go-on: one thread never restores another's work"
 check "$(grep -q 'Checked again for Issue #2707' "$REF" && echo true || echo false)" "the premise check is recorded"
 check "$(grep -q 'gh pr merge' "$PA" && echo false || echo true)" "the script never merges"
+PR_SKILL="$REPO_ROOT/.claude/skills/pause-resume/SKILL.md"
+check "$(grep -q 'RECORDS_SKIPPED_LIVE=true' "$PR_SKILL" && echo true || echo false)" \
+  "/pause-resume leaves a live sibling's pause record to that thread"
+check "$(grep -q 'the task registry could not be read' "$PA" && echo true || echo false)" \
+  "--confirm-stops refuses while an installed registry cannot be read"
 
 echo
 echo "$PASS passed, $FAIL failed"

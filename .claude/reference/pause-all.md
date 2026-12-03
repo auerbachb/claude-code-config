@@ -46,6 +46,10 @@ An armed gate blocks launches. It does not stop a watcher that is already runnin
 
 The order stores what each target owned when it was written (`owned`). The report prints, under each thread, `stopped:` lines for a confirmed thread and `still running:` lines read from the registry at report time for an unconfirmed one, each with its type, name, and id. That is where "which thread owns which watcher" comes from.
 
+An installed registry that cannot be read is unknown, never empty: `--confirm-stops` exits 6 and the thread stays "not confirmed" until a read succeeds.
+
+`/pause-resume` restores only records this thread owns. A record written for another thread still registered on this computer is left to that thread; a thread that has ended keeps the older behaviour, where any thread in the repo may restore its board.
+
 ## Discovery
 
 `pause-all.sh --discover` lists active sessions. With `--sessions PATH` the file is the only source, so a test stays hermetic. The file may be a bare array or an object with `sessions`, `data`, or `results`. Each entry may name its id as `id`, `session_id`, `sessionId`, or `uuid` (a `local_` / `remote_` / `cloud_` / `session_` prefix is stripped), its repo as `repo`, `repository`, or `repo_key`, and its thread as `thread`, `title`, `name`, or `summary`.

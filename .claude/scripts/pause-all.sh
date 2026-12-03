@@ -1083,6 +1083,11 @@ confirm_one() {
   # The session's own word is not enough while the registry still names a
   # live task of its: both have to agree before it is reported as paused.
   inv="$(live_inventory "$repo" "$SESSION_ID")"
+  if [[ "$inv" == null && -x "$TASK_REGISTRY_SH" ]] && valid_repo "$repo"; then
+    # The registry is installed and did not answer: unknown is not empty.
+    printf 'pause-all.sh: not confirmed; the task registry could not be read for %s. Try again.\n' "$SESSION_ID" >&2
+    return 6
+  fi
   if [[ "$inv" != null ]] && jq -e 'length > 0' <<<"$inv" >/dev/null; then
     printf 'pause-all.sh: not confirmed; the task registry still lists these as live for %s:\n' "$SESSION_ID" >&2
     jq -r '.[] | "  \(.type) \(.name) (\(.id)) \(.status)"' <<<"$inv" >&2
