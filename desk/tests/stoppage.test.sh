@@ -163,6 +163,30 @@ check "list: another range" "$(printf '%s' "$OUT" | jq -r .total)" "1"
 hq stoppage list --from 2025-01-01 --to 2025-01-02 --json
 check "list: an empty range" "$(printf '%s' "$OUT" | jq -r '.total, (.causes | length)' | tr '\n' ' ')" "0 0 "
 
+# Weekly preview uses the same grouping and leaves both stores untouched. A second
+# instance of a cause triggers a fix, while a single cause can cross an explicit limit.
+hq stoppage record --thread weekly-private --repo acme/private --cause crash --evidence "private evidence" --at 2026-11-13T09:00:00Z
+hq stoppage resume --thread weekly-private --at 2026-11-13T09:10:00Z
+hq stoppage review --through 2026-11-14 --threshold-hours 3
+check "weekly private preview exits successfully" "$RC" "0"
+check_contains "weekly review flags the recurring cause" "$OUT" "Review for a fix: crash"
+check_contains "weekly review flags a cause strictly over threshold" "$OUT" "Review for a fix: out_of_work"
+hq stoppage review --through 2026-11-14 --threshold-hours 4 --tick
+check "a flagged cause requires a fix before a public tick" "$RC" "1"
+check "refused public tick writes no output" "$OUT" ""
+hq stoppage review --through 2026-11-14 --threshold-hours 4 --tick --fix 'crash=#13'
+check "public tick contains only allowlisted fields; threshold equality is not flagged" "$RC:$OUT" "0:- [x] 2026-11-08 to 2026-11-14 reviewed · 4 entries · #13"
+hq stoppage review --through 2025-01-07 --tick
+check "empty seven-day period has a zero-only tick" "$RC:$OUT" "0:- [x] 2025-01-01 to 2025-01-07 reviewed · 0 entries"
+hq stoppage review --through 2025-01-07 --tick --fix 'crash=https://elsewhere.invalid/7'
+check "nonlocal fix reference rejected" "$RC:$OUT" "4:"
+mkdir -p "$KEEP"
+printf '%s\n' 'deliberately not a queued operation' > "$KEEP/1111.json"
+hq stoppage review --through 2025-01-07 --tick
+check "an incomplete local queue prevents a misleading public tick" "$RC:$OUT" "1:"
+check "preview leaves a pending local operation untouched" "$(cat "$KEEP/1111.json")" "deliberately not a queued operation"
+rm -f "$KEEP/1111.json"
+
 # ---- the stored row ---------------------------------------------------------
 check "the table holds only the contract fields" \
   "$(sql_in "SELECT string_agg(column_name, ',' ORDER BY column_name COLLATE \"C\") FROM information_schema.columns WHERE table_schema = '$S' AND table_name = 'stoppages'")" \

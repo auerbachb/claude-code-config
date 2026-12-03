@@ -131,6 +131,7 @@ human-queue.sh stoppage withdraw --thread ID --at TIME
 human-queue.sh stoppage why     [--thread ID] [--json]
 human-queue.sh stoppage correct (ID | --thread ID) --cause CAUSE [--note TEXT]
 human-queue.sh stoppage list    [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
+human-queue.sh stoppage review  [--through YYYY-MM-DD] [--threshold-hours N] [--tick [--fix CAUSE=#N]...]
 human-queue.sh stoppage flush
 ```
 
@@ -141,6 +142,23 @@ correction is counted instead of the original cause. An entry not yet resumed
 counts as a stoppage and adds no idle time; the heading says how many are still
 open. `--json` prints `{from, to, total, open, idle_seconds, causes:[{cause,
 count, open, idle_seconds}]}`.
+
+### Weekly stoppage review
+
+The Friday Desk sweep offers `review stoppages`; the same command is available any time.
+Use `stoppage review` privately for the seven completed Desk calendar days through yesterday.
+For a different week, use `--through YYYY-MM-DD` with its final completed day. The report lists each
+cause and its idle time, then flags any cause with at least two entries. Supply the operator’s
+`--threshold-hours N` to also flag causes whose combined idle time exceeds that threshold. An unset
+threshold leaves recurrence as the only automatic trigger. The preview reads the database and leaves
+locally queued operations alone. If it reports pending operations, run the ordinary flush and retry.
+
+For each flagged cause, use the issue maker to find an existing fix in this repository or file a fix
+with the operator’s approval. Keep the evidence, thread names, and other repository names private.
+Run the same review with `--tick --fix 'CAUSE=#N'` for each flagged cause. With no flagged causes,
+`--tick` alone works. Its one line contains the week, count and local fix numbers only; an empty week
+has a count of zero. For a real review, check the standing tracker (#2297) for that week. Show the operator the proposed line and post it once they approve it. Keep the tracker open.
+The command previews the line without posting or changing the tracker.
 
 When the operator asks "why weren't you working?", the
 [`/why-stopped`](../../.claude/skills/why-stopped/SKILL.md) skill answers from
