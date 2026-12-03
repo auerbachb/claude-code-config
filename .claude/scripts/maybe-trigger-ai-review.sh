@@ -44,9 +44,11 @@
 # {kind, reason}) and `deferred`; status is `triggered` when something posted,
 # else `skipped` with reason `tier_deferred` or `tier_excluded`.
 #
-# Review request (issues #2195, #2256, #2257): the step-1 request waits for
-# this HEAD's required checks under the tier's REVIEW_REQUEST setting
-# (review-request-gate.sh decides). The first request for a HEAD is claimed on
+# Review request (issues #2195, #2256, #2257): the tier's REVIEW_REQUEST
+# setting decides when the step-1 request may post (review-request-gate.sh,
+# plus the required-context check here). after-ci, the default, waits for this
+# HEAD's checks to finish green; on-push keeps the old timing; never holds
+# the request. The first request for a HEAD is claimed on
 # that HEAD by compare-and-set before it posts (a failed post gives the claim
 # back); under after-ci the legacy cadence then posts no second request for
 # that HEAD. In the legacy path the first request for a HEAD may post while
