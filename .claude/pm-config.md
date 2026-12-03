@@ -117,13 +117,13 @@ No hosting/deployment infrastructure detected (no Railway, Vercel, Fly.io, Rende
 ## Architecture
 
 - **Entry points:** none — this repo has no application runtime entry point. `setup.sh` and `setup-skills-worktree.sh` are install-time bootstrap scripts only (run once to provision `~/.claude/`), not something invoked at runtime.
-- **Standard directories** (counts as of this scan — run `/pm refresh config` to refresh):
+- **Standard directories** (tracked paths at `232bf0e5` — run `/pm refresh config` to refresh):
   - `.claude/skills/` — 40 skill definitions (`SKILL.md` per skill)
   - `.claude/rules/` — 20 rule files (workflow policy, auto-loaded into every session)
-  - `.claude/scripts/` — 201 helper scripts (bash/python) backing skills and hooks
-  - `.claude/hooks/` — 41 hook scripts (session lifecycle, guards)
+  - `.claude/scripts/` — 199 top-level `.sh` and `.py` helpers backing skills and hooks
+  - `.claude/hooks/` — 45 top-level hook scripts, including three symlinked Desk hooks (session lifecycle, guards)
   - `.claude/agents/` — subagent definitions (phase-a-fixer, phase-b-reviewer, phase-c-merger, pm-worker, researcher, silent-failure-hunter)
-  - `.claude/reference/` — 301 reference docs (schemas, decision trees, failure-mode logs)
+  - `.claude/reference/` — 320 top-level Markdown documents plus six top-level data files (schemas, decision trees, failure-mode logs)
   - `.claude/memory/`, `.claude/data/` — persisted state
   - `.claude/behaviour-tests/`, `.claude/git-hooks/` — rule-corpus behaviour tests and git hooks
   - `desk/` — the operator desk (human queue)
