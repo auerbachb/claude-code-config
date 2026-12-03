@@ -1,6 +1,6 @@
 # Worktree-Isolation Command Shapes
 
-Canonical catalog of the Bash command shapes the harness's **worktree-isolation guard** refuses for a worktree-isolated agent, and the non-refused equivalent for each. Referenced by `wrap/SKILL.md` Step 2.5, `fixpr/SKILL.md` Step 4d, and `reference/dirty-main-guard.md`; opened on demand, never auto-loaded (issue #1470).
+Canonical catalog of the Bash command shapes the harness's **worktree-isolation guard** refuses for a worktree-isolated agent, and the non-refused equivalent for each. Referenced by `wrap/SKILL.md` Steps 2.1 and 2.5, `fixpr/SKILL.md` Step 4d, and `reference/dirty-main-guard.md`; opened on demand, never auto-loaded (issue #1470).
 
 ## The refusal
 
@@ -45,6 +45,7 @@ Two corollaries:
 | `cd <dir> && bash …/admin-merge.sh … \| head -5` | `.claude/scripts/admin-merge.sh --repo-path <dir> …` — it enters the path itself. No repo call site wraps it in a `cd`; do not add one. |
 | `(cd "$ROOT_REPO" && dirty-main-guard.sh --check)` | `.claude/scripts/dirty-main-guard.sh --check --repo "$ROOT_REPO"` (issue #1411). |
 | `merge-target-root.sh --repo-path <worktree> --pr-url https://github.com/…`, or a multi-line `if` binding it with `$(…)` | `.claude/scripts/bound-main-sync.sh --print-root --repo-path <worktree> --pr-owner <owner> --pr-name <name> --pr-number <N>` to bind, then `.claude/scripts/bound-main-sync.sh --repo-path <worktree> --bound-root <printed root> --pr-owner <owner> --pr-name <name> --pr-number <N>` to sync (issue #2496). Type every value: a later Bash call does not see an earlier call's variables. The sync runs only when the root resolved from the worktree equals `--bound-root`. |
+| `/wrap` Step 2.1's `wrap-capture-gate` / `wrap-persist-recovery-audit` blocks (`$(…)`, arrays, `<<<`), or a heredoc writing them to a scratch file | `.claude/scripts/wrap-gate-audit.sh capture --pr-owner <owner> --pr-name <name> --pr-number <N>` (prints `WRAP_GATE_CAPTURE_ID=`, `GATE_RC=`), then `.claude/scripts/wrap-gate-audit.sh persist --pr-owner <owner> --pr-name <name> --pr-number <N> --capture-id <printed id> --exit-code <printed GATE_RC> --audit-line '<line>' …` (prints `GATE_CLASS=`, `GATE_JSON=`, `WRAP_GATE_CAPTURE=` after the state write) (issue #2714). Same helpers, order, classification and state write as the blocks; the capture is named by an ID with no slash, never by its path. The in-repo check reads any token holding `/` as a path, so an audit line that names a path or a slash command can fail it; the real harness is not that check. |
 | Any other multi-command block | Write it to the scratchpad, then `bash <file>`. |
 
 ## Boundaries

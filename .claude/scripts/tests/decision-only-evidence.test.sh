@@ -57,22 +57,72 @@ if HORIZON_STATUS=unknown WATCH_IDLE_REASON=unreadable WATCH_LAUNCH_OK=false WAT
   echo 'FAIL: failed watch posture write returned success' >&2; exit 1
 fi
 "$SESSION_STATE_SH" --get-json '.repos["auerbachb/claude-code-config"].day' | jq -e '.==null' >/dev/null
-WRAP_BLOCK=$(extract_skill_bash "$REPO_ROOT/.claude/skills/wrap/SKILL.md" wrap-persist-recovery-audit)
-printf '%s\n' "$WRAP_BLOCK" > "$TMP_TEST/wrap.sh"
-export WRAP_AUDIT_STATE_SH="$SESSION_STATE_SH" PR_NUM=1972 CURRENT_REPO="$OWNER_REPO"
-export WRAP_RECOVERY_AUDIT=$'cycle 1: CI failed; retry "build"\ncycle 2: owner-only blocker remains'
-export GATE_JSON='{"met":false,"missing":["human CHANGES_REQUESTED"],"head_sha":"abcdef123456"}'
-CLAUDE_SESSION_REPO=example/other bash "$TMP_TEST/wrap.sh" > "$TMP_TEST/stdout"
-test ! -s "$TMP_TEST/stdout"
+# /wrap Step 2.1: the capture and persist blocks are single typed commands
+# (issue #2714). Each Bash tool call is a fresh shell, so fill() types the
+# values and run_wrap() runs the command with none of the /wrap variables set.
+WRAP_DOC="$REPO_ROOT/.claude/skills/wrap/SKILL.md"
+CAPTURE_BLOCK=$(extract_skill_bash "$WRAP_DOC" wrap-capture-gate)
+WRAP_BLOCK=$(extract_skill_bash "$WRAP_DOC" wrap-persist-recovery-audit)
+for block in "$CAPTURE_BLOCK" "$WRAP_BLOCK"; do
+  case "$block" in
+    *'$('*|*$'\n'*|*'"$'*|*'${'*|*'<<'*) echo "FAIL: wrap gate block is not one plain typed command: $block" >&2; exit 1 ;;
+  esac
+done
+WRAP_GATE_AUDIT_SH="$REPO_ROOT/.claude/scripts/wrap-gate-audit.sh"
+AUDIT_LINE_1='cycle 1: CI failed; retry "build"'
+AUDIT_LINE_2="cycle 2: owner's blocker remains"
+export WRAP_RECOVERY_AUDIT="$AUDIT_LINE_1"$'\n'"$AUDIT_LINE_2"
+fill() {
+  local s="$1" q1 q2
+  q1="'${AUDIT_LINE_1//\'/\'\\\'\'}'"
+  q2="'${AUDIT_LINE_2//\'/\'\\\'\'}'"
+  s=${s//<WRAP_GATE_AUDIT_SH>/$WRAP_GATE_AUDIT_SH}
+  s=${s//<PR_OWNER>/auerbachb}
+  s=${s//<PR_NAME>/claude-code-config}
+  s=${s//<PR_NUMBER>/1972}
+  s=${s//<WRAP_GATE_CAPTURE_ID>/${CAPTURE_ID-}}
+  s=${s//<GATE_RC>/${CAPTURE_RC-}}
+  s=${s//\'<audit line 1>\'/$q1}
+  s=${s//\'<audit line 2>\'/$q2}
+  printf '%s' "$s"
+}
+run_wrap() {
+  env -u WRAP_RECOVERY_AUDIT -u GATE_JSON -u GATE_RC -u PR_NUM -u CURRENT_REPO -u WRAP_GATE_CAPTURE \
+    -u RECOVERY_EVIDENCE_SH -u WRAP_AUDIT_STATE_SH CLAUDE_SESSION_REPO=example/other bash -c "$(fill "$1")"
+}
+# The in-repo isolation model accepts both typed commands for a worktree.
+for block in "$CAPTURE_BLOCK" "$WRAP_BLOCK"; do
+  CAPTURE_ID=gate-abc123 CAPTURE_RC=1
+  "$REPO_ROOT/.claude/scripts/worktree-isolation-guard.sh" --worktree "$TMP_TEST" --command "$(fill "$block")" >/dev/null
+done
+GATE_STUB="$TMP_TEST/merge-gate-stub.sh"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'printf "%s\n" "{\"met\":false,\"missing\":[\"human CHANGES_REQUESTED\"],\"head_sha\":\"abcdef123456\"}"' \
+  'echo "gate diagnostics" >&2' 'exit 1' > "$GATE_STUB"
+chmod +x "$GATE_STUB"
+export MERGE_GATE_SH="$GATE_STUB"
+run_wrap "$CAPTURE_BLOCK" > "$TMP_TEST/capture.out"
+CAPTURE_ID=$(sed -n 's/^WRAP_GATE_CAPTURE_ID=//p' "$TMP_TEST/capture.out")
+CAPTURE_RC=$(sed -n 's/^GATE_RC=//p' "$TMP_TEST/capture.out")
+test "$CAPTURE_RC" = 1
+CAPTURE_DIR="$HOME/.claude/logs/recovery-evidence/auerbachb/claude-code-config/pr-1972/$CAPTURE_ID"
+grep -q 'gate diagnostics' "$CAPTURE_DIR/stderr"
+run_wrap "$WRAP_BLOCK" > "$TMP_TEST/stdout"
+test "$(sed -n 's/^GATE_CLASS=//p' "$TMP_TEST/stdout")" = valid_blocked
+sed -n 's/^GATE_JSON=//p' "$TMP_TEST/stdout" | jq -e '.met==false and .head_sha=="abcdef123456"' >/dev/null
+test "$(sed -n 's/^WRAP_GATE_CAPTURE=//p' "$TMP_TEST/stdout")" = "$CAPTURE_DIR"
+test "$(wc -l < "$TMP_TEST/stdout" | tr -d ' ')" = 3
 "$SESSION_STATE_SH" --get-json '.prs["1972"].wrap_sweep.recovery_audit' | jq -e --arg cycles "$WRAP_RECOVERY_AUDIT" '.cycles==$cycles and .last_gate.met==false and .last_gate.missing==["human CHANGES_REQUESTED"] and (.observed_at|length>0)' >/dev/null
+"$SESSION_STATE_SH" --get-json ".prs[\"1972\"].wrap_sweep.recovery_failures[\"$CAPTURE_ID\"]" | jq -e '.classification=="valid_blocked"' >/dev/null
 "$SESSION_STATE_SH" --repo example/other --get-json '.prs["1972"].wrap_sweep.recovery_audit' | jq -e '.==null' >/dev/null
-if CURRENT_REPO='' bash "$TMP_TEST/wrap.sh" 2>/dev/null; then
+if WRAP_GATE_AUDIT_SH="$WRAP_GATE_AUDIT_SH" bash -c "$(fill "$WRAP_BLOCK" | sed 's/--pr-owner "auerbachb"/--pr-owner ""/')" >/dev/null 2>&1; then
   echo 'FAIL: missing verified repo returned success' >&2; exit 1
 fi
 # Later sweep bookkeeping cannot replace the recovery evidence.
 "$SESSION_STATE_SH" --set '.prs["1972"].wrap_sweep.filed_issues=[]'
 "$SESSION_STATE_SH" --get-json '.prs["1972"].wrap_sweep.recovery_audit' | jq -e '.last_gate.head_sha=="abcdef123456"' >/dev/null
-if WRAP_AUDIT_STATE_SH=/usr/bin/false bash "$TMP_TEST/wrap.sh" 2>/dev/null; then
+if WRAP_AUDIT_STATE_SH=/usr/bin/false bash -c "$(fill "$WRAP_BLOCK")" > "$TMP_TEST/stdout" 2>/dev/null; then
   echo 'FAIL: failed recovery-audit write returned success' >&2; exit 1
 fi
+test ! -s "$TMP_TEST/stdout"
 printf '%s\n' 'PASS: quiet snapshots, hold reasons and recovery audit survive; failed writes stop; raw evidence and shared park preserved'

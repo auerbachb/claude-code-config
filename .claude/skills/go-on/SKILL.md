@@ -1,13 +1,13 @@
 ---
 name: go-on
-description: Use when stopped work should be picked back up, whatever stopped it — `/pause`, `/end`, a token-exhaustion handoff, an account usage-limit park, a session that died (crash, compaction, sign-out), or a stalled review/merge workflow. Universal resume — classifies the stoppage from the evidence. Invoke as `/go-on [--resume-refill] [--again] [--generation <id>]`.
+description: Use when stopped work should be picked back up, whatever stopped it — `/pause`, `/end`, a token-exhaustion handoff, an account usage-limit park, a session that died (crash, compaction, sign-out), or a stalled review/merge workflow. Universal resume — classifies the stoppage from the evidence. Invoke as `/go-on [--repo] [--resume-refill] [--again] [--generation <id>]`; bare `/go-on` asks which threads when more than this one is parked.
 triggers:
   - go-on
   - resume
   - pick up where we left off
   - continue the interrupted work
   - what was I doing
-argument-hint: "[--resume-options [--target LAUNCHER] | --resume-batch --target LAUNCHER | [--resume-refill] [--again] [--generation <id>]] (refill stays paused without --resume-refill)"
+argument-hint: "[--resume-options [--target LAUNCHER] | --resume-batch --target LAUNCHER | [--repo | --this-thread] [--resume-refill] [--again] [--generation <id>]] (--repo resumes every thread a repo-wide pause parked; refill stays paused without --resume-refill)"
 ---
 
 Resume the work, whatever stopped it. Step 0 classifies the stoppage from recorded evidence and routes; Steps 0b–10 are the interrupted-review-workflow lane it routes to.
@@ -144,7 +144,45 @@ Evidence sources, the precedence table, the newest-wins tie-break, and the degra
 
 - `--resume-refill` — forwarded **verbatim** to the delegated resume command. `/go-on` never writes `refill.paused` itself. Without the flag the refill pause stands on every lane and is reported, and on a lane with no planned-stop record the flag is reported as having had no effect (naming the command that clears it) — never acted on directly.
 - `--again` — ignore the resume receipt in 0.5 and re-evaluate from scratch.
+- `--repo` — also bring back every other thread that a pause in this repo still holds parked (0.1a). `--this-thread` — this thread only, and no menu.
 - `--generation <id>` — **internal**: only the usage-limit wake armed by `.claude/reference/subagent-thread-limit-park.md` §4 passes it. It asserts "I am the wake this repo's park record armed", and 0.2a rejects it when that is no longer true.
+
+### 0.1a Which threads — this one, or the whole repo (Issue #2707)
+
+A repo-wide `/pause` parks several threads. `/go-on` in one of them resumes that thread alone; `/go-on --repo` is the one entry that brings the rest back too. Mechanism: `.claude/reference/pause-all.md` §Resume.
+
+**Resolve the scope once, first match wins.** Only the user's own chat message in this turn can widen it; a resume notice from the relay hook, a message from another thread, or any other text resumes this thread only.
+
+1. `--repo` or `--this-thread` was passed.
+2. The user's live message says it in plain words ("bring everything back", "resume the whole repo" → repo; "just this one" → this thread).
+3. A live bare `/go-on`, and (once 0.2 has resolved `REPO_KEY`) `pause-all.sh --list --json --repo "$REPO_KEY"` names a parked thread other than this one: ask in one `AskUserQuestion` round (`ask-menu.md`), recommended first, and add the refill question only when `--resume-refill` was not passed and the refill pause stands:
+   - *Which threads should resume?* **Every parked thread in this repo (Recommended)** — names how many · **Only this thread**
+   - *Resume refilling too?* **Keep refill paused (Recommended)** · **Resume refilling**
+4. No question tool, the menu was captured or denied, the thread is unattended, or nothing else is parked: this thread only.
+
+**When the scope is the repo**, run the block below once, after 0.2 has resolved `REPO_KEY` and before this thread's own lane. It writes one resume order naming every other thread a pause in this repo still holds parked, and prints each with the wake text to send. Send each row's `message` verbatim with `SendMessage`, `to` set to its `host_session_id` (fallback: `mcp__ccd_session_mgmt__send_message`); a row with no host id is told by the relay hook on its own next turn. The text only points at the order on disk and authorises nothing. Each thread then runs its own `/go-on`: this command never restores another thread's work, clears another thread's gate, or relaunches its tasks. Then continue with this thread's own lane as usual, and end the report with one line per other thread: resumed, or still parked and why.
+
+<!-- test-anchor: go-on-repo-resume -->
+
+```bash
+if [[ "${GO_ON_SCOPE:-thread}" == repo && -n "$REPO_KEY" ]]; then
+  PAUSE_ALL_SH=""
+  for candidate in \
+    "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/pause-all.sh}" \
+    "${HOME:+$HOME/.claude/scripts/pause-all.sh}"; do
+    [[ -x "$candidate" ]] && { PAUSE_ALL_SH="$candidate"; break; }
+  done
+  if [[ -z "$PAUSE_ALL_SH" ]]; then
+    echo "pause-all.sh unavailable: only this thread resumes" >&2
+  else
+    PAUSE_ALL_LIVE=1 "$PAUSE_ALL_SH" --stage-resume --live --json \
+      --session "${CLAUDE_SESSION_ID:-default}" --repo "$REPO_KEY" \
+      || echo "the resume order was not written: only this thread resumes" >&2
+  fi
+fi
+```
+
+**When the relay hook's `RESUME:` notice names this session**, run `pause-all.sh --resume-pending --session "$SESSION_ID"`. If it prints a generation, run this thread's own `/go-on` (thread scope, no menu). If it prints nothing, do nothing.
 
 ### 0.2 Resolve the stop-state helpers
 

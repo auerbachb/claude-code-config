@@ -33,13 +33,12 @@ Division (`.claude/reference/pm-monitoring-decision.md`):
 
 - `/pm` creates no polls; `/pm day` owns one repo `Monitor`, excluding `/pr-monitor-and-manage`.
 - `/pr-monitor-and-manage` owns PR-fleet between-message polling (`Monitor`, including `--auto-wake`).
-- `CronCreate` — **never**: see contract below.
 
 Skill-owned polling updates `session-state.json` per its contract; stale → `monitor-mode.md` PM Monitoring Recovery.
 
 ### Recurring scheduler contract (authoritative)
 
-**CronCreate is unreliable** — reproducibly zero ticks under common usage (#914, #924) — and **session-only and in-memory**: `durable` has **no effect**, nothing survives a session boundary. Use `Monitor`; **durable work belongs in on-disk state, not a job.** A durable scheduler exists (`mcp__scheduled-tasks__*`); why we decline it: `.claude/reference/cross-session-durability.md`. Failure-mode detail: `.claude/reference/scheduling-failure-modes.md` Pattern 7.
+Use `Monitor`. Store durable work on disk. `CronCreate` is session-only, and its `durable` flag has no effect. Missed ticks: `.claude/reference/scheduling-failure-modes.md` Pattern 7. Scheduler choice: `.claude/reference/cross-session-durability.md`.
 
 ## Mandatory Pre-Exit Checklist for Polling Turns
 

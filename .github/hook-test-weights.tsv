@@ -2,15 +2,19 @@
 # which splits the pool and the serial group by weight: suites in descending weight go greedily
 # to the currently lightest shard.
 #
-# Format: one row per suite, <seconds><TAB><path>, sorted with LC_ALL=C by path. Seconds are
-# macOS wall seconds. A malformed row is ignored with one warning. A suite with no row gets the
-# median row weight of this file (1 when the file has no rows).
+# Format: <seconds><TAB><path>, sorted with LC_ALL=C by path. Seconds are macOS wall seconds.
+# A malformed row is ignored with one warning. A suite with no row gets the median row weight
+# of this file (1 when the file has no rows), so the table need not list every suite.
+#
+# Do not add a row when you add a suite: the median covers it. Change rows only by replacing
+# the whole table from one full run (issue #2495; .claude/reference/hook-test-weights-hotspot-decision.md).
 #
 # Source: full CI run 43133068476 (PR #2249, 2026-11-12), every suite's row from the
-# "Per-suite timings" group of both macOS shard job logs (293 suites).
+# "Per-suite timings" group of both macOS shard job logs (293 suites at that run).
 #
-# Regenerate: run a full suite with --timing-file, which writes every suite's row, then rewrite
-# the rows as <seconds><TAB><path> and sort them with LC_ALL=C sort -t TAB -k2,2.
+# Regenerate: run a full suite with --timing-file on both macOS shards, which writes every
+# suite's row, then rewrite the rows as <seconds><TAB><path> and sort them with
+# LC_ALL=C sort -t TAB -k2,2.
 3	.claude/hooks/tests/ai-account-session-start.test.sh
 3	.claude/hooks/tests/babysit-tick-watchdog.test.sh
 4	.claude/hooks/tests/bgwork-ceiling-hooks.test.sh

@@ -983,7 +983,7 @@ REMAINING_MIN=$(( ( DEADLINE_EPOCH - $(date -u +%s) + 59 ) / 60 ))
 # see there for why the capture must precede every write this check-in makes.
 ```
 
-Then `/pause --window ${REMAINING_MIN}m`. That single call is the whole wind-down: it closes both
+Then `/pause --window ${REMAINING_MIN}m --this-thread`. Every session in the repo runs its own check-in (Issue #2349), so each one pauses itself and none fans out (Issue #2707). That single call is the whole wind-down: it closes both
 launch gates, gives near-done work the bounded runway, stops the rest at resumable boundaries, and
 writes the resume state `/go-on` reads.
 **The declared time is a hard flow-wide ceiling, not a target** — `/pause` enforces its window as a

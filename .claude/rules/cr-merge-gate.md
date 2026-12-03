@@ -3,21 +3,17 @@
 > **This is the single authoritative definition of the merge gate.** All other rule files reference this file instead of duplicating it.
 > **Always:** Verify merge gate before any merge. Verify CI. Verify AC checkboxes against code. After gate + AC pass, auto-run full `/wrap` (Step 3).
 > **Ask first:** Never for merge once gate + AC pass — proceed silently via `/wrap` (Step 3).
-> **Never:** Merge without meeting the gate. Merge with failing CI. Merge with unchecked AC boxes. Stop polling because "nothing is unresolved right now" — see "Polling exit criterion" below.
+> **Never:** Merge without meeting the gate. Merge with failing CI. Merge with unchecked AC boxes.
 
 ## Polling exit criterion
 
-A successful polling exit requires the current-HEAD gate (Step 1): **CR path** — an explicit clean `APPROVED` from CodeRabbit or CodeAnt on current HEAD, plus a clean CodeAnt where CodeAnt participated on that SHA; **BugBot** — a clean pass on current HEAD; **Greptile** — severity gate passed; **relaxed tier** or **no-review override** — `merge-gate.sh` `met`.
-
-Keep polling pending CI or review under `scheduling-reliability.md`. Zero unresolved threads alone cannot satisfy the gate.
+Poll pending CI and review under `scheduling-reliability.md` until the current-HEAD gate in Step 1 passes. Zero unresolved threads alone cannot end polling.
 
 ## Step 1 — Confirm reviews are clean (merge gate)
 
 Gate depends on the owning reviewer or a repo-declared tier (`.claude/reference/review-policy.md`). Per-path gates below; detail: `.claude/reference/merge-gate-reviewer-paths.md`.
 
-**CR path** (neither BugBot nor Greptile triggered — `merge-gate.sh` reviewer `cr`): **CodeRabbit** (`coderabbitai[bot]`) or **CodeAnt** (`codeant-ai[bot]`) with `state: "APPROVED"` and `commit_id == current HEAD SHA` — either bot alone suffices. Routing: CodeAnt/CodeRabbit in PR history → CR path; cursor-only → BugBot (`reviewer-of.sh`). Stale-SHA approvals never count — re-trigger that bot (rate cap applies), keep polling. A newer same-SHA `CHANGES_REQUESTED` retracts that bot's earlier `APPROVED` until fixed, pushed, re-approved. Bot `CHANGES_REQUESTED` on an old SHA is obsolete after a fix push — `/fixpr` dismisses via `dismiss-stale-bot-changes.sh` (bots only); dismiss leftovers rather than reading their `reviewDecision: CHANGES_REQUESTED` as a human block. Human `CHANGES_REQUESTED` on current HEAD blocks until addressed/withdrawn. **Not approvals:** the "Full review triggered" ack; "0 unresolved threads" without an APPROVED on current SHA; early absence of findings; a CR check-run without an APPROVED review object; a hollow `APPROVED` — no substantive footprint, or one predating that bot's own run marker, after its capability-failure notice, or naming another SHA (`review_evidence`; #875).
-
-**CodeAnt on the CR path:** applies when CodeAnt has a review/comment or check-run on current HEAD. Clean = `APPROVED` on HEAD or completed CodeAnt check with `conclusion: success`; `CHANGES_REQUESTED` blocks only if newer than the latest clean signal on that SHA. A CodeAnt subscription or author-license refusal is **not** a block. Threads: Step 1c.
+**CR path:** Require a clean CodeRabbit or CodeAnt `APPROVED` on the current HEAD SHA. If CodeAnt participated on that SHA, require a clean CodeAnt result. A newer same-SHA change request retracts that bot's approval. A human `CHANGES_REQUESTED` on HEAD blocks until addressed or withdrawn. **Not approvals:** trigger acknowledgments, silence, a check-run alone, zero unresolved threads, or hollow approval. See [CR path](../reference/merge-gate-reviewer-paths.md#cr-path) and [CodeAnt on the CR path](../reference/merge-gate-reviewer-paths.md#codeant-on-the-cr-path) for routing, evidence, stale reviews and participation.
 
 **BugBot path** (CR failed, BugBot responded — sticky; `bugbot.md`): 1 clean BugBot pass on current HEAD satisfies the gate (review object or silent-pass success check-run — issue #844; see `bugbot.md` §Merge Gate for accepted shapes). Re-review after fixes: `bugbot.md` §Re-Reviews. Never switch back to CR; ignore late CR reviews.
 
@@ -52,10 +48,10 @@ Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses
 **Do not infer “behind base” from `mergeStateStatus: "BLOCKED"` alone.** Read **`mergeStateStatus` and `mergeable`** explicitly (`gh pr view <N> --json mergeStateStatus,mergeable,reviewDecision` — same as `merge-gate.sh`).
 
 - **`CLEAN`** — OK for merge once Steps 1–1c and 1b pass.
-- **`BEHIND`** — Run `.claude/scripts/clean-behind-check.sh <N>`:
-  - Exit 0 → do **Step 2 first**, then **auto-merge via `admin-merge.sh <N> --auto-plain --ac-verified`** (no user turn; report evidence after). The `BEHIND` entry remains in `merge-gate.sh`'s `missing[]`; verified evidence satisfies only that blocker inside `admin-merge.sh`.
+- **`BEHIND`** — Verify and check each Test Plan item against this HEAD (Step 2), then run `.claude/scripts/clean-behind-check.sh <N>`:
+  - Exit 0 → **auto-merge via `admin-merge.sh <N> --auto-plain --ac-verified`** (no user turn; report evidence after).
   - Exit 8 from `admin-merge.sh` (protection change or repeat) → **offer `/admin-merge`**, never auto-run.
-  - Any other failure → rebase via `/fixpr` (`fixpr/SKILL.md`), **force-push only** after `dirty-main-guard.sh --check`. `churn.advisory` is context only.
+  - Other failures → read the reported blocker. Resolve review, CI or AC failures and rerun. For a verified branch-sync conflict, rebase via `/fixpr` (`fixpr/SKILL.md`), **force-push only** after `dirty-main-guard.sh --check`. `churn.advisory` is context only.
 - **`BLOCKED`** — Use `reviewDecision`, CI, threads — not a substitute for **`BEHIND`**.
 - **`UNSTABLE` / `DIRTY` / `UNKNOWN`** — Not merge-ready; wait, rebase, or resolve per `fixpr` / Step 1b.
 
@@ -63,7 +59,7 @@ Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses
 
 ## Step 2 — Verify every Test Plan checkbox (MANDATORY — do NOT skip)
 
-> After Steps 1b–1d pass, verify AC before merge.
+> Verify AC before merge and before the clean-BEHIND check in Step 1d.
 >
 > 1. Fetch the PR body via `gh pr view N --json body`
 > 2. Parse **every** checkbox in the **Test plan** section

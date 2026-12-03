@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline tests for backfill-review.sh --range, the range mode of the overnight backfill (issue #2324).
-# catalog: tests — Exercises backfill-review.sh --range against a fixture repo, a stub CodeRabbit CLI and a stub gh: range cut at the file bound, oversized commit recorded partial, commit over every channel cap recorded uncovered and skipped, marker advanced only after a verified run, non-ancestor and unreadable markers refused, dry-run writing nothing
+# catalog: tests — Exercises backfill-review.sh --range against a fixture repo, a stub CodeRabbit CLI and a stub gh: range cut at the file bound, commit over a lowered bound reviewed alone in full with no partial record, commit over every channel cap recorded uncovered and skipped, net-empty stretch passed and recorded without a review, marker advanced past a reviewed stretch only after a verified run, non-ancestor and unreadable markers refused, dry-run writing nothing
 #
 # WHAT IS UNDER TEST
 #   A scratch HOME (so the real ~/.claude marker and ledger are never touched),

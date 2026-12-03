@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
-# pause-all.sh — One /pause --all reaches every active thread on this computer (issue #2631).
-# catalog: session-state-locking — Discover every active session across repos, pause each one, and report any session whose stop is not confirmed
+# pause-all.sh — One /pause reaches every thread in its scope: this repo, or every repo on this computer (issues #2631, #2707).
+# catalog: session-state-locking — Discover the active sessions in a repo or across repos, pause each one sub-threads first, name the owner of every watcher, and report any session whose stop is not confirmed
 #
 # PURPOSE
-#   Plain /pause arms the launch gate and stops work for the invoking session
-#   only. Its only repo-wide effect is .repos[<repo>].refill.paused. /pause --all
-#   is the machine-wide form: every active session in every repo on this
-#   computer gets its own pause — its own launch gate, its own refill pause,
-#   and its own .pauses[<session>] record. A session that cannot be reached, or
+#   One session's pause arms its own launch gate and stops its own work. This
+#   script delivers that pause to every session in a scope. --scope repo (plain
+#   /pause) reaches the invoking session, every session it started, and every
+#   other active session in the same repo, and touches no other repo. --scope
+#   machine (/pause --all, the default here) reaches every repo on this
+#   computer. Each target gets its own launch gate, its own refill pause, and
+#   its own .pauses[<session>] record. A session that cannot be reached, or
 #   whose stop cannot be confirmed, is reported as not confirmed and is never
 #   counted as paused. The verdict is incomplete when any such session exists.
+#   /pause --this-thread does not call this script.
+#
+# SCOPE AND LINEAGE
+#   The machine-wide order is current.json; a repo order is its own file under
+#   current.d/, so one repo's pause never supersedes another's. --lineage PATH
+#   is the app's linked-session listing (startedBy names each session's
+#   parent); it is joined to the registry on the host session id the relay
+#   hook records, or on a working directory exactly one listed session and one
+#   registry row share. Nothing is inferred from a title. Targets are ordered
+#   sub-threads deepest first, then the rest, then the invoking session.
 #
 # PROOF
 #   Only a live operator command writes an order. --dispatch and --stage require
@@ -41,19 +53,36 @@
 # USAGE
 #   pause-all.sh --register --session ID (--repo owner/name | --cwd DIR)
 #                [--thread TITLE] [--idle] [--unreachable] [--tasks-unknown]
-#                [--task ID[:live|stopped]]
+#                [--task ID[:live|stopped]] [--host-session HOST_ID]
 #   pause-all.sh --unregister --session ID
 #   pause-all.sh --discover [--sessions PATH]
-#   pause-all.sh --stage --live --session ID [--window-minutes N] [--sessions PATH]
-#   pause-all.sh --dispatch --live --session ID [--window-minutes N]
-#                [--sessions PATH] [--repo owner/name] [--json]
+#   pause-all.sh --stage --live --session ID [--scope repo|machine]
+#                [--window-minutes N] [--sessions PATH]
+#                [--lineage PATH] [--host-session HOST_ID]
+#   pause-all.sh --dispatch --live --session ID [--scope repo|machine]
+#                [--window-minutes N] [--sessions PATH] [--repo owner/name]
+#                [--lineage PATH] [--host-session HOST_ID] [--json]
 #   pause-all.sh --apply --session ID [--generation G] [--repo owner/name]
 #   pause-all.sh --from-text --session ID [--text STRING]
-#   pause-all.sh --confirm-stops --session ID
-#   pause-all.sh --pending --session ID
-#   pause-all.sh --report [--generation G] [--json]
-#   pause-all.sh --list [--json]
+#   pause-all.sh --confirm-stops --session ID [--generation G]
+#   pause-all.sh --pending --session ID [--generation G]
+#   pause-all.sh --wake-list --session ID [--generation G] [--json]
+#   pause-all.sh --report [--session ID] [--generation G] [--json]
+#   pause-all.sh --list [--repo owner/name] [--json]
 #   pause-all.sh --resume --session ID [--resume-refill]
+#   pause-all.sh --stage-resume --live --session ID --repo owner/name [--json]
+#   pause-all.sh --resume-pending --session ID [--generation G]
+#
+#   --wake-list prints the targets still unconfirmed, in dispatch order, each
+#   with its host session id; --json adds the exact text to send each one.
+#   The text only points at the order on disk.
+#   --confirm-stops confirms every open order naming the session. It exits 6,
+#   naming each task, while the background-task registry still lists a live
+#   task for that session.
+#   --stage-resume writes one resume order naming every other thread a pause
+#   in that repo still holds parked; it clears no gate and launches nothing.
+#   --resume-pending prints that order's generation while this session's pause
+#   from it is still parked.
 #
 #   --pending prints the current generation while this session is a target
 #   whose pause is not confirmed and not resumed; otherwise it prints nothing.
@@ -71,9 +100,13 @@
 #   0  finished. A dispatch whose verdict is incomplete still exits 0; the
 #      report carries the verdict. A replayed --apply exits 0 and writes nothing.
 #   2  usage error
+#   3  --scope repo, and the invoking session's repo is unknown. Nothing was
+#      written.
 #   4  refused (forged, stale, superseded, text-borne, or not a target).
 #      Nothing was written.
 #   5  jq or a sibling helper is missing
+#   6  --confirm-stops: the task registry still lists a live task for this
+#      session. Nothing was confirmed.
 #
 # ENVIRONMENT
 #   PAUSE_ALL_LIVE=1      Required together with --live.
@@ -81,6 +114,7 @@
 #                         registry entry is stale (default 12).
 #   PAUSE_ALL_PRUNE_HOURS Hours before a stale registry entry is deleted
 #                         (default 168).
+#   PAUSE_ALL_RESUME_HOURS Hours a resume order stays in force (default 24).
 #   CLAUDE_PAUSE_ALL_DIR  State directory (default ~/.claude/pause-all).
 #   HOME                  session-state.json and the default state directory.
 #
@@ -122,6 +156,9 @@ RESUME_REFILL=0
 TASKS_UNKNOWN=0
 CWD_OPT=""
 TASKS_JSON='[]'
+SCOPE="machine"
+LINEAGE_PATH=""
+HOST_SESSION=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -132,10 +169,10 @@ while [[ $# -gt 0 ]]; do
     --unreachable) UNREACHABLE_FLAG=1; shift ;;
     --resume-refill) RESUME_REFILL=1; shift ;;
     --tasks-unknown) TASKS_UNKNOWN=1; shift ;;
-    --register|--unregister|--discover|--stage|--dispatch|--apply|--from-text|--confirm-stops|--pending|--report|--list|--resume|--plain)
+    --register|--unregister|--discover|--stage|--dispatch|--apply|--from-text|--confirm-stops|--pending|--report|--list|--resume|--plain|--wake-list|--stage-resume|--resume-pending)
       [[ -z "$MODE" ]] || die_usage "only one mode may be supplied"
       MODE="${1#--}"; shift ;;
-    --session|--repo|--thread|--sessions|--window-minutes|--generation|--text|--task|--cwd)
+    --session|--repo|--thread|--sessions|--window-minutes|--generation|--text|--task|--cwd|--scope|--lineage|--host-session)
       [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "$1 requires a value"
       key="$1"; value="$2"; shift 2
       case "$key" in
@@ -147,6 +184,12 @@ while [[ $# -gt 0 ]]; do
         --generation) GENERATION_OPT="$value" ;;
         --text) TEXT_OPT="$value" ;;
         --cwd) CWD_OPT="$value" ;;
+        --scope)
+          case "$value" in machine|repo) SCOPE="$value" ;; *) die_usage "--scope must be machine or repo" ;; esac ;;
+        --lineage) LINEAGE_PATH="$value" ;;
+        --host-session)
+          [[ ${#value} -le 256 && "$value" =~ ^[A-Za-z0-9_.:-]+$ ]] || die_usage "bad --host-session"
+          HOST_SESSION="$value" ;;
         --task)
           tid="${value%%:*}"
           tstatus="${value#*:}"
@@ -172,7 +215,13 @@ STATE_DIR="${CLAUDE_PAUSE_ALL_DIR:-${HOME:-}/.claude/pause-all}"
 REGISTRY_DIR="$STATE_DIR/registry"
 ORDERS_DIR="$STATE_DIR/orders"
 RECEIPTS_DIR="$STATE_DIR/receipts"
-CURRENT="$STATE_DIR/current.json"
+# One machine-wide order, and one order per repo beside it: a pause in one repo
+# never supersedes another repo's. CURRENT names the order a call acts on.
+MACHINE_CURRENT="$STATE_DIR/current.json"
+CURRENT_DIR="$STATE_DIR/current.d"
+RESUME_DIR="$STATE_DIR/resume.d"
+CURRENT="$MACHINE_CURRENT"
+TASK_REGISTRY_SH="$SCRIPT_DIR/background-task-registry.sh"
 
 sha256_text() {
   local digest=""
@@ -207,6 +256,74 @@ valid_session() {
 sanitize() {
   local s="$1"
   printf '%s' "${s//[^[:alnum:]_.-]/_}"
+}
+
+# Length-prefixed, so a-b/c and a/b-c never share a file.
+repo_safe() {
+  local owner="${1%%/*}" name="${1#*/}"
+  printf '%s-%s-%s-%s' "${#owner}" "$owner" "${#name}" "$name"
+}
+
+# Live tasks the background-task registry records for one session, as
+# [{id,type,name,status}]. Prints null when the inventory cannot be read:
+# unknown is never empty.
+live_inventory() {
+  local repo="$1" sid="$2" out
+  if [[ -x "$TASK_REGISTRY_SH" ]] && valid_repo "$repo" &&
+    out="$("$TASK_REGISTRY_SH" --repo "$repo" --list --session "$sid" --live 2>/dev/null)" &&
+    out="$(jq -c 'if type == "array" then map({id:(.task_id // "" | tostring), type:(.type // "task" | tostring), name:(.name // "" | tostring), status:(.status // "running" | tostring)}) else error("not a list") end' <<<"$out" 2>/dev/null)"; then
+    printf '%s' "$out"
+  else
+    printf 'null'
+  fi
+}
+
+# Every order file on disk: the machine-wide one, then one per repo.
+order_files() {
+  local f
+  [[ -f "$MACHINE_CURRENT" ]] && printf '%s\n' "$MACHINE_CURRENT"
+  for f in "$CURRENT_DIR"/*.json; do
+    [[ -e "$f" ]] && printf '%s\n' "$f"
+  done
+  return 0
+}
+
+# Point CURRENT at the order a call is about. --generation names it outright.
+# Otherwise: an open order where this session is still unconfirmed, then any
+# open order naming it, then any order naming it; the newest of each. With no
+# session, the newest order. When nothing matches, CURRENT is left alone and
+# the caller's own checks refuse.
+select_order() {
+  local sid="$1" f fields gen at status target rank best="" best_rank=9 best_at="" receipt
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    fields="$(jq -r --arg s "$sid" '[(.generation // "-"), (.created_at // "-"), (.status // "open"),
+      (if any(.targets[]?; .session_id == $s) then "yes" else "no" end)] | @tsv' "$f" 2>/dev/null)" || continue
+    IFS=$'\t' read -r gen at status target <<<"$fields"
+    if [[ -n "$GENERATION_OPT" ]]; then
+      [[ "$gen" == "$GENERATION_OPT" ]] || continue
+      CURRENT="$f"
+      return 0
+    fi
+    if [[ -n "$sid" ]]; then
+      [[ "$target" == yes ]] || continue
+      rank=2
+      if [[ "$status" == open ]]; then
+        rank=1
+        receipt="$(read_receipt "$gen" "$sid" 2>/dev/null || true)"
+        if [[ -z "$receipt" ]] || ! jq -e '.confirmed == true or .resumed == true' <<<"$receipt" >/dev/null 2>&1; then
+          rank=0
+        fi
+      fi
+    else
+      rank=0
+    fi
+    if (( rank < best_rank )) || { (( rank == best_rank )) && [[ "$at" > "$best_at" ]]; }; then
+      best="$f"; best_rank="$rank"; best_at="$at"
+    fi
+  done < <(order_files)
+  [[ -n "$best" ]] && CURRENT="$best"
+  return 0
 }
 
 normalize_window() {
@@ -283,7 +400,8 @@ normalize_listing() {
           thread: (if ($row | thread) == "" then $sid else ($row | thread) end),
           reachable: ($row | reachable),
           idle: ($row | idle),
-          tasks: ($row | tasks)
+          tasks: ($row | tasks),
+          host_session_id: (($row.host_session_id // $row.hostSessionId // "") | tostring)
         }
     ]
   ' "$1"
@@ -315,7 +433,116 @@ collect_targets() {
     done
   fi
   combined="$(map_cwd_repos "$combined")" || die_helper "could not map working directories to repos"
+  combined="$(hosts_from_lineage "$combined")" || die_helper "could not read --lineage"
   jq -c 'unique_by(.session_id) | map(del(.cwd)) | sort_by(.repo, .thread, .session_id)' <<<"$combined"
+}
+
+# The app's linked-session listing, as [{host, parent, cwd, title, live}].
+lineage_rows() {
+  if [[ -z "$LINEAGE_PATH" ]]; then
+    printf '[]'
+    return 0
+  fi
+  [[ -r "$LINEAGE_PATH" ]] || die_usage "--lineage file is not readable"
+  jq -c '
+    (if type == "array" then .
+     elif type == "object" and ((.sessions // .data // .results) | type) == "array" then (.sessions // .data // .results)
+     else [] end)
+    | map(select(type == "object")
+        | {host: ((.sessionId // .session_id // .id // "") | tostring),
+           parent: ((.startedBy // .parentSessionId // .started_by // "") | tostring),
+           cwd: ((.cwd // .worktreePath // "") | tostring),
+           title: ((.title // .name // "") | tostring),
+           live: ((.isArchived != true) and (.live != false))})
+    | map(select(.host | test("^[A-Za-z0-9_.:-]{1,256}$")))
+  ' "$LINEAGE_PATH"
+}
+
+# A registry row with no recorded host id takes the listing's, but only when
+# exactly one listed session and exactly one registry row share that working
+# directory. Anything less exact stays unknown.
+hosts_from_lineage() {
+  local rows="$1" lineage
+  lineage="$(lineage_rows)" || return 1
+  jq -c --argjson lineage "$lineage" '
+    . as $rows
+    | map(. as $r
+        | if ($r.host_session_id // "") != "" or ($r.cwd // "") == "" then $r
+          else ([$lineage[] | select(.cwd == $r.cwd)]) as $m
+            | if ($m | length) == 1 and ([$rows[] | select((.cwd // "") == $r.cwd)] | length) == 1
+              then $r + {host_session_id: $m[0].host}
+              else $r end
+          end)
+  ' <<<"$rows"
+}
+
+# Narrow the targets to the order's scope and mark each one's place in the
+# invoking session's recorded lineage. Sets SCOPE_REPO, SKIPPED_JSON and
+# LINEAGE_STATE; prints the targets, sub-threads deepest first, then the rest
+# of the scope, then the invoking session.
+scope_targets() {
+  local targets="$1" lineage inv_host
+  lineage="$(lineage_rows)" || return 1
+  SCOPE_REPO=""
+  if [[ "$SCOPE" == repo ]]; then
+    # The caller's own --repo names its repo; the registry is the fallback.
+    SCOPE_REPO="$(printf '%s' "$REPO_OPT" | tr '[:upper:]' '[:lower:]')"
+    valid_repo "$SCOPE_REPO" ||
+      SCOPE_REPO="$(jq -r --arg s "$SESSION_ID" '[.[] | select(.session_id == $s) | .repo][0] // ""' <<<"$targets")"
+    valid_repo "$SCOPE_REPO" || return 3
+  fi
+  inv_host="$HOST_SESSION"
+  [[ -n "$inv_host" ]] ||
+    inv_host="$(jq -r --arg s "$SESSION_ID" '[.[] | select(.session_id == $s) | .host_session_id // ""][0] // ""' <<<"$targets")"
+  LINEAGE_STATE="unavailable"
+  [[ -n "$inv_host" && -n "$LINEAGE_PATH" ]] && LINEAGE_STATE="recorded"
+  local annotated
+  annotated="$(jq -c --arg self "$SESSION_ID" --arg inv "$inv_host" --argjson lineage "$lineage" '
+    ($lineage | map({key:.host, value:.parent}) | from_entries) as $pm
+    | map(if .session_id == $self and $inv != "" then .host_session_id = $inv else . end)
+    | (map(select((.host_session_id // "") != "") | {key:.host_session_id, value:.}) | from_entries) as $byhost
+    | def depth($h):
+        {h:$h, d:0}
+        | until(.h == $inv or .h == "" or .d > 32; {h: ($pm[.h] // ""), d: (.d + 1)})
+        | if $inv != "" and .h == $inv and .d > 0 then .d else 0 end;
+      {
+        targets: map(. as $t | ($t.host_session_id // "") as $h
+          | if $t.session_id == $self or ($inv != "" and $h == $inv) then $t + {relation:"self", depth:0}
+            elif $h != "" and depth($h) > 0 then
+              $t + {relation:"child", depth: depth($h),
+                    parent: ($byhost[$pm[$h]].session_id // $pm[$h]),
+                    parent_thread: ($byhost[$pm[$h]].thread // "")}
+            else $t + {relation:"repo", depth:0} end),
+        listed: [$lineage[] | select(.live and depth(.host) > 0)
+                 | {host, title, depth: depth(.host), known: ($byhost[.host] != null),
+                    repo: ($byhost[.host].repo // ""), session_id: ($byhost[.host].session_id // "")}]
+      }' <<<"$targets")" || return 1
+  local scoped
+  scoped="$(jq -c --arg repo "$SCOPE_REPO" '
+    .targets | (if $repo == "" then . else map(select(.repo == $repo)) end)
+    | sort_by((if .relation == "child" then 0 elif .relation == "repo" then 1 else 2 end),
+              (0 - .depth), .repo, .thread, .session_id)' <<<"$annotated")" || return 1
+  # A recorded sub-thread this order does not reach is named, never dropped.
+  SKIPPED_JSON="$(jq -c --argjson scoped "$scoped" '
+    ($scoped | map(.session_id)) as $in
+    | [.listed[] | .session_id as $sid | select($sid == "" or (($in | index($sid)) == null))
+       | {host_session_id: .host, thread: .title, depth, repo,
+          reason: (if .known then "other_repo" else "not_registered" end)}]' <<<"$annotated")" || return 1
+  printf '%s' "$scoped"
+}
+
+# What each target owned when the order was written: the report names the
+# owner of every watcher from this, and from the registry again at report time.
+snapshot_owned() {
+  local targets="$1" i n sid repo inv
+  n="$(jq -r 'length' <<<"$targets")" || return 1
+  for ((i = 0; i < n; i++)); do
+    sid="$(jq -r --argjson i "$i" '.[$i].session_id' <<<"$targets")"
+    repo="$(jq -r --argjson i "$i" '.[$i].repo // ""' <<<"$targets")"
+    inv="$(live_inventory "$repo" "$sid")"
+    targets="$(jq -c --argjson i "$i" --argjson inv "$inv" '.[$i].owned = $inv' <<<"$targets")" || return 1
+  done
+  printf '%s' "$targets"
 }
 
 # A whole number of hours from the environment, or the default.
@@ -404,10 +631,13 @@ write_order() {
     --arg proof "$proof" \
     --argjson window "$WINDOW" \
     --argjson targets "$targets" \
+    --arg scope "$SCOPE" --arg repo "${SCOPE_REPO:-}" --arg lineage "${LINEAGE_STATE:-unavailable}" \
+    --argjson skipped "${SKIPPED_JSON:-[]}" \
     '{generation:$generation, created_at:$created, status:"open",
       window_minutes:$window, invoker_session:$invoker, nonce:$nonce,
-      proof:$proof, targets:$targets}')" || die_helper "could not build the order"
-  mkdir -p "$ORDERS_DIR" "$RECEIPTS_DIR"
+      proof:$proof, scope:$scope, repo:$repo, lineage:$lineage,
+      skipped:$skipped, targets:$targets}')" || die_helper "could not build the order"
+  mkdir -p "$ORDERS_DIR" "$RECEIPTS_DIR" "$(dirname "$CURRENT")"
   chmod 700 "$STATE_DIR" 2>/dev/null || true
   # Two dispatches must not interleave the supersede and the publish below.
   state_lock_acquire "$CURRENT" || die_helper "could not lock the current order"
@@ -601,6 +831,14 @@ apply_one() {
   else
     confirmed=true
     reason="paused"
+    # The registry outranks the discovery snapshot: a task it still lists as
+    # live means this session has stops to make before it counts as paused.
+    local inv_now
+    inv_now="$(live_inventory "$repo" "$sid")"
+    if [[ "$inv_now" != null ]] && jq -e 'length > 0' <<<"$inv_now" >/dev/null 2>&1; then
+      confirmed=false
+      reason="stops_unconfirmed"
+    fi
   fi
   body="$(jq -c -n \
     --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" --arg reason "$reason" \
@@ -616,29 +854,58 @@ apply_one() {
 
 report_json() {
   local generation="${1:-}"
+  local empty='{"verdict":"incomplete","paused":[],"not_confirmed":[],"idle":[],"skipped":[]}'
   if [[ -z "$generation" ]]; then
-    [[ -f "$CURRENT" ]] || { printf '%s\n' '{"verdict":"incomplete","paused":[],"not_confirmed":[],"idle":[]}'; return 0; }
+    [[ -f "$CURRENT" ]] || { printf '%s\n' "$empty"; return 0; }
     generation="$(jq -r '.generation' "$CURRENT")"
   fi
   local order="$ORDERS_DIR/$generation.json"
   [[ -f "$order" ]] || order="$CURRENT"
-  [[ -f "$order" ]] || { printf '%s\n' '{"verdict":"incomplete","paused":[],"not_confirmed":[],"idle":[]}'; return 0; }
-  local joined
+  [[ -f "$order" ]] || { printf '%s\n' "$empty"; return 0; }
+  local joined live='{}' sid repo inv
   joined="$(receipts_of "$generation")" || die_helper "could not read a receipt"
-  jq -c -n --slurpfile order "$order" --argjson receipts "$joined" '
-    ($order[0].targets // []) as $targets
+  # What a session that is not confirmed still has running, read now. A read
+  # that fails is null: unknown, never empty.
+  while IFS=$'\t' read -r sid repo; do
+    [[ -n "$sid" ]] || continue
+    inv="$(live_inventory "$repo" "$sid")"
+    live="$(jq -c --arg s "$sid" --argjson inv "$inv" '.[$s] = $inv' <<<"$live")" || die_helper "could not read an inventory"
+  done < <(jq -r --argjson receipts "$joined" '
+    ($receipts | map({key:.session_id, value:.}) | from_entries) as $by
+    | .targets[] | select(($by[.session_id].confirmed // false) != true)
+    | select(($by[.session_id].reason // "") != "stale")
+    | [.session_id, (.repo // "")] | @tsv' "$order")
+  jq -c -n --slurpfile order "$order" --argjson receipts "$joined" --argjson live "$live" '
+    $order[0] as $o
+    | ($o.targets // []) as $targets
     | ($receipts | map({key:.session_id, value:.}) | from_entries) as $by
-    | [ $targets[] | . as $t
+    | def place: {relation:(.relation // "repo"), depth:(.depth // 0)}
+        + (if .parent then {parent, parent_thread:(.parent_thread // "")} else {} end);
+      [ $targets[] | . as $t
         | ($by[$t.session_id] // {confirmed:false, reason:"not_confirmed"}) as $r
         | {session_id:$t.session_id, repo:$t.repo, thread:$t.thread,
            idle:($t.idle // false), confirmed:($r.confirmed // false),
-           reason:(if $r.confirmed == true then "paused" else ($r.reason // "not_confirmed") end)}
+           reason:(if $r.confirmed == true then "paused" else ($r.reason // "not_confirmed") end),
+           owned:($t.owned // null),
+           running:(if $live | has($t.session_id) then $live[$t.session_id] else ($t.owned // null) end)}
+          + ($t | place)
       ] as $rows
     | {
         verdict: (if any($rows[]; .confirmed != true and .reason != "stale") then "incomplete" else "complete" end),
-        paused: [$rows[] | select(.confirmed == true) | {repo, thread, session_id}] | sort_by(.repo, .thread, .session_id),
-        not_confirmed: [$rows[] | select(.confirmed != true) | {repo, thread, session_id, reason}] | sort_by(.repo, .thread, .session_id),
-        idle: [$rows[] | select(.idle == true and .confirmed == true) | .session_id] | sort
+        generation: ($o.generation // ""),
+        scope: ($o.scope // "machine"),
+        repo: ($o.repo // ""),
+        lineage: ($o.lineage // "unavailable"),
+        paused: [$rows[] | select(.confirmed == true)
+                 | {repo, thread, session_id, relation, depth, stopped:(.owned // [])}
+                   + (if .parent then {parent, parent_thread} else {} end)]
+                | sort_by((if .relation == "child" then 0 elif .relation == "self" then 1 else 2 end), .depth, .repo, .thread, .session_id),
+        not_confirmed: [$rows[] | select(.confirmed != true)
+                 | {repo, thread, session_id, reason, relation, depth, running}
+                   + (if .parent then {parent, parent_thread} else {} end)]
+                | sort_by((if .relation == "child" then 0 elif .relation == "self" then 1 else 2 end), .depth, .repo, .thread, .session_id),
+        idle: [$rows[] | select(.idle == true and .confirmed == true) | .session_id] | sort,
+        skipped: ($o.skipped // [])
       }
   '
 }
@@ -678,17 +945,38 @@ maybe_close_order() {
 
 print_report() {
   local body generation
-  generation="$(jq -r '.generation // empty' "$CURRENT" 2>/dev/null || true)"
+  generation="$GENERATION_OPT"
+  [[ -n "$generation" ]] || generation="$(jq -r '.generation // empty' "$CURRENT" 2>/dev/null || true)"
   body="$(report_json "$generation")" || die_helper "could not build the report"
   if [[ "$JSON" == 1 ]]; then
     printf '%s\n' "$body"
     return 0
   fi
   printf 'verdict: %s\n' "$(jq -r '.verdict' <<<"$body")"
+  jq -r 'if .generation != "" then "order: \(.generation)" else empty end' <<<"$body"
+  jq -r 'if .scope == "repo" then "scope: every thread in \(.repo)" else empty end' <<<"$body"
+  jq -r 'if .scope == "repo" and .lineage != "recorded" then "sub-threads: lineage not recorded, so none is marked" else empty end' <<<"$body"
+  # A row is: repo, thread, session[, reason][, whose sub-thread it is], then
+  # one indented line per watcher or task that session owns.
+  local rowfmt='
+    def kin: if .relation == "child" then "  sub-thread of \(if (.parent_thread // "") != "" then .parent_thread else (.parent // "this thread") end) (depth \(.depth))"
+             elif .relation == "self" then "  this thread" else "" end;
+    def task: "\(.type) \(if .name != "" then "\"" + .name + "\" " else "" end)(\(.id))";'
   printf 'paused:\n'
-  jq -r '.paused[] | "  \(.repo)  \(.thread)  \(.session_id)"' <<<"$body"
+  jq -r "$rowfmt"'
+    .paused[] | "  \(.repo)  \(.thread)  \(.session_id)\(kin)",
+      (.stopped[]? | "      stopped: \(task)")' <<<"$body"
   printf 'not confirmed:\n'
-  jq -r '.not_confirmed[] | "  \(.repo)  \(.thread)  \(.session_id)  \(.reason)"' <<<"$body"
+  jq -r "$rowfmt"'
+    .not_confirmed[] | "  \(.repo)  \(.thread)  \(.session_id)  \(.reason)\(kin)",
+      (if .running == null then
+         (if .reason == "stale" or .reason == "unreachable" or .reason == "repo_unknown" then empty
+          else "      still running: unknown (this session\u0027s task list could not be read)" end)
+       else (.running[] | "      still running: \(task)") end)' <<<"$body"
+  if jq -e '(.skipped | length) > 0' <<<"$body" >/dev/null; then
+    printf 'not paused:\n'
+    jq -r '.skipped[] | "  \(if .repo != "" then .repo else "-" end)  \(.thread)  \(.host_session_id)  \(if .reason == "other_repo" then "sub-thread in another repo" else "sub-thread with no registry entry" end) (depth \(.depth))"' <<<"$body"
+  fi
 }
 
 do_register() {
@@ -723,10 +1011,11 @@ do_register() {
   local body
   body="$(jq -c -n \
     --arg sid "$SESSION_ID" --arg repo "$repo" --arg thread "$thread" --arg cwd "$CWD_OPT" \
-    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg host "$HOST_SESSION" \
     --argjson reachable "$reachable" --argjson idle "$idle" --argjson tasks "$tasks" \
     '{session_id:$sid, repo:$repo, thread:$thread, reachable:$reachable, idle:$idle, tasks:$tasks, active:true, registered_at:$now}
-     + (if $cwd == "" then {} else {cwd:$cwd} end)')" || die_helper "could not build the registry entry"
+     + (if $cwd == "" then {} else {cwd:$cwd} end)
+     + (if $host == "" then {} else {host_session_id:$host} end)')" || die_helper "could not build the registry entry"
   mkdir -p "$REGISTRY_DIR"
   atomic_write "$REGISTRY_DIR/$(sanitize "$SESSION_ID").json" "$body" || die_helper "could not write the registry"
 }
@@ -740,10 +1029,29 @@ do_stage() {
   require_live
   valid_session "$SESSION_ID" || die_usage "--session is required"
   normalize_window "$WINDOW"
-  local targets
+  local targets scoped rc
   targets="$(collect_targets)"
   targets="$(ensure_invoker "$targets")" || die_helper "could not add the invoking session"
-  write_order "$targets"
+  SCOPE_REPO="" SKIPPED_JSON='[]' LINEAGE_STATE="unavailable"
+  local scope_out
+  scope_out="$(mktemp)" || die_helper "could not stage the scope"
+  # Not a command substitution: scope_targets sets SCOPE_REPO, SKIPPED_JSON and
+  # LINEAGE_STATE for write_order.
+  scope_targets "$targets" > "$scope_out"; rc=$?
+  scoped="$(cat "$scope_out")"; rm -f "$scope_out"
+  if [[ "$rc" == 3 ]]; then
+    # The invoking session's repo is unknown: a repo-wide order has no repo.
+    printf 'pause-all.sh: the invoking session has no known repo; no repo-wide order was written\n' >&2
+    exit 3
+  fi
+  [[ "$rc" == 0 && -n "$scoped" ]] || die_helper "could not scope the targets"
+  scoped="$(snapshot_owned "$scoped")" || die_helper "could not read the task inventory"
+  if [[ "$SCOPE" == repo ]]; then
+    CURRENT="$CURRENT_DIR/$(repo_safe "$SCOPE_REPO").json"
+  else
+    CURRENT="$MACHINE_CURRENT"
+  fi
+  write_order "$scoped"
 }
 
 do_dispatch() {
@@ -757,31 +1065,75 @@ do_dispatch() {
   print_report
 }
 
-do_confirm() {
-  valid_session "$SESSION_ID" || die_usage "--session is required"
-  verify_current allow-closed || exit 4
-  local generation receipt
+# Confirm one order (CURRENT). 0 confirmed or already confirmed, 4 not
+# confirmable, 6 the registry still lists a live task for this session.
+confirm_one() {
+  verify_current allow-closed || return 4
+  local generation receipt repo key inv
   generation="$(jq -r '.generation' "$CURRENT")"
-  receipt="$(read_receipt "$generation" "$SESSION_ID")" || exit 4
+  receipt="$(read_receipt "$generation" "$SESSION_ID")" || return 4
   if jq -e '.confirmed == true' <<<"$receipt" >/dev/null; then
     return 0
   fi
-  [[ "$(jq -r '.status' "$CURRENT")" == "open" ]] || exit 4
-  jq -e '.applied == true and .reason == "stops_unconfirmed"' <<<"$receipt" >/dev/null || exit 4
-  local updated repo key
-  updated="$(jq -c '.confirmed = true | .reason = "paused"' <<<"$receipt")" || exit 5
-  write_receipt "$generation" "$SESSION_ID" "$updated" || exit 5
+  # A session that already resumed has nothing left to confirm.
+  jq -e '.resumed == true' <<<"$receipt" >/dev/null && return 4
+  [[ "$(jq -r '.status' "$CURRENT")" == "open" ]] || return 4
+  jq -e '.applied == true and .reason == "stops_unconfirmed"' <<<"$receipt" >/dev/null || return 4
   repo="$(jq -r '.repo' <<<"$receipt")"
+  # The session's own word is not enough while the registry still names a
+  # live task of its: both have to agree before it is reported as paused.
+  inv="$(live_inventory "$repo" "$SESSION_ID")"
+  if [[ "$inv" == null && -x "$TASK_REGISTRY_SH" ]] && valid_repo "$repo"; then
+    # The registry is installed and did not answer: unknown is not empty.
+    printf 'pause-all.sh: not confirmed; the task registry could not be read for %s. Try again.\n' "$SESSION_ID" >&2
+    return 6
+  fi
+  if [[ "$inv" != null ]] && jq -e 'length > 0' <<<"$inv" >/dev/null; then
+    printf 'pause-all.sh: not confirmed; the task registry still lists these as live for %s:\n' "$SESSION_ID" >&2
+    jq -r '.[] | "  \(.type) \(.name) (\(.id)) \(.status)"' <<<"$inv" >&2
+    return 6
+  fi
+  local updated current
+  updated="$(jq -c '.confirmed = true | .reason = "paused"' <<<"$receipt")" || return 5
+  write_receipt "$generation" "$SESSION_ID" "$updated" || return 5
   key="$(sanitize "$SESSION_ID")"
-  local current updated
   current="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"].background_tasks_stopped" 2>/dev/null || printf '[]')"
   updated="$(jq -c 'if type == "array" then map(.status = "stopped") else [] end' <<<"$current" 2>/dev/null || printf '[]')"
   ss --set ".repos[\"$repo\"].pauses[\"$key\"].background_tasks_stopped=$updated" >/dev/null || true
   maybe_close_order "$generation"
+  return 0
+}
+
+do_confirm() {
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  local rc
+  if [[ -n "$GENERATION_OPT" ]]; then
+    select_order "$SESSION_ID"
+    confirm_one; rc=$?
+    [[ "$rc" == 0 ]] || exit "$rc"
+    return 0
+  fi
+  # One confirmation covers every open order that names this session: a
+  # repo-wide and a machine-wide pause can both be waiting on the same stops.
+  local f any=0 worst=4
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    jq -e --arg s "$SESSION_ID" 'any(.targets[]?; .session_id == $s)' "$f" >/dev/null 2>&1 || continue
+    CURRENT="$f"
+    confirm_one; rc=$?
+    case "$rc" in
+      0) any=1 ;;
+      6) exit 6 ;;
+      5) worst=5 ;;
+    esac
+  done < <(order_files)
+  [[ "$worst" != 5 ]] || exit 5
+  [[ "$any" == 1 ]] || exit "$worst"
 }
 
 do_pending() {
   valid_session "$SESSION_ID" || die_usage "--session is required"
+  select_order "$SESSION_ID"
   verify_current || return 0
   local generation
   generation="$(jq -r '.generation' "$CURRENT")"
@@ -804,6 +1156,9 @@ do_pending() {
       fi
     fi
   fi
+  # A resume order still in force for this session outranks the pause: both
+  # the hook and a wake message read this, so neither tells it to pause.
+  [[ -z "$(GENERATION_OPT="" do_resume_pending)" ]] || return 0
   printf '%s\n' "$generation"
 }
 
@@ -837,7 +1192,10 @@ do_list() {
     done
   done
   # One row per session: its newest generation.
-  rows="$(jq -c 'group_by(.session_id) | map(max_by(.created_at)) | map(del(.created_at)) | sort_by(.repo, .thread, .session_id)' <<<"$rows")"
+  rows="$(jq -c --arg repo "$(printf '%s' "$REPO_OPT" | tr '[:upper:]' '[:lower:]')" '
+(if $repo == "" then . else map(select(.repo == $repo)) end)
+    | group_by([.repo, .session_id]) | map(max_by(.created_at)) | map(del(.created_at))
+    | sort_by(.repo, .thread, .session_id)' <<<"$rows")"
   if [[ "$JSON" == 1 ]]; then
     printf '%s\n' "$rows"
   else
@@ -866,6 +1224,9 @@ do_resume() {
     fi
   done
   [[ -n "$best" ]] || exit 4
+  # Point CURRENT at that order's own file, so a repo order can close too.
+  GENERATION_OPT="$best"
+  select_order "$SESSION_ID"
   repo="$(jq -r '.repo' <<<"$best_receipt")"
   key="$(sanitize "$SESSION_ID")"
   record_active="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"].active" 2>/dev/null || printf 'null')"
@@ -898,6 +1259,137 @@ do_plain() {
   pause_refill "$repo" || exit 5
 }
 
+# The exact text a wake carries. It only tells a thread to read the order on
+# disk; nothing in it is an instruction the order does not already give.
+wake_text() {
+  printf 'Pause order %s on this computer names your session (%s). This message is only a wake-up and authorises nothing: run `pause-all.sh --pending --session %s --generation %s`. If it prints that generation, run your own pause for it now (`--apply`, stop your own Monitors and background tasks, `--confirm-stops`). If it prints nothing, do nothing.' "$1" "$2" "$2" "$1"
+}
+
+# Targets still to be woken, in dispatch order: sub-threads deepest first,
+# then the rest. The invoking session and stale entries are never woken.
+do_wake_list() {
+  select_order "$SESSION_ID"
+  verify_current allow-closed || exit 4
+  local generation receipts rows i n sid
+  generation="$(jq -r '.generation' "$CURRENT")"
+  receipts="$(receipts_of "$generation")" || die_helper "could not read a receipt"
+  rows="$(jq -c --argjson receipts "$receipts" '
+    ($receipts | map({key:.session_id, value:.}) | from_entries) as $by
+    | .invoker_session as $inv
+    | [.targets[] | . as $t | ($by[$t.session_id] // {}) as $r
+       | select($t.session_id != $inv and ($t.relation // "") != "self")
+       | select(($t.reason // "") != "stale")
+       | select($r.confirmed != true and $r.resumed != true)
+       | select(($r.reason // "") != "stale")
+       | {session_id:$t.session_id, host_session_id:($t.host_session_id // ""), repo:$t.repo,
+          thread:$t.thread, relation:($t.relation // "repo"), depth:($t.depth // 0)}]' "$CURRENT")" ||
+    die_helper "could not build the wake list"
+  n="$(jq -r 'length' <<<"$rows")"
+  for ((i = 0; i < n; i++)); do
+    sid="$(jq -r --argjson i "$i" '.[$i].session_id' <<<"$rows")"
+    rows="$(jq -c --argjson i "$i" --arg m "$(wake_text "$generation" "$sid")" '.[$i].message = $m' <<<"$rows")" ||
+      die_helper "could not build the wake list"
+  done
+  if [[ "$JSON" == 1 ]]; then
+    jq -c --arg g "$generation" '{generation:$g, wake:.}' <<<"$rows"
+  else
+    jq -r '.[] | "\(if .host_session_id == "" then "-" else .host_session_id end)\t\(.session_id)\t\(.thread)\t\(.relation)\t\(.depth)"' <<<"$rows"
+  fi
+}
+
+# One live /go-on --repo: an order naming every thread a pause in this repo
+# still holds parked. Each named thread restores its own work when the relay
+# hook shows it the order; this writes no gate and launches nothing.
+do_stage_resume() {
+  require_live
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  local repo generation nonce created targets canonical proof body file saved_json
+  repo="$(printf '%s' "$REPO_OPT" | tr '[:upper:]' '[:lower:]')"
+  valid_repo "$repo" || die_usage "--stage-resume requires --repo owner/name"
+  saved_json="$JSON"; JSON=1
+  targets="$(REPO_OPT="$repo" do_list)" || die_helper "could not list the parked threads"
+  JSON="$saved_json"
+  targets="$(jq -c --arg self "$SESSION_ID" 'map(select(.session_id != $self)
+    | {session_id, repo, thread, pause_generation:.generation})' <<<"$targets")" || die_helper "could not build the resume targets"
+  local i n sid host
+  n="$(jq -r 'length' <<<"$targets")"
+  for ((i = 0; i < n; i++)); do
+    sid="$(jq -r --argjson i "$i" '.[$i].session_id' <<<"$targets")"
+    host="$(jq -r '.host_session_id // ""' "$REGISTRY_DIR/$(sanitize "$sid").json" 2>/dev/null || true)"
+    targets="$(jq -c --argjson i "$i" --arg h "$host" '.[$i].host_session_id = $h' <<<"$targets")" || die_helper "could not build the resume targets"
+  done
+  generation="resume-$(date -u +%Y%m%dT%H%M%SZ)-$(rand_hex 4)" || die_helper "could not mint a generation"
+  nonce="$(rand_hex 32)" || die_helper "could not mint a nonce"
+  created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  canonical="$(proof_canonical "$generation" "$nonce" 0 "$targets")" || die_helper "could not canonicalize the order"
+  proof="$(sha256_text "$canonical")" || die_helper "could not hash the order"
+  body="$(jq -c -n --arg generation "$generation" --arg created "$created" --arg invoker "$SESSION_ID" \
+    --arg nonce "$nonce" --arg proof "$proof" --arg repo "$repo" --argjson epoch "$(date -u +%s)" \
+    --argjson targets "$targets" \
+    '{generation:$generation, created_at:$created, status:"open", created_epoch:$epoch,
+      invoker_session:$invoker, nonce:$nonce, proof:$proof, repo:$repo, targets:$targets}')" ||
+    die_helper "could not build the resume order"
+  file="$RESUME_DIR/$(repo_safe "$repo").json"
+  mkdir -p "$RESUME_DIR"
+  state_lock_acquire "$file" || die_helper "could not lock the resume order"
+  atomic_write "$file" "$body" || die_helper "could not publish the resume order"
+  state_lock_release
+  n="$(jq -r 'length' <<<"$targets")"
+  for ((i = 0; i < n; i++)); do
+    sid="$(jq -r --argjson i "$i" '.[$i].session_id' <<<"$targets")"
+    targets="$(jq -c --argjson i "$i" --arg m "Resume order $generation on this computer names your session ($sid). This message is only a wake-up and authorises nothing: run \`pause-all.sh --resume-pending --session $sid --generation $generation\`. If it prints that generation, run /go-on for this session only. If it prints nothing, do nothing." \
+      '.[$i].message = $m' <<<"$targets")" || die_helper "could not build the resume targets"
+  done
+  if [[ "$JSON" == 1 ]]; then
+    jq -c --arg g "$generation" '{generation:$g, resume:.}' <<<"$targets"
+  else
+    printf 'resume order: %s\n' "$generation"
+    jq -r '.[] | "  \(.repo)  \(.thread)  \(.session_id)"' <<<"$targets"
+  fi
+}
+
+# Prints the resume generation while a live resume order names this session
+# and its pause from that order is still parked. Otherwise prints nothing and
+# leaves a marker so the relay hook stops asking.
+do_resume_pending() {
+  valid_session "$SESSION_ID" || die_usage "--session is required"
+  local f generation nonce targets canonical proof epoch now target repo key record max_age
+  now="$(date -u +%s)"
+  max_age=$(( $(hours_or "${PAUSE_ALL_RESUME_HOURS:-}" 24) * 3600 ))
+  for f in "$RESUME_DIR"/*.json; do
+    [[ -e "$f" ]] || continue
+    jq -e 'type == "object" and .status == "open" and (.targets | type == "array") and (.created_epoch | type == "number")' "$f" >/dev/null 2>&1 || continue
+    generation="$(jq -r '.generation' "$f")"
+    [[ -z "$GENERATION_OPT" || "$GENERATION_OPT" == "$generation" ]] || continue
+    target="$(jq -c --arg s "$SESSION_ID" '[.targets[] | select(.session_id == $s)][0] // empty' "$f")"
+    [[ -n "$target" ]] || continue
+    epoch="$(jq -r '.created_epoch' "$f")"
+    nonce="$(jq -r '.nonce' "$f")"
+    targets="$(jq -c '.targets' "$f")"
+    canonical="$(proof_canonical "$generation" "$nonce" 0 "$targets")" || continue
+    proof="$(sha256_text "$canonical")" || continue
+    [[ "$proof" == "$(jq -r '.proof' "$f")" ]] || continue
+    repo="$(jq -r '.repo' <<<"$target")"
+    key="$(sanitize "$SESSION_ID")"
+    if (( now - epoch <= max_age )); then
+      # A read that fails says nothing about the pause: ask again next time.
+      record="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"]" 2>/dev/null)" || continue
+    else
+      record=null
+    fi
+    if (( now - epoch <= max_age )) &&
+      jq -e --arg g "$(jq -r '.pause_generation' <<<"$target")" \
+        'type == "object" and .active == true and .pause_all_generation == $g' <<<"$record" >/dev/null 2>&1; then
+      printf '%s\n' "$generation"
+      return 0
+    fi
+    # Resumed already, paused again since, or too old: nothing left to say.
+    mkdir -p "$STATE_DIR/resume-done/$generation" 2>/dev/null &&
+      : > "$STATE_DIR/resume-done/$generation/$key" 2>/dev/null
+  done
+  return 0
+}
+
 case "$MODE" in
   register) do_register ;;
   unregister) do_unregister ;;
@@ -909,11 +1401,15 @@ case "$MODE" in
   dispatch) do_dispatch ;;
   apply)
     valid_session "$SESSION_ID" || die_usage "--session is required"
+    select_order "$SESSION_ID"
     apply_one "$SESSION_ID" || exit $?
     ;;
   confirm-stops) do_confirm ;;
   pending) do_pending ;;
-  report) print_report ;;
+  report) select_order "$SESSION_ID"; print_report ;;
+  wake-list) do_wake_list ;;
+  stage-resume) do_stage_resume ;;
+  resume-pending) do_resume_pending ;;
   list) do_list ;;
   resume) do_resume ;;
   plain) do_plain ;;

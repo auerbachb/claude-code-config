@@ -29,6 +29,7 @@ Back to the [reference index](../README.md).
 - `churn-hotspots.md` — detector/classifier division, calibration, thresholds, and closed/no-cost suppression policy for churn hotspots (Issues #755 and #1307)
 - `churn-hotspot-baselines.json` — file-and-issue keyed score snapshots consumed by `churn-hotspot-wrap-plan.sh`, which `/wrap` invokes for its 2× material-growth gate (Issue #1307)
 - `churn-hotspot-exemptions.json` — lint-enforced catalog files exempted from churn-hotspot flagging by `churn-hotspots.sh`; every entry must name the enforcing lint (`lint`) and why it forces the edit (`reason`), or the detector exits 3 (Issue #1571)
+- `review-timing-2026-12-03.md` — December review timing, failed-CI shares, request coverage and adoption evidence.
 - `review-timing-baseline-2026-11-11.md` — dated before-picture for review-on-request timing: per-repo CI duration and failure share, reviewer response time from request or push, refusals, CodeAnt pre-review approvals, and stated blind spots (Issue #2196)
 - `cr-polling-commands.md` — full multi-line `gh api` commands for CR review polling and CI verification
 - `cr-rate-limits.md` — full CR rate-limit caps, hourly-state mechanics, and `cr-review-hourly.sh` flags
@@ -67,7 +68,7 @@ Back to the [reference index](../README.md).
 - `subagent-thread-limit-park-hotspot-decision.md` — keep the usage-limit park procedure together (Issue #1693); two recent changes share the park and wake identity contract
 - `release-cadence.md` — agent-initiated TestFlight cadence: policy schema, `auto` interval derivation, the per-repo trigger table, why the `release:ios` label must be applied pre-merge, and the structural exclusion of the App Store path (#1169)
 - `pause-state.md` — state shape, triage rule rationale, deadline semantics, and legacy `.suspend` recovery for the `/pause` laptop-close wind-down command (Issues #1249 and #1310); companion to the `_pause_comment` block in `session-state-schema.json`
-- `pause-all.md` — machine-wide `/pause --all`: discovery across repos, the live-command proof, the per-session pause, the incomplete-verdict report, and where the parked threads are listed (Issue #2631)
+- `pause-all.md` — the three pause scopes (repo by default, one thread, the whole computer): discovery, recorded parent/child lineage, one order per repo, the live-command proof, waking idle threads, the per-session pause, the incomplete-verdict report with each watcher's owner, and the repo-wide resume order (Issues #2631, #2707)
 - `background-task-shutdown.md` — shared `/end` and `/pause` contract for launch gating, bounded cooperative checkpoint, exact-ID hard stop, recovery preservation, and zero-live-task verification (Issue #1308)
 - `universal-resume.md` — evidence map, precedence ladder, `pause`-vs-`end` newest-wins tie-break, resume receipt, refill/launch-gate rules, and degradation contract behind `/go-on` Step 0, the single resume front door for every stoppage class (Issue #1397); companion to the `_resume_comment` block in `session-state-schema.json`
 - `state-file-contracts.md` — expanded scoping, write-lock, migration, and field-type mechanics for `session-state.json` + handoffs (`handoff-files.md`; #625, #638, #639, #651, #655, #682, #687, #704, #757, #794, #967, #971)

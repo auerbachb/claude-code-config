@@ -243,4 +243,68 @@ CLAUDE_BGCEILING_TICK_STALE_SECONDS=0086400 "$SCRIPT" --check --session "$SID2" 
 [[ -f "$CLAUDE_BGWORK_MARKER_DIR/claude-bgceiling-ticked-$SID2" ]] && fail "--clear must remove the tick marker"
 ok "--tick stamps liveness; --check exits 3 and --status reports a lapsed watch"
 
+# Keep the prior five-second watch budget after a two-second sweep and the
+# two-second TERM grace plus three-second bounded reap in bounded-run.sh.
+jq -e '[.hooks.Stop[].hooks[] | select(.command | endswith("/bgwork-ceiling-guard.sh")) | .timeout]
+       | length == 1 and .[0] >= (5 + 2 + 2 + 3)' "$REPO_ROOT/global-settings.json" >/dev/null ||
+  fail "registered Stop timeout must cover the watch plus sweep and bounded-reap budgets"
+
+# End-of-run advisories must reach Stop without changing the ceiling decision.
+# The sweep reads an actual transcript and real process table; only lsof is stubbed.
+(
+  export CLAUDE_CONFIG_DIR="$TMP_DIR/leftover-config"
+  export LEFTOVER_TASK_SWEEP_TASK_ROOT="$TMP_DIR/tasks-root"
+  export LEFTOVER_TASK_SWEEP_LSOF="$TMP_DIR/fixture-lsof"
+  local_sid="leftover-test-$$"
+  agent_dir="$CLAUDE_CONFIG_DIR/projects/project/$local_sid/subagents"
+  task_dir="$LEFTOVER_TASK_SWEEP_TASK_ROOT/project/$local_sid/tasks"
+  mkdir -p "$agent_dir" "$task_dir"
+  check() { "$SCRIPT" --check --session "$local_sid"; }
+  stop_hook() {
+    jq -cn --arg sid "$local_sid" '{session_id:$sid}' | "$REPO_ROOT/.claude/hooks/bgwork-ceiling-guard.sh"
+  }
+  if [[ ! -x "$REPO_ROOT/.claude/scripts/leftover-task-sweep.sh" ]]; then
+    out=$(check) && [[ "$out" == *"LEFTOVER TASKS UNKNOWN"* ]] || fail "missing sweep silently passed or blocked: $out"
+    out=$(stop_hook) && jq -e '.decision == null and (.hookSpecificOutput.additionalContext | contains("UNKNOWN"))' >/dev/null <<<"$out" || fail "missing sweep advisory lost at Stop"
+    ok "missing sweep reports unknown; live-holder fixture requires leftover-task-sweep.sh"
+    exit 0
+  fi
+  task_file="$task_dir/task1234.output"
+  sleep 120 >"$task_file" &
+  export FIXTURE_PID=$!
+  trap 'kill "$FIXTURE_PID" 2>/dev/null; wait "$FIXTURE_PID" 2>/dev/null || true' EXIT
+  export FIXTURE_OUTPUT="$task_file"
+  cat >"$LEFTOVER_TASK_SWEEP_LSOF" <<'STUB'
+#!/bin/sh
+if [ "${FIXTURE_ERROR:-}" = yes ]; then exit 3; fi
+if [ "${FIXTURE_EMPTY:-}" = yes ]; then exit 1; fi
+if [ "${FIXTURE_SLOW:-}" = yes ]; then sleep 30; fi
+printf 'p%s\nf1\naw\nn%s\n' "$FIXTURE_PID" "$FIXTURE_OUTPUT"
+STUB
+  chmod +x "$LEFTOVER_TASK_SWEEP_LSOF"
+  jq -cn --arg path "$task_file" '
+    {message:{content:[{type:"tool_use", id:"bg", name:"Bash", input:{run_in_background:true}}]}},
+    {message:{content:[{type:"tool_result", tool_use_id:"bg", content:("Command running in background with ID: task1234. Output is being written to: " + $path + ".")}]}}
+  ' >"$agent_dir/agent-agent123.jsonl"
+  out=$(check) && [[ -z "$out" ]] || fail "active agent should produce no advisory"
+  printf '%s\n' '{"finished":true}' >"$agent_dir/agent-agent123.meta.json"
+  out=$(FIXTURE_EMPTY=yes check) && [[ -z "$out" ]] || fail "finished task with no holder changed clean output: $out"
+  out=$(FIXTURE_EMPTY=yes stop_hook) && [[ -z "$out" ]] || fail "clear Stop output changed: $out"
+  out=$(check) && [[ "$out" == *agent-agent123*task1234*"pid $FIXTURE_PID"* ]] || fail "sweep missed live leftover: $out"
+  out=$(stop_hook) && jq -e '.decision == null and (.hookSpecificOutput.additionalContext | contains("task1234"))' >/dev/null <<<"$out" || fail "hook lost nonblocking advisory: $out"
+  kill -0 "$FIXTURE_PID" || fail "advisory signalled the holder"
+  out=$(FIXTURE_SLOW=yes check) && [[ "$out" == *UNKNOWN* ]] || fail "slow sweep was not bounded and advisory: $out"
+  export FIXTURE_ERROR=yes
+  out=$(check) && [[ "$out" == *"LEFTOVER TASKS UNKNOWN"* ]] || fail "unreadable sweep silently passed or blocked: $out"
+  out=$(stop_hook) && jq -e '.decision == null and (.hookSpecificOutput.additionalContext | contains("UNKNOWN"))' >/dev/null <<<"$out" || fail "unknown result blocked or disappeared: $out"
+  "$SCRIPT" --note-started Agent --session "$local_sid" || fail "could not set up unarmed watch"
+  out=$(check); rc=$?
+  [[ "$rc" == 1 && "$out" == *UNKNOWN* ]] || fail "sweep failure changed unarmed watch status: $rc $out"
+  out=$(stop_hook)
+  jq -e '.decision == "block" and (.reason | contains("UNKNOWN"))' >/dev/null <<<"$out" || fail "hook lost actual watch block or unknown advisory"
+  out=$("$SCRIPT" --check-watch --session "$local_sid"); rc=$?
+  [[ "$rc" == 1 && -z "$out" ]] || fail "watch-only hot path ran the sweep"
+) || exit 1
+ok "finished-agent leftover advisory respects the ceiling decision"
+
 echo "OK: bgwork-ceiling.sh tests passed"

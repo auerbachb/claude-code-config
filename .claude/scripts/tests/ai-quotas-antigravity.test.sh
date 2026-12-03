@@ -126,7 +126,9 @@ setup_refuses() { # <name> <setup args...>
   local name="$1" out
   shift
   if out="$(bash "$SCRIPTS/ai-quotas-setup.sh" "$@" 2>&1)"; then fail "setup $name must refuse antigravity"; fi
-  [[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == 1 ]] || { printf '%s\n' "$out" >&2; fail "setup $name refuses in one line"; }
+  # The refusal is on stderr, so the streams stay merged; bash's own load-time
+  # "<file>: fork: retry: ..." warning is not the script's output and is not counted (#2524).
+  [[ "$(printf '%s\n' "$out" | grep -v ': fork: retry: ' | wc -l | tr -d ' ')" == 1 ]] || { printf '%s\n' "$out" >&2; fail "setup $name refuses in one line"; }
   grep -Eiq 'antigravity' <<<"$out" || fail "setup $name refusal names antigravity"
 }
 list_out="$(bash "$SCRIPTS/ai-quotas-setup.sh" list 2>&1)"
@@ -218,9 +220,12 @@ write_token() { # <expiry>
 }
 write_token "2099-01-01T00:00:00Z"
 export AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/agy-token"
-run_quotas() { bash "$SCRIPTS/ai-quotas.sh" --json 2>&1; } # stderr kept: the token must not appear there either
-# JSON assertions read stdout only. A date-probe warning on stderr is load-dependent
-# and must not fail jq. QUOTAS_RC and QUOTAS_ERR stay set for the failure dump.
+# JSON assertions read stdout only. Run 44506590134 failed with "jq: parse error: Invalid
+# numeric literal at line 1, column 96" on stdout+stderr. 95 characters is the runner path
+# of a sourced lib/ai-quotas-{report,layout,claude,cursor}.sh, and bash prefixes its own
+# load-time "fork: retry: Resource temporarily unavailable" warning with the path of the
+# sourced file that forked (#2524). Callers add QUOTAS_ERR to ALL_OUT so
+# the token check still covers stderr; QUOTAS_RC and QUOTAS_ERR stay set for the failure dump.
 run_quotas_json() {
   local out err rc
   out="$T/quotas-stdout.txt"
@@ -375,12 +380,14 @@ sl="$(AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/si-ok" bash "$SCRIPTS/ai-quotas-setup
 grep -Fq "signed in as $EMAIL" <<<"$sl" || { printf '%s\n' "$sl" >&2; fail "list shows signed in and the account"; }
 grep -Eq 'antigravity[[:space:]]+personal[[:space:]]+-[[:space:]]+ok' <<<"$sl" || fail "list status is ok when signed in"
 if grep -Fq "$SENT" <<<"$sl"; then fail "list leaks the token"; fi
-sj="$(AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/si-ok" bash "$SCRIPTS/ai-quotas-setup.sh" list --json 2>&1)"
+# JSON is read from stdout only: a load-time stderr line (bash's "fork: retry") is not JSON (#2524).
+sj="$(AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/si-ok" bash "$SCRIPTS/ai-quotas-setup.sh" list --json 2>"$T/setup-list-err.txt")"
+if grep -Fq "$SENT" "$T/setup-list-err.txt"; then fail "list --json leaks the token on stderr"; fi
 jq -e --arg e "$EMAIL" '.[] | select(.provider == "antigravity") | .status == "ok" and (.detail | test("signed in as " + $e))' <<<"$sj" >/dev/null || fail "list --json carries the sign-in detail"
 so="$(AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/no-such-token" bash "$SCRIPTS/ai-quotas-setup.sh" list 2>&1)"
 grep -Fq "signed out" <<<"$so" && grep -Fq "run agy and sign in" <<<"$so" || fail "list says signed out with the sign-in step"
 grep -Eq 'antigravity[[:space:]]+personal[[:space:]]+-[[:space:]]+needs-login' <<<"$so" || fail "list status is needs-login when signed out"
-su="$(AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/si-bad" bash "$SCRIPTS/ai-quotas-setup.sh" list --json 2>&1)"
+su="$(AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/si-bad" bash "$SCRIPTS/ai-quotas-setup.sh" list --json 2>/dev/null)"
 jq -e '.[] | select(.provider == "antigravity") | .status == "unverified"' <<<"$su" >/dev/null || fail "list --json reports an unverifiable sign-in as unverified, never ok"
 sx="$(AI_QUOTAS_ANTIGRAVITY_TOKEN_FILE="$T/si-lapsed" bash "$SCRIPTS/ai-quotas-setup.sh" list 2>&1)"
 grep -Fq "renews the next time agy runs" <<<"$sx" || fail "list notes a lapsed access token renews when agy runs"
@@ -484,9 +491,14 @@ jq -e 'keys | sort == ["captured_at_epoch","provider","schema","text","via"]' "$
 pass "terminal: interactive agy in the visible tab, /usage typed, saved as terminal"
 
 # Through /quotas: backend fails, the terminal source fills the rows.
-rm -f "$OBS" "$AGY_STUB_LOG"
+rm -f "$OBS" "$AGY_STUB_LOG" "$AI_QUOTAS_HISTORY"
 q="$(AGY_STUB_MODE=ready tdrive none bash "$SCRIPTS/ai-quotas.sh" --json)"
 rows="$(jq -r '.stdout' <<<"$q")"
+# AI_QUOTAS_NOW is the whole run's clock. The terminal session takes real seconds; they must
+# not be added to it, or the history ts and every countdown move with wall time (#2524).
+frozen_ts="$(python3 -I -c 'import sys,datetime; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$AI_QUOTAS_NOW")"
+jq -s -e --arg ts "$frozen_ts" 'length > 0 and all(.ts == $ts)' "$AI_QUOTAS_HISTORY" >/dev/null \
+  || { jq -c '.ts' "$AI_QUOTAS_HISTORY" >&2 || true; fail "a terminal read keeps the frozen clock: history ts is AI_QUOTAS_NOW ($frozen_ts)"; }
 jq -e '[.rows[] | select(.provider == "antigravity")] | length == 5 and all(.status == "ok" and .source == "terminal" and (.detail | test("from agy terminal /usage, observed 0m ago")))' <<<"$rows" >/dev/null \
   || { printf '%s\n' "$rows" | jq -c '.rows[] | select(.provider == "antigravity")' >&2; fail "/quotas rows come from the terminal when the backend fails"; }
 jq -e '[.rows[] | select(.window == "gemini 7-day")] | .[0].used_pct == 28.3' <<<"$rows" >/dev/null || fail "terminal figure is the parsed percent used"

@@ -103,7 +103,7 @@ register_runtime_task() {
   fi
   local -a args
   args=(--repo "$REPO_KEY" --register --session "$SESSION_ID" --task-id "$task_id"
-        --type "$task_type" --name "$name")
+        --type "$task_type" --name "$name" --owner-pid auto)
   [[ -n "$PARENT_AGENT_ID" ]] && args+=(--parent-agent "$PARENT_AGENT_ID")
   [[ -n "$OUTPUT_FILE" ]] && args+=(--output-file "$OUTPUT_FILE")
   [[ -n "$RECOVERY_PATH" ]] && args+=(--recovery-path "$RECOVERY_PATH")
@@ -244,7 +244,7 @@ fi
 # get neither advice nor a Stop notice. Advise on that call, and withdraw the
 # spent lapse notice so the Stop guard can report the lapse once more.
 CHECK_RC=0
-"$CEILING_SH" --check --session "$SESSION_ID" || CHECK_RC=$?
+"$CEILING_SH" --check-watch --session "$SESSION_ID" || CHECK_RC=$?
 if (( CHECK_RC == 0 )) || (( CHECK_RC == 3 && started == 0 )); then
   echo '{}'
   exit 0
