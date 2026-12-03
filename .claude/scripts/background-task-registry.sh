@@ -56,7 +56,8 @@
 # that process. A Bash entry retires on owner death only when no orphaned
 # Claude Bash wrapper (a process whose args carry the runtime's wrapper shape
 # and whose parent is neither a live Claude Code process nor another wrapper)
-# exists, and the process table could be read. `--owner-pid
+# exists, at least one process shows the wrapper shape (else a changed shape
+# would hide an orphan), and the process table could be read. `--owner-pid
 # auto` records the nearest ancestor whose executable is named `claude`, or
 # nothing when there is none.
 #
@@ -340,9 +341,10 @@ find_owner_pid() {
 
 # One process-table snapshot in $1: `comm` and `args` hold pid<TAB>ppid<TAB>rest,
 # `claude` holds the pids of live Claude Code processes (executable named
-# `claude`, or args naming @anthropic-ai/claude-code), `orphans` the pids of
-# runtime Bash wrappers whose parent is not one of those. Returns 1 when the
-# table cannot be read; an empty table is unreadable, not an idle machine.
+# `claude`, or args naming @anthropic-ai/claude-code), `shells` the pids of
+# every process with the runtime Bash wrapper shape, `orphans` those whose
+# parent is not one of those. Returns 1 when the table cannot be read; an
+# empty table is unreadable, not an idle machine.
 snapshot_processes() {
   local dir="$1" strip='{ pid = $1; ppid = $2; line = $0; sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]?/, "", line); print pid "\t" ppid "\t" line }'
   LC_ALL=C ps -A -o pid= -o ppid= -o comm= 2>/dev/null | awk "$strip" > "$dir/comm" || return 1
@@ -355,18 +357,33 @@ snapshot_processes() {
   # A wrapper's own subshells share its args and have the wrapper as parent,
   # so only a wrapper whose parent is neither a Claude Code process nor
   # another wrapper is orphaned.
-  awk -F'\t' -v livefile="$dir/claude" '
+  : > "$dir/shells" || return 1
+  awk -F'\t' -v livefile="$dir/claude" -v shellfile="$dir/shells" '
     BEGIN { while ((getline pid < livefile) > 0) live[pid] = 1; close(livefile) }
     index($3, "/shell-snapshots/snapshot-") || (index($3, "pwd -P >|") && index($3, "/claude-")) {
       shell[$1] = $2
     }
-    END { for (pid in shell) if (!(shell[pid] in live) && !(shell[pid] in shell)) print pid }
+    END {
+      for (pid in shell) {
+        print pid > shellfile
+        if (!(shell[pid] in live) && !(shell[pid] in shell)) print pid
+      }
+    }
   ' "$dir/args" > "$dir/orphans" || return 1
 }
 
-# 0 only when a fresh snapshot shows no orphaned Claude Bash wrapper. Such a
-# shell can outlive its Claude Code process, so a Bash entry never retires on
-# owner death while one exists or while the table cannot be read.
+# 0 when the snapshot in $1 blocks Bash proofs: an orphaned wrapper exists,
+# or no process has the wrapper shape at all. The shape is an assumed runtime
+# contract; when the table shows none of it, a changed shape cannot be told
+# from an idle machine, so an orphan would be invisible. Fail toward running.
+bash_proof_blocked() {
+  [[ -s "$1/orphans" || ! -s "$1/shells" ]]
+}
+
+# 0 only when a fresh snapshot shows no orphaned Claude Bash wrapper and at
+# least one process with the wrapper shape. Such a shell can outlive its
+# Claude Code process, so a Bash entry never retires on owner death while one
+# exists, while the shape is unseen, or while the table cannot be read.
 ORPHAN_STATE=""
 bash_orphans_absent() {
   if [[ -z "$ORPHAN_STATE" ]]; then
@@ -374,9 +391,9 @@ bash_orphans_absent() {
     ORPHAN_STATE=unknown
     if dir="$(mktemp -d)"; then
       if snapshot_processes "$dir"; then
-        if [[ -s "$dir/orphans" ]]; then ORPHAN_STATE=present; else ORPHAN_STATE=none; fi
+        if bash_proof_blocked "$dir"; then ORPHAN_STATE=blocked; else ORPHAN_STATE=none; fi
       fi
-      rm -f "$dir/comm" "$dir/args" "$dir/claude" "$dir/orphans"
+      rm -f "$dir/comm" "$dir/args" "$dir/claude" "$dir/shells" "$dir/orphans"
       rmdir "$dir" 2>/dev/null
     fi
   fi
@@ -672,7 +689,7 @@ case "$MODE" in
       die_missing "session registry is not a readable directory: $SESSIONS_DIR"
     WORK="$(mktemp -d)" || die_write "mktemp failed"
     cleanup_work() {
-      rm -f "$WORK/comm" "$WORK/args" "$WORK/claude" "$WORK/orphans" "$WORK/pids" "$WORK/starts"
+      rm -f "$WORK/comm" "$WORK/args" "$WORK/claude" "$WORK/shells" "$WORK/orphans" "$WORK/pids" "$WORK/starts"
       rmdir "$WORK" 2>/dev/null
     }
     trap 'cleanup_work' EXIT
@@ -721,7 +738,7 @@ case "$MODE" in
     MARGIN="${CLAUDE_BACKGROUND_TASK_CLOCK_MARGIN_S:-60}"
     [[ "$MARGIN" =~ ^[0-9]+$ ]] || die_usage "CLAUDE_BACKGROUND_TASK_CLOCK_MARGIN_S must be a non-negative integer"
     CUTOFF=$(( EARLIEST - MARGIN ))
-    if [[ -s "$WORK/orphans" ]]; then BASH_BLOCKED=true; else BASH_BLOCKED=false; fi
+    if bash_proof_blocked "$WORK"; then BASH_BLOCKED=true; else BASH_BLOCKED=false; fi
     UNOWNED_FILTER='
         def touched_s: [.started_at, .updated_at][] | select(type == "string") | (fromdateiso8601? // empty);
         def unowned:

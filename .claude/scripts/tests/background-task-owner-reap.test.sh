@@ -4,7 +4,7 @@
 # usage-limit death, killed session, an /end or /pause that exits first)
 # never get another Stop list, so they stayed `running` forever. These tests
 # cover the owner proof in --reap-proven and the owner-run
-# --reap-ended-sessions sweep for entries with no pid, marker or owner. Age is
+# --reap-unowned sweep for entries with no pid, marker or owner. Age is
 # never an input: every retirement below needs a process that is confirmed
 # gone.
 set -euo pipefail
@@ -204,6 +204,12 @@ touch "$FIX/fail"
 PATH="$SHIM:$PATH" "$REGISTRY" --repo "$REPO" --reap-proven --all-repos >/dev/null
 [[ "$(status_of "$SID" bash-orphan)" == running ]] || fail "an unreadable process table retired a Bash entry"
 quiet_table
+# A live Claude process but no process with the wrapper shape: a changed
+# shape cannot be told from an idle machine, so the Bash entry stays open.
+printf '    9     1 /x/claude\n' > "$FIX/comm"
+printf '    9     1 /x/claude\n' > "$FIX/args"
+PATH="$SHIM:$PATH" "$REGISTRY" --repo "$REPO" --reap-proven --all-repos >/dev/null
+[[ "$(status_of "$SID" bash-orphan)" == running ]] || fail "a Bash entry was retired while no wrapper shape was visible"
 # A wrapper's own subshell (parent: the wrapper) under a live Claude process
 # is not an orphan.
 printf '    9     1 /x/claude\n' > "$FIX/comm"
@@ -211,7 +217,7 @@ printf '    9     1 /x/claude\n   50     9 /bin/zsh -c source /h/.claude/shell-s
 PATH="$SHIM:$PATH" "$REGISTRY" --repo "$REPO" --reap-proven --all-repos >/dev/null
 [[ "$(status_of "$SID" bash-orphan)" == abandoned ]] || fail "a Bash entry with a dead owner and no orphan stayed running"
 quiet_table
-ok "Bash on owner death: kept while an orphan wrapper lives or ps fails, else retired"
+ok "Bash on owner death: kept while an orphan wrapper lives, no wrapper is visible, or ps fails, else retired"
 
 # --- 3. --reap-unowned (legacy entries with no pid, marker or owner) -------
 # An entry last written before every live Claude Code process started was
@@ -237,7 +243,8 @@ claude_table() {
   rm -f "$FIX/fail" "$FIX/nolstart"
   printf '    1     0 /sbin/launchd\n%6s     1 /Applications/Claude/MacOS/claude\n%6s     1 /usr/local/bin/claude\n' \
     "$LIVE_COMM" "$DEAD_COMM" > "$FIX/comm"
-  printf '    1     0 /sbin/launchd\n%6s     1 /Applications/Claude/MacOS/claude --resume\n' "$LIVE_COMM" > "$FIX/args"
+  printf '    1     0 /sbin/launchd\n%6s     1 /Applications/Claude/MacOS/claude --resume\n  4100 %6s /bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1-x.sh && eval ls\n' \
+    "$LIVE_COMM" "$LIVE_COMM" > "$FIX/args"
 }
 claude_table
 # Unreadable start times for the pids listed in $FIX/nolstart.
@@ -265,7 +272,7 @@ E=( "$REGISTRY" --repo "$REPO" --register )
 "${E[@]}" --session old-s --task-id o-agent --type agent >/dev/null
 "${E[@]}" --session old-s --task-id o-wf --type workflow >/dev/null
 "${E[@]}" --session old-s --task-id o-done --type monitor >/dev/null
-"$REGISTRY" --repo "$REPO" --transition --session old-s --task-id o-done --status done
+"$REGISTRY" --repo "$REPO" --transition --session old-s --task-id o-done --status "done"
 "$REGISTRY" --repo other/repo --register --session old-s --task-id x-mon --type monitor >/dev/null
 for id in o-mon o-bash o-stop o-agent o-wf o-done; do age_entry old-s "$id"; done
 jq '(.repos["other/repo"].background_tasks[] | .started_at, .updated_at) = "2000-01-01T00:00:00Z"' \
@@ -347,9 +354,21 @@ printf '    1     0 /sbin/claude\n' > "$FIX/comm"
 sweep --apply >/dev/null
 [[ "$(status_of boot-s b-after)" == running ]] || fail "an entry written after a live Claude Code process started was retired"
 [[ "$(status_of boot-s b-before)" == abandoned ]] || fail "an entry written before every live process stayed running"
-"$REGISTRY" --repo "$REPO" --transition --session boot-s --task-id b-after --status done
+"$REGISTRY" --repo "$REPO" --transition --session boot-s --task-id b-after --status "done"
 claude_table
 ok "a live process older than the entry keeps it; age alone never retires"
+
+# No visible wrapper shape blocks Bash entries but not in-process types.
+"${E[@]}" --session old-s --task-id o-bash3 --type bash >/dev/null
+age_entry old-s o-bash3
+printf '    1     0 /sbin/launchd\n%6s     1 /Applications/Claude/MacOS/claude\n' "$LIVE_COMM" > "$FIX/args"
+out="$(sweep)"
+[[ "$(jq -c '{would_retire, bash_blocked}' <<<"$out")" == '{"would_retire":0,"bash_blocked":true}' ]] \
+  || fail "no visible wrapper shape did not block Bash entries: $out"
+claude_table
+sweep --apply >/dev/null
+[[ "$(status_of old-s o-bash3)" == abandoned ]] || fail "a Bash entry stayed running with a wrapper visible and no orphan"
+ok "no visible runtime Bash wrapper keeps Bash entries open"
 
 # An orphaned wrapper blocks Bash entries but not in-process types.
 "${E[@]}" --session old-s --task-id o-bash2 --type bash >/dev/null
