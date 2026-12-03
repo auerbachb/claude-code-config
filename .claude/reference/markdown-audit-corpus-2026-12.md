@@ -84,7 +84,7 @@ are drift fixes, not headroom.
 | Issue #2696 | Always-loaded + hooks README | Four stale or contradictory instructions (timestamps, post-compact heartbeat, local-review timeout, dead "§Three-Tier" pointer). Fixes, not trims; need not wait for behaviour tests. |
 | Issue #2697 | Always-loaded | `CLAUDE.md` repeats and orchestration-only text (≤713 words). |
 | Issue #2698 | Always-loaded | Review rules (`cr-merge-gate`, `cr-github-review`, `cr-local-review`), ≤828 words; feeds the Issue #2597 pilot. |
-| Issue #2699 | Always-loaded | `safety.md` and orchestration rules, ≤2,050 words. |
+| Issue #2699 | Always-loaded | `safety.md` and orchestration rules, ≤1,950 words. |
 | Issue #2700 | Skills | Closing-reference refusal recipe pasted in seven places; re-entry and code-owner re-trigger restatements. |
 | Issue #2701 | Skills + agents | Other copied passages (verdict-flag gloss, "Human output" banner, table-freshness, per-mode width, merge-authority line, `/pr-monitor-and-manage` and `/pm` day modules vs their references, and more). |
 | Issue #2702 | Reference | Live reference files restating each other. |
