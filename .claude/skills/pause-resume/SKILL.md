@@ -635,36 +635,14 @@ background commands, and Monitors use the recorded recovery path and owning
 skill, then mark the old entry `rearmed`. A missing recovery path is reported
 as pending, not guessed. Preserve the stopped entry for audit history.
 
-**Re-arm the table-freshness floor when a round resumes.** `/pause` disarms it by DATA (it clears the render record) and the shutdown stops its persistent Monitor — so both halves are gone after a pause. `/subagent` arms that watch **once per session**, on the reasoning that it stays alive for the rest of the round; a resumed round breaks that assumption, and nothing else re-arms it. Left out, the unprompted hourly pulse is simply absent for the remainder of the round: `--check` still answers correctly when a heartbeat asks, but the floor stops volunteering, which is the whole guarantee.
-
-Do this only when a round is actually being resumed (at least one pipeline re-armed above), and only with a resolved repo key:
+If pipelines resumed, set `ACTIVE_COUNT` to the board’s proven running plus queued count. Bind the caller identity below and run **Resuming a stopped round** in `.claude/reference/time-estimates.md` §Table freshness — the hourly floor. Its `--note-rendered` must succeed before passing `--arm-command` to the persistent Monitor.
 
 ```bash
-# `--repo-key` prints `_unknown` and exits 0 when it cannot resolve a repo, so
-# an emptiness test alone never fires — normalise the sentinel first, or the
-# watch gets armed on a scope no render will ever write to.
 [[ "$REPO_KEY" == "_unknown" ]] && REPO_KEY=""
 TABLE_FRESHNESS_SH=$(resolve_script table-freshness.sh) || TABLE_FRESHNESS_SH=""
-if [[ -n "$TABLE_FRESHNESS_SH" && -n "$REPO_KEY" ]]; then
-  # Record the board this resume just printed (Step 4), then re-arm. Recording
-  # first matters: arming over an absent record gives a watch that polls
-  # nothing and stays silent forever while looking armed.
-  ACTIVE_COUNT=<pipelines re-armed above, running + queued>
-  if [[ "${ACTIVE_COUNT:-}" =~ ^[0-9]+$ ]] && (( ACTIVE_COUNT > 0 )); then
-    if "$TABLE_FRESHNESS_SH" --note-rendered --active "$ACTIVE_COUNT" \
-         --repo "$REPO_KEY" --session "${CLAUDE_SESSION_ID:-default}" \
-         --surface pause-resume; then
-      # Hand `--arm-command` output to the Monitor tool with persistent: true.
-      "$TABLE_FRESHNESS_SH" --arm-command --repo "$REPO_KEY" \
-        --session "${CLAUDE_SESSION_ID:-default}"
-    else
-      echo 'DEGRADED: table-freshness clock not recorded on resume — floor not re-armed; re-render the "Running now" table on every heartbeat'
-    fi
-  fi
-fi
+TF_SESSION="${CLAUDE_SESSION_ID:-default}"
+TF_SURFACE=pause-resume
 ```
-
-Nothing to re-arm (an empty board) correctly leaves the floor disarmed — that is the idle exemption, not a gap.
 
 **Before delegating to any re-arm skill, disarm the usage-limit auto-wake Monitor if one is armed.** This prevents a double resume when the user runs `/pause-resume` manually while a limit-wake Monitor is still ticking (i.e. the rolling-window park from 2D.6 has not yet fired automatically). **One registry covers both wake shapes:** 2D.7's bounded probe Monitor (#1428) records its identity in these same fields, so the block below stops it too. **Retire the whole park record here — never restamp the `-1` sentinel** (#1595): `/pause-resume` *is* the manual resume that `/pm` 2D.1(b+) and 2D.5 name as the only way out of a `-1` park, and both of those branches stay parked on a `preemptive` cause with a `0`/`-1` bound **regardless of `parked_until`**, stopping recovery before 2D.2's init write — the only other place the park is cleared. A sentinel left standing here would leave the escape hatch its own message points at unable to open, so the resume clears `parked_until`, `limit_cause`, `limit_kind`, `park_claim_token`, `park_generation` and the bound in one write. The token goes with them (#1596): it is non-null only while a 2D.7 claim is mid-assembly, and this resume ends the park that claim belongs to. `/pause` keeps writing `-1`, and correctly: there the park is meant to stand. When `/pause-resume` is invoked **by the Monitor itself** (not manually), it carries `--generation <id>`; validate the generation before proceeding to reject stale or duplicate wakes.
 

@@ -3,7 +3,7 @@ name: fixpr
 description: Bounded-convergence PR cleanup — audit every review thread + every CI check-run, fix all issues, push once per sweep, dismiss stale bot CHANGES_REQUESTED on old commits, resolve all threads via GraphQL, then wait (capped) for bot verdicts + CI on the new SHA, re-sweeping on new findings up to 5 iterations. Zero uncollapsed threads and zero failing checks when done.
 ---
 
-> **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Explicit status/verbose requests retain tables and reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery.
+> **Human output:** Apply `.claude/reference/decision-only-output.md` to the examples below.
 
 Bounded-convergence cleanup of the current branch's PR (issue #454 added the post-push review-wait loop to the original single-pass design). After this completes:
 
@@ -521,7 +521,7 @@ Post the reply via the shared helper — it handles inline-first, PR-comment-fal
   --verdict "$VERDICT" --defect "$DEFECT" --fix "$FIX"
 ```
 
-**`--verdict` and `--defect` are mandatory on every reply**. Set them per entry: **fix** and **already-fixed** → `--verdict fixed`; **decline-high-confidence**, **surface-low-confidence**, and **outdated** → `--verdict declined` (usually `--defect not`); a finding deferred to a follow-up issue → `--verdict deferred`. `--defect real` only when the finding named a behaviour the code would actually have gotten wrong; `--defect not` for style, duplication, or a reviewer misreading. `--fix` is required with `--defect real`: `as-given` (suggestion applied as proposed), `adapted` (right direction, code rewritten), `wrong` (proposed fix incorrect), `none` (no fix suggested). Set `$FIX` on every entry (it is ignored unless `--defect real`). Leave `--agent` at its default. The helper writes the review ledger marker. Rationale and the mandate's landing date: `.claude/reference/review-stack-audit.md` §The marker.
+**`--verdict` and `--defect` are mandatory on every reply**. Set them per entry: **fix** and **already-fixed** → `--verdict fixed`; **decline-high-confidence**, **surface-low-confidence**, and **outdated** → `--verdict declined` (usually `--defect not`); a finding deferred to a follow-up issue → `--verdict deferred`. Set `$FIX` on every entry and leave `--agent` at its default. Choose the defect and fix values from `.claude/reference/review-stack-audit.md` §The marker.
 
 The script strips any `@greptileai` tokens from the body in greptile mode and any `@cursor` tokens in bugbot mode — so even a stray mention in `$REPLY` cannot trigger a paid Greptile re-review. `@greptileai` is reserved exclusively for intentionally requesting a new review. See `reply-thread.sh --help` for the full exit-code contract.
 
@@ -543,7 +543,7 @@ echo "$THREAD_RESOLUTION_OUTPUT"
 
 Pass every addressed thread to `--thread-ids-file`, including threads on unchanged lines, declined findings, and threads GitHub already closed.
 
-The resolver re-fetches `pullRequest.reviewThreads` after each mutation pass and before exit, retrying `resolveReviewThread` for touched threads still unresolved; it falls back to `minimizeComment(classifier: RESOLVED)` only when a `resolveReviewThread` call itself returns an error (a call that succeeds but leaves the thread unresolved is retried, not minimized). Exit codes: `0` means every touched thread was verified resolved; `1` means at least one dangling thread remains and `/fixpr` must not declare success; `2` is a usage error (malformed arguments, invalid PR number, conflicting options) or, with `ERROR: refused N non-thread ID(s)`, means the set held a non-thread ID (a review-comment node ID or numeric `databaseId`) and nothing was mutated — replace it with the thread ID the `ERROR:` line hints (thread IDs come from `reviewThreads.nodes[].id`, usually `PRRT_…`) and re-run the resolver, never an inline mutation; `3` PR not found; `4` gh error. It prints `[ALREADY-RESOLVED] <id> <url> (no mutation)` for a touched thread that was already resolved (success, not a failure), `[VERIFY] addressed=N resolved=M dangling=K`, plus `[STUCK]` lines with URLs/reasons for every dangling thread.
+Require verified resolution for every touched thread. On exit 1, report the `[STUCK]` URLs and stop. For exit 2, correct the IDs or invocation using `resolve-review-threads.sh --help` and rerun the helper. See the same help for the remaining exit codes and verification output. Never resolve inline.
 
 Keep `$TOUCHED_THREADS` until after Step 4c (same path as Step 4b).
 

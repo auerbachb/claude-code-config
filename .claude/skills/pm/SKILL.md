@@ -14,7 +14,7 @@ triggers:
 argument-hint: "[day | resume | epic #N] [business goal] · `menu` picks options step by step"
 ---
 
-> **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Use 3.3a for explicit status or verbose requests and for scheduled PM reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery. Required successor handoff records remain complete artifacts; minimal terminal output never suppresses continuation context.
+> **Human output:** Apply `.claude/reference/decision-only-output.md` to the examples below. Use 3.3a for explicit status or verbose requests and for scheduled PM reports. Keep successor handoff records complete.
 
 
 **Run receipt (#2161).** Each user invocation starts one receipt in Step 0 and ends with the [receipt block](#finish-the-invocation). The arming invocation includes its immediate day tick. Internal `--tick` and `--probe-wake` calls never start, mark, or render receipts. Retain the resolved helper, repository and literal run ID across Bash calls. At each step's end, record the observed `ran`, `skipped`, or `failed` outcome. Give an explicit reason for skips and failures. A step without an outcome remains `not recorded`. A mark records what the run reached.
@@ -221,7 +221,7 @@ Read reference docs through the same order — `$HOME/.claude/skills-worktree/.c
 
 The autonomy grants, the monitor-mode rules, and the pipeline ceiling's default need no fallback: `.claude/rules/*.md` auto-loads at user scope in every project (`portable-skill-resolution.md`), so they are already in context wherever `/pm` runs.
 
-**Resolve the per-thread width once, here** — every slot count below (3.1 dispatch, the 3.4 refill, the D5 `slots` heartbeat, the window-fit `makespan.sh` call) reads this `CEILING` / `LIMIT`, never a literal. `CEILING` is the per-mode width from `--width` (run mode via `run-mode.sh get`: default and speed 15, cheap the repo's `PIPELINE_CEILING`):
+**Resolve the per-thread width once, here** — every slot count below (3.1 dispatch, the 3.4 refill, the D5 `slots` heartbeat, the window-fit `makespan.sh` call) reads this `CEILING` / `LIMIT`, never a literal. Read mode defaults and cap clamping in `.claude/reference/active-work-cap.md` §Per-mode width.
 
 ```bash
 CEILING=4; LIMIT=4                                 # script absent: the default (DEGRADED above)

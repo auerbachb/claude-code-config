@@ -48,7 +48,7 @@ gh api "repos/{owner}/{repo}/commits/$SHA/statuses" \
 ```
 
 **Rate limit detection:** If check-run shows `conclusion: "failure"` with title containing "rate limit" (case-insensitive), OR status shows `description` containing "rate limit" — CodeRabbit reports this status as non-blocking `state: "success"`, so do not gate on `state`:
-- `[ACTION]` — CR is rate-limited. Do NOT hand-roll a fallback: run `escalate-review.sh "$PR_NUM"` and branch on its `STATUS=`. It now returns `no_reviewer` where it used to hand off to BugBot or Greptile (issue #1897): paid reviews need the owner's explicit approval in chat, so post NO `@cursor review` and NO `@greptileai`, keep `reviewer: cr`, report "paid review requires owner approval", and keep polling — CodeRabbit's free allowance may return, and the no-review override (issue #1899), unless `NO_REVIEW_OVERRIDE_MINUTES=off`, turns it into `gate_met` once its window passes. If CodeRabbit offers to pay for a review now, decline it (`.claude/reference/cr-rate-limits.md`). A paid review the owner approves is one grant for this PR and HEAD, posted only through `paid-review-grant.sh --trigger` (issue #1898; `.claude/reference/paid-review-approval.md`).
+- `[ACTION]` — CR is rate-limited. Run `escalate-review.sh "$PR_NUM"` and branch on its `STATUS=`. On `no_reviewer`, keep `reviewer: cr`, report “paid review requires owner approval” and keep polling for free capacity or the configured no-review override. Apply `.claude/reference/paid-review-approval.md` to any grant or vendor offer.
 
 **Review completion:** If check-run shows `status: "completed"` with `conclusion: "success"`:
 - CR has finished reviewing. Check for findings (Step 7).
@@ -203,7 +203,7 @@ jq '[(.new_since_baseline.reviews // []), (.new_since_baseline.conversation // [
        --verdict "$VERDICT" --defect "$DEFECT" --fix "$FIX"
      ```
 
-     Never post "Fixed in" for a deferred or declined finding — that reply claims a resolution that did not happen. The verdict flags stamp the `review-verdict` marker the review-cost ledger reads. `--defect real` only when the finding named a behaviour the code would actually have gotten wrong; `not` for style, duplication, or a reviewer misreading. `--fix` is required with `--defect real` (issue #1843): `as-given` (suggestion applied as proposed), `adapted` (right direction, code rewritten), `wrong` (proposed fix incorrect), `none` (no fix suggested). Mapping: `review-stack-audit.md` §The marker.
+     Never post "Fixed in" for a deferred or declined finding — that reply claims a resolution that did not happen. Choose the required verdict, defect and fix values from `.claude/reference/review-stack-audit.md` §The marker.
 
      Exit code `0` means the reply posted (by either the inline endpoint or the PR-level fallback); the fallback path also emits a note to stderr. Non-zero means a genuine failure to post. See `reply-thread.sh --help` for the full contract, including PR-number-unresolvable-without-`--pr` or both-endpoints-404 (exit 3) and inline-404-then-fallback-non-404 (exit 4).
 
@@ -213,7 +213,7 @@ jq '[(.new_since_baseline.reviews // []), (.new_since_baseline.conversation // [
      "$RESOLVE_REVIEW_THREADS_SH" "$PR_NUM" --thread-ids-file "$TOUCHED_THREADS"
      ```
 
-     A thread already resolved prints `[ALREADY-RESOLVED] <id> <url> (no mutation)` and counts as success. Exit 1 means at least one requested thread is still unresolved after both mutations, is missing from this PR, or was not found — surface the `[STUCK]` lines to the user and stop. Exit 2 with `ERROR: refused N non-thread ID(s)` means the set held a non-thread ID (a review-comment node ID or numeric `databaseId`); nothing was mutated. Replace it with the thread ID the `ERROR:` line hints (thread IDs come from `reviewThreads.nodes[].id`, usually `PRRT_…`) and re-run the helper — never fall back to an inline `resolveReviewThread` mutation. Exit 2 without that line is a usage error (malformed arguments, invalid PR number, conflicting options) — fix the invocation. Do not proceed with a non-zero exit.
+     A thread already resolved prints `[ALREADY-RESOLVED] <id> <url> (no mutation)` and counts as success. Exit 1 means at least one requested thread is still unresolved after both mutations, is missing from this PR, or was not found — surface the `[STUCK]` lines to the user and stop. For exit 2, correct the IDs or invocation using `resolve-review-threads.sh --help` and rerun the helper. Never resolve inline or proceed on a nonzero exit.
 
   7. After fixing, go back to **Step 6** to wait for the next review.
 - If no unresolved findings: `[DONE]` — No unresolved findings.
