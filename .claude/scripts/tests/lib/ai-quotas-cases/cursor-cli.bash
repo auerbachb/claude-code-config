@@ -10,6 +10,40 @@ CLI_TOKEN="$(b64url '{"alg":"none","typ":"JWT"}').$(b64url '{"sub":"cli-fixture"
 CLI_REFRESH="REFRESH-SENTINEL-NOT-A-TOKEN"
 CLI_LABEL="cursor-cli@example.com"
 
+# Hide host Agent installations without losing tools used by shims (for
+# example, python3 can need pyenv). Keep PATH order and the fakes in BIN.
+# Only directories containing a Cursor executable need a filtered counterpart.
+cursor_path=$(python3 - "$BIN" "$TMP" <<'PYTHON'
+import os
+from pathlib import Path
+import shlex
+import sys
+
+fixture_bin, scratch = map(Path, sys.argv[1:])
+names = {"agent", "cursor-agent"}
+paths = [str(fixture_bin)]
+for index, entry in enumerate(os.get_exec_path()):
+    directory = Path(entry or ".").absolute()
+    if directory == fixture_bin:
+        continue
+    if any(os.access(directory / name, os.X_OK) for name in names):
+        filtered = scratch / ("cursor-path-" + str(index))
+        filtered.mkdir()
+        for tool in directory.iterdir():
+            if tool.name in names or not tool.is_file() or not os.access(tool, os.X_OK):
+                continue
+            # Invoke the original path so launchers that locate adjacent files
+            # relative to their own executable still see their installation.
+            wrapper = filtered / tool.name
+            wrapper.write_text('#!/bin/sh\nexec ' + shlex.quote(str(tool)) + ' "$@"\n')
+            wrapper.chmod(0o700)
+        directory = filtered
+    paths.append(str(directory))
+print(os.pathsep.join(paths))
+PYTHON
+) || exit 1
+export PATH="$cursor_path"
+
 # The signed-out cases below are about a machine that HAS the Agent CLI. A stub keeps
 # them independent of whether the host does.
 printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
@@ -93,16 +127,12 @@ assert_no_cli_leak "a signed-out cli read leaks nothing"
 # --- no Agent CLI installed, no Keychain item, no file: a standing condition --
 
 rm -f "$BIN/agent"
-if command -v agent >/dev/null 2>&1 || command -v cursor-agent >/dev/null 2>&1; then
-  echo "SKIP: a real agent is on PATH; the not-installed case needs a host without one"
-else
-  seed_cli_only
-  run --json
-  check_eq "$(rows_for "$CLI_LABEL")" "needs-login" "no Agent CLI and no login is still needs-login"
-  check_eq "$(jq -r 'select(.source == "cli") | .error_class' "$CASE_HOME/.claude/ai-quotas-history.outcomes.jsonl")" "cli_not_installed"     "a machine without the Agent CLI records the standing class"
-  for _ in 1 2 3; do run --json; done
-  check_eq "$(printf '%s' "$DOC" | jq -r '[.recommendations[]? | select(.source == "cli")] | length')" "0"     "a standing not-installed condition never becomes a source-failed recommendation"
-fi
+seed_cli_only
+run --json
+check_eq "$(rows_for "$CLI_LABEL")" "needs-login" "no Agent CLI and no login is still needs-login"
+check_eq "$(jq -r 'select(.source == "cli") | .error_class' "$CASE_HOME/.claude/ai-quotas-history.outcomes.jsonl")" "cli_not_installed"     "a machine without the Agent CLI records the standing class"
+for _ in 1 2 3; do run --json; done
+check_eq "$(printf '%s' "$DOC" | jq -r '[.recommendations[]? | select(.source == "cli")] | length')" "0"     "a standing not-installed condition never becomes a source-failed recommendation"
 printf '#!/bin/sh\nexit 0\n' > "$BIN/agent"
 chmod +x "$BIN/agent"
 
