@@ -76,7 +76,7 @@
 #   `ts` is this run's UTC ISO-8601 instant, identical on every row of one
 #   run, so a run is a group rather than a scatter of near-equal times.
 #   `window` is the row's POOL where the provider has pools and its window
-#   otherwise — the same value the table's third column shows — which is what
+#   otherwise — the same value the WINDOW column shows — which is what
 #   makes a Cursor account's two pool rows two distinct series instead of two
 #   readings of one. `source` is `manual` unless --quiet or
 #   AI_QUOTAS_SOURCE=scheduled says otherwise.
@@ -235,7 +235,7 @@
 #           the shape never varies; the ones after `status` are `null` on
 #           providers that have no such notion, and `nickname` is `null` on any
 #           account the owner has not named.
-#           The table's third column shows the POOL where a provider has
+#           The WINDOW column shows the POOL where a provider has
 #           pools and the window otherwise.
 #
 #           The table has no REMAIN column (#1700): it was `100 - USED` on

@@ -151,7 +151,7 @@ reset, a row turns `unreadable`, names its age, and shows the last known figure.
 saved text there is one `unreadable` row saying what is missing. Antigravity is display
 only: it never feeds the weekly reserve gate. Details: `.claude/reference/ai-quotas-antigravity.md`.
 
-The third column is the **pool** where a provider has pools and the window otherwise. A
+The second column, **WINDOW**, shows the **pool** where a provider has pools and the window otherwise. A
 Cursor account normally contributes **two** rows — `cursor-models` (Composer, Cursor
 Grok, and anything Auto routes there) and `other-models` (third-party models at API
 price) — both against the same monthly billing cycle. Two rows for one account is
