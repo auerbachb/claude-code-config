@@ -5,6 +5,7 @@
 set -uo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+source "$root/.claude/scripts/tests/lib/unattended-question-fields.bash" || exit 1
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/back-report-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"
@@ -109,13 +110,13 @@ printf '== overnight absence, declared away, questions and decisions waiting\n'
 "$STATE" --set ".unattended.active=true" --set ".unattended.since_epoch=$(( NOW - 36000 ))" \
   --set ".unattended.until_epoch=$(( NOW + 3600 ))" >/dev/null
 "$STATE" --set ".unattended.since_epoch=$(( NOW - 36000 ))" >/dev/null
-(cd "$REPO" && "$UNATT" record --question "Which region?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --recommended us-east --did "used us-east" --session sess-a >/dev/null)
-(cd "$REPO" && "$UNATT" record --question "Unattributed?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" >/dev/null)
-(cd "$REPO" && "$UNATT" record --question "Another thread's?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --session sess-b >/dev/null)
-(cd "$OTHER" && "$UNATT" record --question "Gadget question?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --session sess-b >/dev/null)
+(cd "$REPO" && "$UNATT" record --question "Which region?" "${valid_question_fields[@]}" --recommended us-east --did "used us-east" --session sess-a >/dev/null)
+(cd "$REPO" && "$UNATT" record --question "Unattributed?" "${valid_question_fields[@]}" >/dev/null)
+(cd "$REPO" && "$UNATT" record --question "Another thread's?" "${valid_question_fields[@]}" --session sess-b >/dev/null)
+(cd "$OTHER" && "$UNATT" record --question "Gadget question?" "${valid_question_fields[@]}" --session sess-b >/dev/null)
 THIRD="$tmp/third"; git init -q "$THIRD"; git -C "$THIRD" remote add origin https://github.com/acme/sprockets.git
-(cd "$THIRD" && "$UNATT" record --question "Sprocket question?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --session sess-c >/dev/null)
-(cd "$REPO" && "$UNATT" record --question "Answered already?" --now "The nightly job sends every new lead the same first email" --change "Send a shorter follow-up to leads who never opened the first" --why "A short second note may get replies from quiet leads" --risk "Some leads may find a second email annoying and unsubscribe" --session sess-a >/dev/null)
+(cd "$THIRD" && "$UNATT" record --question "Sprocket question?" "${valid_question_fields[@]}" --session sess-c >/dev/null)
+(cd "$REPO" && "$UNATT" record --question "Answered already?" "${valid_question_fields[@]}" --session sess-a >/dev/null)
 (cd "$REPO" && "$UNATT" answer U-4 --answer yes >/dev/null)
 "$STATE" --set ".unattended.since_epoch=$(( NOW - 13 * 3600 ))" >/dev/null
 R --session sess-a --now "$NOW"
