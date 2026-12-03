@@ -11,7 +11,7 @@ triggers:
 argument-hint: "[--author <login>] [--repo <owner/repo>] [--cadence Nm] [--max-parallel N] [--idle-pause-after N] [--auto-wake] [--auto-wake-cadence Nm] [--confirm-merges] (defaults: author=current gh user, repo=current, cadence=5m, max-parallel=3, idle-pause-after=3, auto-wake=off, auto-wake-cadence=60m, confirm-merges=off)"
 ---
 
-> **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Explicit status/verbose requests retain tables and reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery.
+> **Human output:** Apply `.claude/reference/decision-only-output.md` to the examples below.
 
 Thread-level **PR fleet manager**. This skill turns the current thread into a dedicated monitor that watches every open PR you own and drives each one to merge-ready (or a named hard block) by dispatching the per-PR decision tree on a recurring cadence. Fix work (`has-recoverable-blockers` / verdict `fixpr`) is handled by **parallel `phase-a-fixer` subagents** (default cap 3, `--max-parallel N`). Merge-ready PRs get **sequential `/wrap`** dispatch only.
 
@@ -543,19 +543,7 @@ Full `is_ack` predicate, the HEAD-scoping rules, and the `engagement_matrix` jq:
 
 ### Decision tree (per PR — first match wins → assign `VERDICT`)
 
-Read `merge_state` / `mergeable` **literally** from the gate JSON. **Do NOT infer `BEHIND` from `BLOCKED`.**
-
-| Condition (checked in order) | `VERDICT` | Acted on in Step 5 as |
-|------------------------------|-----------|------------------------|
-| PR in persisted `pmm_hard_block` (prior-tick `blocked` / `crashed`) | `BLOCKED:<reason>` | **Hard block** → reported, dropped; overrides `mergeable == CONFLICTING` |
-| `human_changes_requested` non-empty (human CR on HEAD) | `BLOCKED:human(@login)` | **Hard block** → reported, dropped (name each login; never auto-dismiss) |
-| `mergeable == CONFLICTING` | `fixpr` (`merge-conflict`) | Spawn `phase-a-fixer` subagent for `/merge-conflict` workflow (Step 5c) |
-| `merge_state == BEHIND` | `rebase` | Rebase + force-push + stale-bot dismissal (Step 5a/5b) |
-| Gate reports a non-null `required_contexts.cancelled_retry` | `required-ci-rerun` | Run the shared exact-job retry in Step 5. |
-| `CI_FAILING > 0` **or** `UNRESOLVED > 0` | `fixpr` (`has-recoverable-blockers`) | Spawn `phase-a-fixer` subagent (Step 5c) |
-| `MET == false` **and** (`STALE_BOT_CR > 0` **or** `REVIEW_DECISION == CHANGES_REQUESTED` with no human CR) | `fixpr` (`has-recoverable-blockers`) | Step 5b′ (when `STALE_BOT_CR > 0` only) dismisses stale bot reviews + re-triggers owning bot; spawn `phase-a-fixer` (Step 5c) when fix work remains |
-| `MET == true` (clean review on HEAD + CI green + 0 unresolved + no blockers) | `wrap` | Dispatch `/wrap` sequentially (Step 5d) |
-| Otherwise (CI in-progress, reviewer pending, `REVIEW_REQUIRED`, `UNKNOWN`) | `waiting` | No-op |
+Use the ordered **Decision tree rationale (per row)** in `references/pmm-classify.md` to assign each verdict. Step 5a/5b handles rebase and stale-bot dismissal. Step 5c dispatches the fixer for conflicts or remaining fix work.
 
 `merge-gate.sh` exit `3` → `VERDICT=gone`, clear persisted block. Exit `2`/`4` → `VERDICT=error` (retry next tick).
 
@@ -610,7 +598,7 @@ SEQ_RC=$?
 
 Refine `wrap` → `held(#A)` / `batch(#A)` / `merge` from `SEQ`'s per-PR action. **Persist holds only on `SEQ_RC` 0 or 1** — an error exit leaves `$SEQ` empty/partial; writing null `.holds` would wipe prior tick's stall counters.
 
-> **Authorship is enforced inside the planner** (`pr-authorship.sh`, fail-closed): a collaborator's PR touching the same file is excluded so it can never anchor your PRs behind a merge you have no authority to perform.
+Apply the authorship guard before selecting a merge anchor, as specified in `references/pmm-classify.md` under **Authorship is enforced inside the planner**.
 
 ---
 
@@ -629,7 +617,7 @@ Classification is done and nothing has been dispatched yet, which is the only pl
 
 **Why merges and rebases survive `approaching` and `unknown`.** They finish work already in the fleet; a fresh fixer subagent — or a pre-flight that engages four reviewers on a PR nobody is about to merge — starts new background work. §7.2 draws exactly that line for pipelines (running ones continue, A→B and B→C successors still run, only a new pipeline is barred), and a merge-ready PR is this skill's equivalent of a successor: barring it strands a PR one merge from done for the length of a park. `critical` stops both because the loop itself is standing down.
 
-**PMM never claims a park (§8).** It watches PRs other loops launched, so it has no pipeline phase to record and nothing a park's wake could resume. `WATCH_PARK_SEEN` is a **read-only** probe of the whole `.repos["<key>"].day` object — one `--get-json`, treating either `parked_until` or `limit_cause` non-null as an open park, because 2D.7 claims `parked_until` first and takes `limit_cause` only when it finishes the record — used only to say in the stand-down line whether a park is already open. The probe itself lives in §8.1; do not re-derive it here. Never run `session-state.sh --cas` on `limit_cause` and never `--set` anything under `.repos["<key>"].day.*` from this skill — on any verdict, including `critical`.
+**PMM never claims a park (§8).** Use §8.1 of `subagent-thread-limit-park.md`. Its **read-only** probe of the whole `.repos["<key>"].day` object supplies `WATCH_PARK_SEEN` for the stand-down line.
 
 Carry `WATCH_LAUNCH_OK`, `WATCH_FINISH_OK`, `WATCH_STAND_DOWN`, `WATCH_PARK_SEEN`, and `WATCH_IDLE_REASON` into Steps 4, 5, and 7. A suppressed verdict does not change a PR's classification: Step 4 still reports `fixpr` as the PR's verdict and annotates the row `held (horizon <status>)`, so the table keeps saying what the PR needs rather than what this tick happened to be allowed to do.
 
@@ -669,7 +657,7 @@ First/resume ticks, digest changes, dispatch, held work, and unchanged ticks do 
 
 **Reviewer engagement block (issue #1582).** Directly under the status table — and only on the ticks that print it — render the Step 3 engagement scan as a second, narrow matrix (`PR | CodeRabbit | CodeAnt | BugBot`, ✅/❌/`?`), followed by one `Gaps:` line per PR that is missing a reviewer. This is the all-open-PRs view `/monitor` used to own; it lives here so reviewer gaps show up where you already look. A quiet tick prints neither the table nor this block.
 
-> **Display-only.** The block changes no verdict and gates no dispatch. Triggers are still posted **only** by Step 5.0's `pr-preflight.sh`, which enforces the CodeRabbit account hourly budget and the per-PR 2-explicit-triggers/hour cap; and Step 2's `READ_ONLY_FLEET` authorship guard (fail-closed) still blocks every dispatch on a PR you did not author, so nothing here can post a trigger on someone else's PR.
+> Keep this block display-only. Apply `references/pmm-classify.md` under **Authority boundary** to trigger and authorship decisions.
 
 Exact block format and the gap-line wording: `references/pmm-classify.md` "Reviewer engagement block".
 
@@ -915,7 +903,7 @@ fi
    [$TS] PMM standing down — usage horizon critical, adopting the park already open for <owner/repo>; resume with /pr-monitor-and-manage-wake
    ```
 
-   With `WATCH_PARK_SEEN=false` say `no park open — nothing dispatched` in place of the adopting clause; with `unreadable` say the park slot could not be read. Arm **no** auto-wake re-scan on this route even when `--auto-wake` is set: a re-scan that ticks every hour into a closed window is the polling this route exists to stop, and `/pr-monitor-and-manage-wake` re-consults the horizon before it resumes anything.
+   With `WATCH_PARK_SEEN=false` say `no park open — nothing dispatched` in place of the adopting clause; with `unreadable` say the park slot could not be read. Arm **no** auto-wake re-scan on this route. Say so in the pause line (`references/pmm-lifecycle.md` §Pause).
 4. **Stable-state freeze** — `STREAK >= 9` → **Pause** with reason `"stable-frozen ($STREAK unchanged ticks)"`, setting `PAUSE_CAUSE=stable_frozen`. This route is independent of `--idle-pause-after`; the shared scheduling contract requires the poll to stop at nine identical state digests, even when a custom idle threshold is higher.
 5. **Empty fleet** — `PR_COUNT == 0` from Step 2 → **immediate Pause** with reason `empty fleet` (no 3-tick wait), setting `PAUSE_CAUSE=empty_fleet`.
 6. **Idle streak** — `pmm_idle_streak >= PMM_IDLE_PAUSE_AFTER` → **Pause** with reason `"$PMM_IDLE_PAUSE_AFTER idle ticks"`, setting `PAUSE_CAUSE=idle`.

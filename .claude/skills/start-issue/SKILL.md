@@ -156,9 +156,7 @@ The Step 6 `git worktree list` guard stays as a same-machine backstop — it cov
 
 ## Step 3: Handle CR implementation plan
 
-CR's plan is identified by a comment from `coderabbitai` (no `[bot]` suffix — issue comments use the bare name). Use `cr-plan.sh` (`$CR_PLAN` from Step 0) for detection — it encapsulates the canonical substantive-plan filter (`cr-plan-filter.py`: reject the issue-enrichment/Issue-Planner boilerplate and "actions performed" ack lines, then require >200 chars of stripped content plus a heading or numbered step — issue #541) and the 60s polling loop.
-
-Exit codes: `0` plan found (printed to stdout), `1` no plan, `3` issue not found/closed, `4` gh/env error (network, missing `python3`, or filter failure). Run `"$CR_PLAN" --help` for full usage.
+Use `cr-plan.sh` (`$CR_PLAN` from Step 0) to detect the CodeRabbit plan. See `cr-plan.sh --help` for polling options and exit codes.
 
 ### Path A: Fresh issue (age < 10 minutes)
 
