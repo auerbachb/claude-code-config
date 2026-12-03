@@ -1,6 +1,6 @@
 # Subagent Context
 
-> **Always:** Spawn subagents via custom agent definitions in `.claude/agents/` (see "How to Spawn Subagents" below). Permission mode is inherited or set in frontmatter. Set `model` explicitly at every call site per the Model Selection policy (see below). Use phase decomposition (A/B/C). Timestamp every message (see `monitor-mode.md`). Write handoff files on phase completion (see `handoff-files.md`). Print Structured Exit Report before every subagent exit (see `phase-protocols.md`). Arm the silence ceiling in the same step as the spawn (`scheduling-reliability.md`).
+> **Always:** Spawn subagents via custom agent definitions in `.claude/agents/` (see "How to Spawn Subagents" below). Permission mode is inherited or set in frontmatter. Set `model` explicitly at every call site per Model Selection below. Use phase decomposition (A/B/C). Write handoff files on phase completion (see `handoff-files.md`). Print Structured Exit Report before every subagent exit (see `phase-protocols.md`). Arm the silence ceiling in the same step as the spawn (`scheduling-reliability.md`).
 > **Ask first:** Respawning a crashed/no-handoff subagent — tell the user what happened first; exhaustion with valid handoff auto-respawns ("Always do"). A subagent killed by an account usage limit is neither: it parks and wakes, unasked (`subagent-thread-limit-park.md`).
 > **Never:** Summarize rules for subagents. Spawn without an explicit `model` parameter. Fire-and-forget subagents.
 

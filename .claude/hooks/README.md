@@ -265,11 +265,13 @@ Registered on **`PostCompact`** with a 10 s timeout.
 
 **What it does.** Drains stdin (the `PostCompact` payload, including `compact_summary`), and emits `hookSpecificOutput.additionalContext` with the full Post-Compaction Recovery sequence from `monitor-mode.md`:
 
-1. Timestamp and rerun session-start checks.
-2. Read `session-state.json` + handoffs; reconcile each open PR on GitHub.
+1. Silently rerun session-start checks.
+2. Read `session-state.json` + handoffs; silently reread the PM run mode (`run-mode.sh get`, never from the compact summary); reconcile each open PR on GitHub.
 3. Per polled PR: `polling-state-gate.sh <N> --verify-state`, then `polling-state-gate.sh <N>`.
 4. Reconcile state; verify stale agents and stalled transitions; launch as needed.
-5. Resume monitoring — one heartbeat line, no report.
+5. Resume monitoring silently — surface only a status request, requested report, blocker, failure, decision, safety event, stall or unknown health, stopped or exhausted recovery, or defined exception.
+
+The hook script holds the exact emitted text; `monitor-mode.md` §"Post-Compaction Recovery" is the rule.
 
 When `compact_summary` is present in the payload and `jq` is available, it is appended to the context so the agent has immediate visibility into what the compaction covered.
 
