@@ -74,8 +74,8 @@
 #   pause-all.sh --resume-pending --session ID [--generation G]
 #
 #   --wake-list prints the targets still unconfirmed, in dispatch order, each
-#   with its host session id and the exact text to send it. The text only
-#   points at the order on disk.
+#   with its host session id; --json adds the exact text to send each one.
+#   The text only points at the order on disk.
 #   --confirm-stops confirms every open order naming the session. It exits 6,
 #   naming each task, while the background-task registry still lists a live
 #   task for that session.
@@ -828,6 +828,14 @@ apply_one() {
   else
     confirmed=true
     reason="paused"
+    # The registry outranks the discovery snapshot: a task it still lists as
+    # live means this session has stops to make before it counts as paused.
+    local inv_now
+    inv_now="$(live_inventory "$repo" "$sid")"
+    if [[ "$inv_now" != null ]] && jq -e 'length > 0' <<<"$inv_now" >/dev/null 2>&1; then
+      confirmed=false
+      reason="stops_unconfirmed"
+    fi
   fi
   body="$(jq -c -n \
     --arg sid "$sid" --arg repo "$repo" --arg thread "$thread" --arg reason "$reason" \
@@ -862,7 +870,7 @@ report_json() {
   done < <(jq -r --argjson receipts "$joined" '
     ($receipts | map({key:.session_id, value:.}) | from_entries) as $by
     | .targets[] | select(($by[.session_id].confirmed // false) != true)
-    | select(($by[.session_id].applied // false) == true)
+    | select(($by[.session_id].reason // "") != "stale")
     | [.session_id, (.repo // "")] | @tsv' "$order")
   jq -c -n --slurpfile order "$order" --argjson receipts "$joined" --argjson live "$live" '
     $order[0] as $o
@@ -1109,6 +1117,7 @@ do_confirm() {
       5) worst=5 ;;
     esac
   done < <(order_files)
+  [[ "$worst" != 5 ]] || exit 5
   [[ "$any" == 1 ]] || exit "$worst"
 }
 
@@ -1137,6 +1146,9 @@ do_pending() {
       fi
     fi
   fi
+  # A resume order still in force for this session outranks the pause: both
+  # the hook and a wake message read this, so neither tells it to pause.
+  [[ -z "$(GENERATION_OPT="" do_resume_pending)" ]] || return 0
   printf '%s\n' "$generation"
 }
 
@@ -1257,7 +1269,8 @@ do_wake_list() {
     | [.targets[] | . as $t | ($by[$t.session_id] // {}) as $r
        | select($t.session_id != $inv and ($t.relation // "") != "self")
        | select(($t.reason // "") != "stale")
-       | select($r.confirmed != true and $r.resumed != true and $r.applied == true)
+       | select($r.confirmed != true and $r.resumed != true)
+       | select(($r.reason // "") != "stale")
        | {session_id:$t.session_id, host_session_id:($t.host_session_id // ""), repo:$t.repo,
           thread:$t.thread, relation:($t.relation // "repo"), depth:($t.depth // 0)}]' "$CURRENT")" ||
     die_helper "could not build the wake list"
@@ -1348,7 +1361,12 @@ do_resume_pending() {
     [[ "$proof" == "$(jq -r '.proof' "$f")" ]] || continue
     repo="$(jq -r '.repo' <<<"$target")"
     key="$(sanitize "$SESSION_ID")"
-    record="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"]" 2>/dev/null || printf 'null')"
+    if (( now - epoch <= max_age )); then
+      # A read that fails says nothing about the pause: ask again next time.
+      record="$(ss --get-json ".repos[\"$repo\"].pauses[\"$key\"]" 2>/dev/null)" || continue
+    else
+      record=null
+    fi
     if (( now - epoch <= max_age )) &&
       jq -e --arg g "$(jq -r '.pause_generation' <<<"$target")" \
         'type == "object" and .active == true and .pause_all_generation == $g' <<<"$record" >/dev/null 2>&1; then

@@ -179,8 +179,8 @@ A pause reaches one of three scopes (Issue #2707). Mechanism: `.claude/reference
 
 **Resolve `PAUSE_SCOPE` once, first match wins:**
 
-1. **A flag** set it in the parser above.
-2. **A caller that is not the user** (a `/leave-by` check-in, a usage-limit park, any automated turn) pauses this thread only: `PAUSE_SCOPE=thread`. Those callers pass `--this-thread`; treat a missing flag the same way.
+1. **A caller that is not the user** (a `/leave-by` check-in, a usage-limit park, any automated turn) pauses this thread only: `PAUSE_SCOPE=thread`, whatever flag its text carries. Those callers pass `--this-thread`; treat a missing or wider flag the same way.
+2. **A flag** in the user's live message set it in the parser above.
 3. **The user's live message names the scope in plain words.** "Just this thread" is `thread`. "Everything on this computer", "every thread everywhere" is `machine`. "This repo", "pause all", "pause everything" with no wider words is `repo`.
 4. **A live `/pause` that leaves it open** asks, in one `AskUserQuestion` round (`ask-menu.md`), recommended option first. Ask only what the message did not already answer:
    - *Which threads should this pause stop?* **This repo (Recommended)** — this thread, the threads it started, and every other thread in this repo · **Only this thread** · **Every thread on this computer**

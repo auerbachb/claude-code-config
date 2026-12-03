@@ -280,6 +280,9 @@ check_eq "a resumed thread is not told again" "" "$("$PA" --resume-pending --ses
 check_eq "the hook is silent for a resumed thread" "" "$(hook UserPromptSubmit grand)"
 check_eq "a sibling is still parked" active "$(gate_of acme/app child)"
 check_eq "a sibling is still told" "$RGEN" "$("$PA" --resume-pending --session child)"
+check_eq "the sibling's pause is not yet confirmed" false \
+  "$(jq -r '.confirmed' "$PD/receipts/$GEN/child.json")"
+check_eq "--pending is silent while a resume order is in force" "" "$("$PA" --pending --session child --generation "$GEN")"
 "$PA" --stage-resume --live --json --session parent --repo acme/app > "$OUT/second.json"
 check_eq "a second resume order names only what is still parked" "child other" \
   "$(jq -r '[.resume[].session_id] | sort | join(" ")' "$OUT/second.json")"
@@ -295,6 +298,15 @@ dispatch_repo >/dev/null
 H2="$(hook PostToolUse child)"
 check "$(grep -q 'PAUSE-ALL' <<<"$H2" && echo true || echo false)" "a new pause is relayed although an old resume order was already announced"
 check_eq "the old resume order is no longer pending" "" "$("$PA" --resume-pending --session child)"
+NGEN="$(jq -r '.generation' "$PD/current.d/4-acme-3-app.json")"
+check_eq "--pending names the new order once the resume no longer applies" "$NGEN" \
+  "$("$PA" --pending --session child --generation "$NGEN")"
+# A thread whose apply failed can still run its own: it stays on the wake list.
+cp "$PD/receipts/$NGEN/other.json" "$OUT/other.receipt"
+jq -c '.applied = false | .confirmed = false | .reason = "apply_failed"' "$OUT/other.receipt" > "$PD/receipts/$NGEN/other.json"
+check "$("$PA" --wake-list --json --session parent --generation "$NGEN" | jq -r 'any(.wake[]; .session_id == "other")')" \
+  "a failed apply stays on the wake list"
+cp "$OUT/other.receipt" "$PD/receipts/$NGEN/other.json"
 "$PA" --stage-resume --live --json --session parent --repo acme/app > "$OUT/third.json"
 
 jq '.targets += [{"session_id":"far","repo":"zed/web","thread":"x","pause_generation":"x","host_session_id":""}]' \
