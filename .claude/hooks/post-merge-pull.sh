@@ -185,6 +185,9 @@ while j < len(tokens):
                     delete_branch = True
             if ambiguous:
                 break
+        if name in ("--help", "--disable-auto"):
+            # Successful read-only/help or cancellation commands did not merge a PR.
+            skip()
         if name in ("--delete-branch", "-d"):
             delete_branch = True
         if name in TAKES:

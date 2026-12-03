@@ -308,7 +308,9 @@ for i in 1 2 3 4 5 6; do
   "$SCRIPT" advise --session "$sid" --issue 11 >"$TMP/contender-$i" &
   pids+=("$!")
 done
-for child in "${pids[@]}"; do wait "$child" || fail "contending writer failed"; done
+for child in ${pids[@]+"${pids[@]}"}; do
+  wait "$child" || fail "contending writer failed"
+done
 notices=$(cat "$TMP"/contender-* | wc -l | tr -d ' ')
 [[ "$notices" == 1 ]] || fail "expected one advisory under stale-lock contention, found $notices"
 jq -e '.advisory_emitted == true and .last_merged_issue == 10' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \

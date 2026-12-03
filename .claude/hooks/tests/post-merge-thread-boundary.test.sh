@@ -253,6 +253,8 @@ export GH_IMPLICIT_JSON='{"state":"MERGED","number":55,"headRefName":"issue-5555
 merge_case implicit-merged "gh pr merge --squash" 5555 55
 grep -F "selector= repo=" "$GH_CALLS" >/dev/null || fail "implicit lookup invented a selector: $(cat "$GH_CALLS")"
 merge_case implicit-delete "gh pr merge --squash --delete-branch" "" ""
+merge_case help-is-not-merge 'gh pr merge --help' "" ""
+merge_case cancelling-is-not-merge 'gh pr merge --disable-auto 77' "" ""
 merge_case cluster-sd 'gh pr merge -sd' "" ""
 merge_case cluster-ds 'gh pr merge -ds' "" ""
 merge_case cluster-target 'gh pr merge -ds 77' 2700 77
