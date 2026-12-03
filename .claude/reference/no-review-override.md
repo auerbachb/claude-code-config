@@ -28,13 +28,13 @@ Never waived (they sit before the mark): authorship, `BEHIND` / `CONFLICTING` / 
 
 Any one disables the override, and the normal reviewer path decides (so an adverse bot verdict is never waived):
 
-- a non-`PENDING`, non-`DISMISSED` review by a reviewer bot with `commit_id == HEAD` — except an `APPROVED` that is hollow (`review_evidence.hollow`) or whose `submitted_at` predates the HEAD commit. Discounting an approval only removes a positive signal; `CHANGES_REQUESTED` and `COMMENTED` always count;
-- an inline comment by a reviewer bot anchored to HEAD (`commit_id` or `original_commit_id`);
+- a non-`PENDING`, non-`DISMISSED` review by a reviewer bot with `commit_id == HEAD` — except an `APPROVED` that is hollow (`review_evidence.hollow`) or whose `submitted_at` predates the HEAD commit. Discounting an approval only removes a positive signal; `CHANGES_REQUESTED` always counts, and `COMMENTED` counts when its body still has text once HTML comments are stripped (a blank or comment-only body is no verdict);
+- a top-level inline comment (not a reply) by a reviewer bot whose `commit_id` **and** `original_commit_id` both name HEAD (`commit_id` stands in when `original_commit_id` is absent), so a finding GitHub retargeted from an older commit does not count;
 - a Greptile summary naming HEAD as its last reviewed commit;
 - a `done` row of CodeAnt's run record that names HEAD;
 - a completed reviewer-app check-run with conclusion `success`, `failure`, `action_required`, or `neutral` — unless the run is a refusal, which is not a review (Issue #1939). One classifier (usage limit, couldn't run, rate limit, review limit reached, no subscription) decides it two ways:
   - **Title:** the run's own `output.title` matches (CodeRabbit titles a rate-limited run "Review rate limited").
-  - **Notice:** that bot has a matching comment written strictly after the run's `started_at` second (timestamps compare at whole seconds, so a same-second notice never counts), or up to **60 seconds** before it when the notice names HEAD. CodeRabbit posts "Review limit reached" about a second *before* its neutral run starts.
+  - **Notice:** that bot has a matching comment written strictly after the run's `started_at` second (timestamps compare at whole seconds, so a same-second notice that does not name HEAD never counts), or up to **60 seconds** before it, that same second included, when the notice names HEAD. CodeRabbit posts "Review limit reached" about a second *before* its neutral run starts.
   - **Notice time** is the later of `created_at` and `updated_at`, since CodeRabbit rewrites the same summary comment in place on later pushes.
   - **Never discounted by a notice:** a run whose notice is older than the skew allows (one from before the push), one whose notice names another commit (`"headCommitId":"<sha>"`), or one whose `started_at` is unreadable — the commit date is never a stand-in run start.
   - A refused bot is reported in `missing_reviewers` as `capability_failure`. Full rule set and the no-upper-bound rationale: the `no-review-override.sh` header and its notice-block comment.
@@ -97,7 +97,7 @@ In the base branch's `.claude/pm-config.md` `## Review policy` section, inside a
  "excluded_reviewer_checks": []}
 ```
 
-`reason` is one of `disabled`, `not_needed` (the normal path already met), `tier_requires_no_review`, `verdict_on_head`, `draft_pr`, `anchor_unavailable: …`, `anchor_malformed: …`, `window_running`, `window_elapsed`, `ci_recheck_failed`. While the window runs, `pending_reason` is added to `missing[]` (with seconds remaining). `path` is `no-review-override` only when the override applied **and** `met` is true; `primary_review_met` stays false. Exit codes are unchanged. Any helper failure leaves `missing[]` untouched and the field `null` or not applied — fail closed.
+`reason` is one of `disabled`, `not_needed` (the normal path already met), `tier_requires_no_review`, `verdict_on_head`, `draft_pr`, `anchor_unavailable: …`, `anchor_malformed: …`, `window_running`, `window_elapsed`, `ci_recheck_failed`, or `no_reviewer_available_until <ISO>`. That last one applies the override at once, without waiting out the window, when a request skip recorded for this HEAD still holds on a fresh `review-availability.sh check-skip` (issue #2256; skip rules in [Availability](review-request-timing.md#availability-issue-2256)); it also sets `skip_reason`, and the timing fields stay null. While the window runs, `pending_reason` is added to `missing[]` (with seconds remaining). `path` is `no-review-override` only when the override applied **and** `met` is true; `primary_review_met` stays false. Exit codes are unchanged. Any helper failure leaves `missing[]` untouched and the field `null` or not applied — fail closed.
 
 ## Merging
 
