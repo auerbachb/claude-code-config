@@ -297,7 +297,7 @@ seen_ids() { # FILEKEY SID KEY
 }
 # --- subcommands ------------------------------------------------------------
 cmd_on() {
-  local until="" dur="12h" n open=0 given=0
+  local until="" dur="12h" n open=0 given=0 prior=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --for) [ $# -ge 2 ] || die_usage "--for needs a value"; dur="$2"; given=$((given + 1)); shift 2 ;;
@@ -307,6 +307,7 @@ cmd_on() {
     esac
   done
   [ "$open" -eq 0 ] || [ "$given" -le 1 ] || die_usage "--open-ended cannot be combined with --for or --until-epoch"
+  if [ -d "$Q_DIR" ]; then prior=$(here_window | "$JQ" -r '. // empty') || prior=""; fi
   n=$(now)
   if [ "$open" -eq 1 ]; then
     # No end: the flag stays on until `off`. A null until_epoch is "never ends" to
@@ -315,6 +316,7 @@ cmd_on() {
       --set ".unattended.until_epoch=null" >/dev/null || { printf 'unattended.sh: state write failed\n' >&2; return 1; }
     printf 'unattended: on until you say otherwise\n'
     printf 'pre-leave check: list linked sessions and confirm none is waiting on the user; say so.\n'
+    [ -z "$prior" ] || cmd_digest --ended-here "$prior" || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
     return 0
   fi
   if [ -z "$until" ]; then
@@ -332,6 +334,7 @@ cmd_on() {
   printf 'unattended: on until %s (epoch %s)\n' "$(fmt_time "$until")" "$until"
   printf 'pre-leave check: list linked sessions and confirm none is waiting on the user; say so.\n'
   printf 'window-end watch (persistent Monitor): until [ "$(date +%%s)" -ge %s ]; do sleep 60; done; echo "presence window ended: run %s expire and follow what it prints"\n' "$until" "$(printf '%q' "$PRESENCE_SH")"
+  [ -z "$prior" ] || cmd_digest --ended-here "$prior" || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
 }
 
 cmd_off() {
@@ -488,7 +491,9 @@ cmd_record() {
   fi
   if [ "$hold" -eq 1 ]; then
     [ "$src" = agent ] && [ -n "$did" ] || die_usage "--hold-here needs an agent's already-taken reversible --did"
-    window=$(here_window) && [ -n "$window" ] && [ "$window" != null ] || {
+    window=$(here_window) && [ -n "$window" ] || {
+      printf 'unattended.sh: cannot verify the here window; question was not saved\n' >&2; return 1; }
+    [ "$window" != null ] || {
       printf 'unattended.sh: here window ended; use current question routing\n' >&2; return 10; }
   fi
   f=$(q_file)
@@ -574,13 +579,14 @@ cmd_pending() {
 # empty) receives the ids rendered in full, for `seen` to record once the list was emitted.
 digest_file() { # FILE LABEL SID SHOWN MODE CURRENT_WINDOW
   local f="$1" label="$2" sid="$3" shown="$4" p count fkey rkey seenj split nnew nold oldids out text sum rk noun heading
-  local mode="$5" current="$6"
+  local mode="$5" current="$6" ended="$7"
   [ -f "$f" ] || return 0
   # An unreadable file is an error, never "nothing to list".
   p=$(unresolved_json "$f") && [ -n "$p" ] ||
     { printf 'unattended.sh: cannot read the questions file\n' >&2; return 1; }
-  p=$(printf '%s' "$p" | "$JQ" -c --arg mode "$mode" --argjson current "$current" '
-    map(select(if .held_here == null then $mode != "boundary" else $current != "unknown" and .held_here != $current end))') || return 1
+  p=$(printf '%s' "$p" | "$JQ" -c --arg mode "$mode" --arg ended "$ended" --argjson current "$current" '
+    map(select(if .held_here == null then $mode != "boundary" else $current != "unknown" and .held_here != $current and
+        ($ended == "" or .held_here == $ended) end))') || return 1
   count=$(printf '%s' "$p" | "$JQ" -r 'length')
   [ "${count:-0}" -gt 0 ] || return 0
   fkey=$(basename "$f" .jsonl)
@@ -632,11 +638,13 @@ digest_file() { # FILE LABEL SID SHOWN MODE CURRENT_WINDOW
 }
 
 cmd_digest() {
-  local all=0 rc=0 f key sid="" shown="" scope=local mode local_file="" window=null
+  local all=0 rc=0 f key sid="" shown="" scope=local mode local_file="" window=null ended=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --mark) shift ;;   # deprecated no-op (issue #2352): listing never marks anything
       --all) all=1; scope=all; shift ;;
+      --ended-here) [ -n "${2:-}" ] || die_usage "--ended-here needs a declaration identity"
+                    ended="$2"; all=1; scope=boundary; shift 2 ;;
       --boundary-defaults) all=1; scope=boundary; shift ;;
       --with-boundaries) all=1; scope=mixed; shift ;;
       --session) [ $# -ge 2 ] || die_usage "--session needs a value"; sid="$2"; shift 2 ;;
@@ -667,11 +675,11 @@ cmd_digest() {
         mode=boundary
       elif [ "$scope" = mixed ]; then key=""
       fi
-      digest_file "$f" "$key" "$sid" "$shown" "$mode" "$window" || rc=1
+      digest_file "$f" "$key" "$sid" "$shown" "$mode" "$window" "$ended" || rc=1
     done
     return "$rc"
   fi
-  digest_file "$(q_file)" "" "$sid" "$shown" all "$window"
+  digest_file "$(q_file)" "" "$sid" "$shown" all "$window" ""
 }
 
 # Record, after a hook emitted its list, which ids this session was shown in full.

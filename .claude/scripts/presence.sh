@@ -15,7 +15,7 @@
 #   Contract and rationale: .claude/reference/presence-windows.md.
 #
 # USAGE
-#   presence.sh status [--json]     one call: state, end, time left. State is here | away | unset.
+#   presence.sh status [--json] [--strict]  one call: state, end, time left. State is here | away | unset.
 #   presence.sh is-away             exit 0 when away (an active unattended window counts), 1 not away,
 #                                   21 unknown: the state could not be evaluated (no jq, no decision library,
 #                                   an unreadable or corrupt state file, a pending closing correction); a
@@ -179,7 +179,7 @@ cmd_status() {
 # A selection read, never a launch. Only the caller knows whether the scoped
 # queues and backlog have been exhausted and every hard admission gate passed.
 cmd_plan() {
-  local complete=false window plan pick="" reason
+  local complete=false window plan pick="" reason target
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --complete) complete=true; shift ;;
@@ -194,6 +194,11 @@ cmd_plan() {
     "$JQ" -e --arg issue "$pick" '.ready[0] == $issue' <<< "$plan" >/dev/null || {
       printf 'presence.sh: choice changed; reselect before launch\n' >&2; return 10; }
     if [ "$("$JQ" -r '.mode' <<< "$plan")" = away ]; then
+      if [ -n "$REPO" ]; then
+        target=$(cd "${CWD:-$PWD}" && "$SESSION_STATE_SH" --repo-key) || return 1
+        [ "$target" = "$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')" ] || {
+          printf 'presence.sh: the selection and away-log checkout refer to different repositories\n' >&2; return 1; }
+      fi
       reason=$("$JQ" -r '.reason' <<< "$plan")
       "$HERE/away-log.sh" append --cwd "${CWD:-$PWD}" --kind decision --text "Selected #$pick: $reason" >/dev/null || return 1
     fi
@@ -453,6 +458,10 @@ cmd_set() {
     sets+=(--set ".presence.reservation=null")
   fi
 
+  local prior_here=""
+  if [ -d "${UNATTENDED_DIR:-$HOME/.claude/unattended}" ]; then
+    prior_here=$(effective_json | "$JQ" -r '.here_window // empty') || prior_here=""
+  fi
   rc=0
   "$SESSION_STATE_SH" "${cas[@]}" ${decl_guard[@]+"${decl_guard[@]}"} "${sets[@]}" >/dev/null || rc=$?
   case "$rc" in
@@ -471,6 +480,9 @@ cmd_set() {
   fi
   if [ -n "$until" ] && [ "$want" != closing ]; then
     print_expiry_watch "$until"
+  fi
+  if [ -n "$prior_here" ]; then
+    "$UNATTENDED_SH" digest --ended-here "$prior_here" || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
   fi
   cmd_status
   if [ "$want" = closing ]; then

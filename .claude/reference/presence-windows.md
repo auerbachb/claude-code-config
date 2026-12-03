@@ -341,7 +341,7 @@ recording, so read presence again and use the current routing. Other failures mu
 reported. An open-ended here window ends when replaced or cleared.
 
 The ordinary digest withholds that declaration's defaults while it is open. The winning
-expiry notice shows ended defaults across repositories in one list. After an early change
-the next operator turn lists them, including those from other repositories. An explicit
+expiry notice shows ended defaults across repositories in one list. An early replacement declaration or unattended arming lists the previous window’s defaults immediately.
+The next operator turn also recovers any outstanding defaults, including those from other repositories. An explicit
 `unattended.sh list --all` can inspect all records. Answering and dismissing still use the
 original repository and question ID.

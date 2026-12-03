@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # catalog: tests — Exercises presence-aware PM picks, away-log receipts and grouped here-window defaults.
-# covers: .claude/scripts/presence.sh .claude/scripts/lib/presence-plan.jq .claude/scripts/unattended.sh .claude/hooks/unattended-digest.sh .claude/rules/human-queue.md .claude/skills/pm/modules/rank/present.md .claude/skills/pm/modules/flow/refill.md .claude/skills/pm/modules/flow/launch.md
+# covers: .claude/scripts/presence.sh .claude/scripts/lib/presence-plan.jq .claude/scripts/unattended.sh .claude/hooks/unattended-digest.sh .claude/rules/human-queue.md .claude/skills/pm/modules/rank/present.md .claude/skills/pm/modules/rank/score.md .claude/skills/pm/modules/flow/refill.md .claude/skills/pm/modules/flow/launch.md
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/presence-plan.XXXXXX")
@@ -28,6 +28,8 @@ assert_plan "$rows" '.mode=="unset" and .ready==["2","3","5","7"] and .reason==n
 assert_plan "$rows" '.mode=="away" and .ready==["3","5"] and .deferred==["2","7"]' --complete --pick 3
 "$A" read --json | jq -e 'last | .kind=="decision" and (.text | contains("#3: autonomous"))' >/dev/null
 if "$P" plan --pick 2 <<<"$rows"; then exit 1; else [[ $? == 10 ]]; fi
+if "$P" plan --repo example/other --pick 3 <<<"$rows"; then exit 1; fi
+assert_plan '[{"number":1,"labels":[{"name":"needs-operator:soon"}]}]' '.deferred==["1"] and .ready==[]'
 assert_plan "$due" '.ready==[] and .reason==null'
 assert_plan "$due" '.ready==["2"] and .deferred==["7"]' --complete --pick 2
 "$A" read --json | jq -e 'length==2 and (last.text | contains("#2: no eligible autonomous alternative"))' >/dev/null
@@ -74,7 +76,8 @@ payload=$(jq -cn --arg cwd "$PWD" '{cwd:$cwd,prompt:"hello",session_id:"fixture"
 [[ -z "$("$hook" <<<"$payload")" ]]
 # A replacement declaration ends the old window even within the same clock second.
 old=$("$P" status --json | jq -r '.here_window')
-"$P" set here --by operator-message --for 2h >/dev/null
+replacement=$("$P" set here --by operator-message --for 2h)
+[[ "$replacement" == *"Keep the original heading?"* && "$replacement" == *"Keep the original colors?"* ]]
 [[ "$("$P" status --json | jq -r '.here_window')" != "$old" ]]
 result=$("$hook" <<<"$payload" | jq -r '.hookSpecificOutput.additionalContext')
 [[ "$result" == *"Keep the original heading?"* && "$result" == *"[example/other]"* && "$result" == *"Keep the original colors?"* ]]
@@ -91,4 +94,11 @@ if "$P" expire >"$tmp/lost"; then exit 1; else [[ $? == 10 && ! -s "$tmp/lost" ]
 rm "$state"
 assert_plan "$rows" '.mode=="unset" and .ready==["2","3","5","7"]' --pick 2
 if question example/first 'Keep the backup heading?' --hold-here --did 'Kept the backup heading.'; then exit 1; else [[ $? == 10 ]]; fi
+for duration in --open-ended '--for 1h'; do
+  "$P" set here --by operator-message --for 2h >/dev/null
+  question example/first 'Retain the baseline title?' --hold-here --did 'Retained the baseline title.' >/dev/null
+  if [ "$duration" = --open-ended ]; then armed=$("$U" on --open-ended)
+  else armed=$("$U" on --for 1h); fi
+  [[ "$armed" == *"Retain the baseline title?"* ]]
+done
 printf '%s\n' 'Presence selection, receipt, normal question route and boundary delivery passed.'
