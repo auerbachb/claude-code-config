@@ -37,7 +37,7 @@ Rejected:
 These are not the structural verdict. The helper already behaved this way; the block described it wrong.
 
 - `--check` prints `unclaimed`, not `free`. `claimed` stops (exit 1). `unknown` stops and fails closed (exit 3 or 4). The default stdout is one verdict word. `.holder` is on `--json` only.
-- The plain `gh` fallback elects the newest live claim. Equal timestamps break to the higher comment id, matching `sort_by(.created_at, .id) | last` in `issue-claim.sh`. The old text said an earlier claim wins and a lower id breaks the tie. Acquisition now matches the renewal sentence, which already stops for a newer foreign claim. GitHub has no atomic election: the writer re-reads, and `issue-claim.sh --check` is authoritative when the helper exists.
+- First acquisition in the plain `gh` fallback gives priority to the earlier live holder, with the lower comment ID breaking timestamp ties. A competing writer can see that earlier marker on its post-write reread. For a holder already working, the helper reads the latest marker to identify renewal or replacement.
 - Four hours stays the default expiry. `CLAIM_STALE_HOURS` overrides it.
 - Without `issue-claim-batch.sh`, a single-issue release confirms `mine` with `--check --json`, then passes `--expect-claim-id`. A bare `--release` is account-scoped, not holder-scoped. That is the same rule as `issue-claim.md`.
 
