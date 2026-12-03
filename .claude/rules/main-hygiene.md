@@ -4,8 +4,6 @@
 > **Ask first:** Never — `--check` is read-only and `--quarantine` is non-destructive (creates a recovery branch before resetting main).
 > **Never:** Call `--quarantine` on a worktree / feature branch. Delete recovery branches without the user's say-so. Hand-roll `git reset --hard origin/main` on the root repo — use the guard so dirty state is preserved.
 
-Enforces the main-hygiene rule from `CLAUDE.md`, catching pre-existing drift at session start.
-
 ## Using the guard
 
 ```bash
@@ -13,12 +11,12 @@ Enforces the main-hygiene rule from `CLAUDE.md`, catching pre-existing drift at 
 .claude/scripts/dirty-main-guard.sh --quarantine  # preserve + reset
 ```
 
-**Dirty** = uncommitted tracked changes **or** unpushed commits on the root repo's main branch; either triggers `dirty:` from `--check` and quarantine from `--quarantine`. Untracked files never block. Feature branches and worktrees are out of scope — the guard no-ops there.
+`--check` reports `dirty:` for uncommitted tracked changes or unpushed commits on root main. Untracked files never block. The guard no-ops on worktrees and feature branches.
 
-`--quarantine` creates a `recovery/dirty-main-YYYYMMDD-HHMMSS` branch preserving every tracked change and unpushed commit, then resets main to origin/main. Untracked files stay put — the guard never invokes `git clean`. Detection detail: `.claude/reference/dirty-main-guard.md`; exit codes and output format: `dirty-main-guard.sh --help`.
+`--quarantine` preserves tracked changes and unpushed commits in `recovery/dirty-main-YYYYMMDD-HHMMSS` before resetting main to `origin/main`. Untracked files stay put. See `.claude/reference/dirty-main-guard.md` and `dirty-main-guard.sh --help`.
 
-`CLAUDE.md` §Worktree owns the session-start sequence and the requirement to surface `quarantined: recovery/dirty-main-*` branch names. The `dirty-main-warn.sh` Stop hook re-runs `--check` after every response and warns loudly; it never quarantines on its own.
+The `dirty-main-warn.sh` Stop hook checks after every response. It warns without quarantining.
 
 ## Recovery workflow
 
-Inspect the recovery branch, then land the work through the normal flow — issue → feature branch → PR → `gh pr merge --squash`. **Never land recovery work directly on main.** Delete only after it merges; never auto-delete, ask first. Listing and inspection commands: `.claude/reference/dirty-main-guard.md`.
+Inspect and land recovery work through an issue, feature branch and squash PR. Never land it directly on main. Delete the recovery branch only after merge and with user approval. Inspection commands: `.claude/reference/dirty-main-guard.md`.

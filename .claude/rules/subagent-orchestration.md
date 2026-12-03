@@ -37,19 +37,15 @@ retry after one unsatisfactory attempt, with a reason; the table's thresholds
 force reconsideration. Preserve discoveries, local checks, batched changed pushes,
 independent review and merge gates. Store actual cost or unknown; routine retries stay silent.
 
-**`effort` is per-launch for non-fork agents (≥2.1.292) and is not routed** — prompts never set it; with none set, session effort applies only on the parent's model (`agent-launch-mode-effort-check-2026-12.md`). **Set model at spawn, never mid-session** — session-scoped caches make tier switches costly (`token-efficiency-audit-2026-07.md` §FU-4).
+**`effort` is per-launch for non-fork agents (≥2.1.292) and is not routed** — prompts never set it; with none set, session effort applies only on the parent's model (`agent-launch-mode-effort-check-2026-12.md`). **Set model at spawn, never mid-session** (`token-efficiency-audit-2026-07.md` §FU-4).
 
 ## Phase Transition Autonomy (Quick Reference)
 
-**Always do:** park + arm the wake on a limit-killed subagent (never ask); local CR review; commit/push after clean local review; create PR after push; enter `--poll-interval` GitHub polling; fix valid reviewer findings; follow the escalation gate's verdict; launch Phase B after Phase A; launch Phase C after `merge_ready` (auto — no merge-approval pause); verify AC after merge gate; respawn exhaustion with valid handoff.
-
-**Ask first only:** respawning a crashed/no-handoff subagent.
+**Always do:** follow `cr-local-review.md` and `cr-github-review.md` through review, push, PR creation, polling and fixes. Follow `phase-protocols.md` for A/B/C transitions, merge readiness, acceptance checks and limit-parked or exhausted agents. The crash exception is in Ask first above. Keep review procedures in their owning rules.
 
 ## Token/Turn Exhaustion Protocol (MANDATORY)
 
-Near token exhaustion: write the handoff per `handoff-files.md` and exit; parent auto-launches a replacement.
-
-**NEVER:** ask "should I continue?", die without handoff state, or try to finish "just one more thing."
+Follow `handoff-files.md` §Token Exhaustion Handoff. The parent auto-launches a replacement on a valid handoff.
 
 ## Task Decomposition
 
@@ -59,11 +55,7 @@ Give each subagent one phase with explicit exit criteria. **A/B/C decomposition:
 
 **Orchestration:**
 
-- **Transitions:** parent launches Phase A (parallel across PRs allowed); A complete → cleanup per `phase-protocols.md`, then B; B `merge_ready` → launch C within 60s (C verifies gate + AC before `/wrap`).
+- **Transitions:** the parent may launch Phase A in parallel across PRs. For cleanup, successor deadlines and verification, follow `phase-protocols.md`.
 - **Ceiling:** the run mode's width from `active-work-cap.sh --width` (default and speed 15 unless configured; cheap `CHEAP_MODE_WIDTH`, default `PIPELINE_CEILING`, may be lower) CR-polled PRs, never over the repo-wide `active_work_cap` (`min()` governs, never raises — `active-work-cap.md`); past CR's hourly cap expect `no_reviewer`. Refill when below — `CLAUDE.md` "KEEP THE PIPELINE FULL".
 - **Scope:** counts only PRs you authored (`@me`); a collaborator's or bot's PRs never enter it (contention is context, never a gate).
 - **Overflow:** past-ceiling work **queues inline, never becomes a thread chip** (slots: `.claude/skills/subagent/SKILL.md` Step 7).
-
-## Subagent Review Protocol
-
-Review protocol lives in its canonical sources — `cr-local-review.md`, `cr-github-review.md`, `cr-merge-gate.md`, `bugbot.md`, `greptile.md`. Do NOT duplicate them.
