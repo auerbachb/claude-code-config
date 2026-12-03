@@ -249,7 +249,8 @@ if [[ "$TRIGGER_MODE" == "legacy" ]]; then
   # the time Step 3b executes a usage-limit refusal can be sitting on the very
   # commit we just created (observed on PR #1203 — refusal, CI nudge, second
   # refusal, all within seven seconds). One shared check answers it; it fails
-  # open, so an unreadable or unattributable state still posts. The review tier
+  # open, so an unreadable or unattributable state is no skip (the owner-approval
+  # check at the end of the chain still decides, #1897). The review tier
   # (#1728) is asked first and the account daily cap (#1812) LAST, so the tier
   # and refused-HEAD skips keep their precedence.
   BUGBOT_CAP_JSON=""
