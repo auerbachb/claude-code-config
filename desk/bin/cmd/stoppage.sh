@@ -514,8 +514,30 @@ hq__stp_list() {
   fi
 }
 
+hq__stp_review_queue_clear() {
+  local pending
+  hq__stp_kept_files pending
+  [ -z "$pending" ] || hq_die_error "stoppage review: local operations await a successful stoppage flush"
+}
+
+hq__stp_verify_review_fixes() {
+  local links="$1" number gh_out gh_err
+  local tracker_repo=auerbachb/claude-code-config
+  [ -n "$links" ] || return 0
+  hq_gh_find || hq_die_unavailable "stoppage review: gh is required to verify fix issues"
+  hq_mktemp gh_out
+  hq_mktemp gh_err
+  # Send only the target repository and issue numbers; a cause never leaves the Desk.
+  while IFS= read -r number; do
+    hq_gh "$gh_out" "$gh_err" issue view "$number" --repo "$tracker_repo" --json url --jq .url \
+      || hq_die_unavailable "stoppage review: could not verify fix issue #$number in the tracker repository"
+    [ "$(cat "$gh_out")" = "https://github.com/$tracker_repo/issues/$number" ] \
+      || hq_die_validation "stoppage review: #$number is not an issue in the tracker repository"
+  done < <(printf '%s' "$links" | sed -n 's/^[^=]*=#//p' | sort -u)
+}
+
 hq__stp_review() {
-  local through="" threshold="" tick=0 fix fixes="" cause valid pending today from report
+  local through="" threshold="" tick=0 fix fixes="" cause valid today from report
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --through) hq__stp_need "$#" --through; through="$2"; hq__stp_check_day --through "$through"; shift 2 ;;
@@ -537,19 +559,22 @@ hq__stp_review() {
   done
   [ -z "$fixes" ] || [ "$tick" -eq 1 ] || hq_die_validation "stoppage review: --fix requires --tick"
   hq_jq_find || hq_die_error "stoppage review: jq not found"
-  # A pending local operation can change this review. Keep it private and untouched.
-  hq__stp_kept_files pending
-  [ -z "$pending" ] || hq_die_error "stoppage review: local operations await a successful stoppage flush"
+  hq__stp_review_queue_clear
   today=$(TZ="$(hq_desk_tz)" date +%Y-%m-%d) || hq_die_error "stoppage review: cannot read the clock"
   # Use midnight UTC as arithmetic on ISO calendar dates; daylight-saving transitions
   # never remove or duplicate a day. The current date above is on the Desk's clock.
   if [ -z "$through" ]; then
     through=$(hq_jq -nr --arg d "$today" '(($d+"T00:00:00Z"|fromdateiso8601)-86400)|strftime("%Y-%m-%d")') || hq_die_error "stoppage review: cannot compute the end date"
   fi
+  [[ "$through" > "2000-01-06" ]] || hq_die_validation "stoppage review: the first complete seven-day period ends on 2000-01-07"
   [[ "$through" < "$today" ]] || hq_die_validation "stoppage review: --through must be a completed calendar day"
   from=$(hq_jq -nr --arg d "$through" '(($d+"T00:00:00Z"|fromdateiso8601)-6*86400)|strftime("%Y-%m-%d")') || hq_die_error "stoppage review: cannot compute the start date"
   hq_mktemp report
   hq__stp_list read --from "$from" --to "$through" --json > "$report" || return $?
+  hq__stp_verify_review_fixes "$fixes"
+  # Recheck after the database snapshot and any issue lookups. A concurrent
+  # writer might have queued an operation while either of those reads ran.
+  hq__stp_review_queue_clear
   if [ "$tick" -eq 0 ]; then
     hq_jq -r -f "$HQ_BIN_DIR/lib/stoppages-text.jq" "$report" || return 1
   fi

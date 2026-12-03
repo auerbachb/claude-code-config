@@ -178,7 +178,20 @@ else
 fi
 DATE
 chmod +x "$TMP/calendar/date"
-review() { PATH="$TMP/calendar:$PATH" hq stoppage review "$@"; }
+cat > "$TMP/calendar/gh" <<'GH'
+#!/usr/bin/env bash
+set -eu
+[ -z "${HUMAN_QUEUE_DATABASE_URL:-}" ] || exit 3
+[[ "$*" == "issue view "*" --repo auerbachb/claude-code-config --json url --jq .url" ]] || exit 3
+if [ -n "${CREATE_PENDING:-}" ]; then printf '%s\n' pending > "$CREATE_PENDING"; fi
+case "$3" in
+  13) printf '%s\n' https://github.com/auerbachb/claude-code-config/issues/13 ;;
+  14) printf '%s\n' https://github.com/auerbachb/claude-code-config/pull/14 ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$TMP/calendar/gh"
+review() { HUMAN_QUEUE_GH="$TMP/calendar/gh" PATH="$TMP/calendar:$PATH" hq stoppage review "$@"; }
 hq stoppage record --thread weekly-private --repo acme/private --cause crash --evidence "private evidence" --at 2026-11-13T09:00:00Z
 hq stoppage resume --thread weekly-private --at 2026-11-13T09:10:00Z
 review --through 2026-11-14 --threshold-hours 3
@@ -198,7 +211,18 @@ review --through 2025-01-07 --tick
 check "empty seven-day period has a zero-only tick" "$RC:$OUT" "0:- [x] 2025-01-01 to 2025-01-07 reviewed · 0 entries"
 review --through 2025-01-07 --tick --fix 'crash=https://elsewhere.invalid/7'
 check "nonlocal fix reference rejected" "$RC:$OUT" "4:"
+review --through 2000-01-06 --tick
+check "partial range before the store's earliest day is rejected" "$RC:$OUT" "4:"
+review --through 2000-01-07 --tick
+check "first complete seven-day period is supported" "$RC:$OUT" "0:- [x] 2000-01-01 to 2000-01-07 reviewed · 0 entries"
+review --through 2026-11-14 --tick --fix 'crash=#14'
+check "a pull request is not counted as a fix issue" "$RC:$OUT" "4:"
+review --through 2026-11-14 --tick --fix 'crash=#999'
+check "a missing or unreadable fix issue prevents the tick" "$RC:$OUT" "7:"
 mkdir -p "$KEEP"
+CREATE_PENDING="$KEEP/1112.json" review --through 2026-11-14 --tick --fix 'crash=#13'
+check "operation queued during the review prevents a stale tick" "$RC:$OUT" "1:"
+rm -f "$KEEP/1112.json"
 printf '%s\n' 'deliberately not a queued operation' > "$KEEP/1111.json"
 review --through 2025-01-07 --tick
 check "an incomplete local queue prevents a misleading public tick" "$RC:$OUT" "1:"

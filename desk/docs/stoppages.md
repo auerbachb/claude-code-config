@@ -155,7 +155,7 @@ locally queued operations alone. If it reports pending operations, run the ordin
 
 For each flagged cause, use the issue maker to find an existing fix in this repository or file a fix
 with the operator’s approval. Keep the evidence, thread names, and other repository names private.
-Run the same review with `--tick --fix 'CAUSE=#N'` for each flagged cause. With no flagged causes,
+Run the same review with `--tick --fix 'CAUSE=#N'` for each flagged cause. The preview verifies the issue numbers in the tracker repository through a read-only GitHub lookup. No cause or evidence goes into that lookup. With no flagged causes,
 `--tick` alone works. Its one line contains the week, count and local fix numbers only; an empty week
 has a count of zero. For a real review, check the standing tracker (#2297) for that week. Show the operator the proposed line and post it once they approve it. Keep the tracker open.
 The command previews the line without posting or changing the tracker.
