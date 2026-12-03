@@ -48,14 +48,15 @@
 # setting decides when the step-1 request may post (review-request-gate.sh,
 # plus the required-context check here). after-ci, the default, waits for this
 # HEAD's checks to finish green; on-push keeps the old timing; never holds
-# the request. The first request for a HEAD is claimed on
-# that HEAD by compare-and-set before it posts (a failed post gives the claim
-# back); under after-ci the legacy cadence then posts no second request for
-# that HEAD. In the legacy path the first request for a HEAD may post while
-# the complexity cadence is not yet due. When review-availability.sh says no
-# free reviewer can answer inside the no-review-override window (and that
-# override is on), the request is skipped, and the skip is recorded for the
-# HEAD on a path that would otherwise have posted. A held request reports
+# the request. The rest of this paragraph applies under after-ci only: on-push
+# has no CI wait, no per-HEAD claim and no availability check. Under after-ci the first request for a HEAD is claimed
+# on that HEAD by compare-and-set before it posts (a failed post gives the
+# claim back), and the legacy cadence then posts no second request for that
+# HEAD. In the legacy path that first request may post while the complexity
+# cadence is not yet due. When review-availability.sh says no free reviewer
+# can answer inside the no-review-override window (and that override is on),
+# the request is skipped, and the skip is recorded for the HEAD on a path that
+# would otherwise have posted. A held request reports
 # `review_request_<reason>`.
 #
 # Config: `.claude/pm-config.md` section **Complexity triggers** (see template in repo).
