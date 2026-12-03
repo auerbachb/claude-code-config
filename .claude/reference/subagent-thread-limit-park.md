@@ -161,10 +161,9 @@ never a replacement for it.
 
 ## 2. Claim the park before shutting anything down
 
-Order matters, and it is 2D.7's order rather than 2D.6's: **claim, then stop**.
-A lost race costs nothing when the claim comes first, whereas stopping the
-board first and then losing leaves a stopped board with no park record and no
-wake. The account is already refusing work, so there is nothing to land and
+Order matters, and it is 2D.7's order rather than 2D.6's: **claim, then stop**
+(why a claim-first lost race costs nothing: `../skills/pm/modules/day-park-preemptive.md`
+§2D.7, Step 1). The account is already refusing work, so there is nothing to land and
 nothing is lost by claiming immediately.
 
 Read the thrash counter before the claim — the claim carries it — and fail

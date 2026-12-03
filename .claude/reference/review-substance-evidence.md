@@ -206,6 +206,12 @@ suppressed by `external_evidence_on_head` — in the reported trace the
 suppressing evidence *was* the marker comment — and an unparseable or HEAD-less
 payload degrades to the pre-#1365 verdict rather than blocking.
 
+The shape behind it: CodeAnt posts an `APPROVED` *before* its analysis of that
+commit runs and delivers its real verdict afterwards as a separate `COMMENTED`
+review — every approval on still-point PR #676 predated its own run start, by
+27 s to 6 m 54 s. The check is scoped to *structured* markers, so the
+prose-marker heuristic and every #875/#876 shape are untouched.
+
 **A row whose timestamps are not timestamps is unusable, not merely blank**
 (CodeRabbit review of PR #1635). Every compare here is lexicographic, so garbage
 does not fail — it *sorts*: `started: "zz"` canonicalised to `"zzZ"`, which every

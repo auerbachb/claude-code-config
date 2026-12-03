@@ -90,9 +90,9 @@ the last five are `null` on providers with no such notion, so `--json` has ONE s
 whatever produced it. A figure this reader could not obtain is `null`, never `0`: a
 zero would read as "no usage yet", which is the opposite of "we don't know".
 
-The table's third column shows the **pool** where a provider has pools and the window
-otherwise. A Cursor account contributes two rows for one window, so printing the window
-there would render them as two identical lines differing only in a percentage.
+The table's third-column rule (pool, else window) is stated in `../skills/quotas/SKILL.md`
+§Step 3 — Read the table. Why not always the window: a Cursor account's two pool rows share
+one window, so they would print as two lines differing only in a percentage.
 
 Providers add fields through `emit_row`'s optional 11th argument — a JSON object merged
 over the base row — rather than a second renderer. That is how the Cursor pools landed,
