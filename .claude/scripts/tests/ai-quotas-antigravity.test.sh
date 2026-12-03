@@ -126,7 +126,9 @@ setup_refuses() { # <name> <setup args...>
   local name="$1" out
   shift
   if out="$(bash "$SCRIPTS/ai-quotas-setup.sh" "$@" 2>&1)"; then fail "setup $name must refuse antigravity"; fi
-  [[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == 1 ]] || { printf '%s\n' "$out" >&2; fail "setup $name refuses in one line"; }
+  # The refusal is on stderr, so the streams stay merged; bash's own load-time
+  # "<file>: fork: retry: ..." warning is not the script's output and is not counted (#2524).
+  [[ "$(printf '%s\n' "$out" | grep -v ': fork: retry: ' | wc -l | tr -d ' ')" == 1 ]] || { printf '%s\n' "$out" >&2; fail "setup $name refuses in one line"; }
   grep -Eiq 'antigravity' <<<"$out" || fail "setup $name refusal names antigravity"
 }
 list_out="$(bash "$SCRIPTS/ai-quotas-setup.sh" list 2>&1)"
