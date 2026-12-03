@@ -41,11 +41,21 @@ async function check() {
   const current = ++epoch;
   if (document.hidden) { area.hidden = true; return; }
   try {
-    const response = await fetch('state', {cache:'no-store'});
+    const response = await fetch('./', {cache:'no-store'});
     if (!response.ok) throw Error();
-    const state = await response.json();
-    if (current !== epoch || document.hidden) return;
-    if (state.generation !== area.dataset.generation) { location.replace('./'); return; }
+    const fresh = new DOMParser().parseFromString(await response.text(), 'text/html')
+                                 .getElementById('questions');
+    if (!fresh || current !== epoch || document.hidden) return;
+    const sameVisit = fresh.dataset.generation === area.dataset.generation;
+    const previous = new Map(Array.from(area.querySelectorAll('article'), card => [card.dataset.question, card]));
+    const desired = Array.from(fresh.children, card => sameVisit && previous.get(card.dataset.question) || card);
+    // Only remove stale or moved cards. A surviving form keeps focus, typed text and selection.
+    const retained = new Set(desired);
+    for (const child of [...area.children]) if (!retained.has(child)) child.remove();
+    desired.forEach((card, index) => {
+      if (area.children[index] !== card) area.insertBefore(card, area.children[index] || null);
+    });
+    area.dataset.generation = fresh.dataset.generation;
     area.hidden = false;
   } catch (_) {
     if (current === epoch) area.hidden = true;
@@ -164,7 +174,8 @@ def menu(row, gen, csrf):
         choices.append('<label><input required type="radio" name="choice" value="%s"> %s%s</label>' %
                        (choice_id(label), html.escape(unmarked(label) if tagged else label), tag))
     return "".join([
-        "<article><small>", html.escape(row["repo"]), " · ", html.escape(row["id"]), "</small><h2>",
+        '<article data-question="' + choice_id(json.dumps([row["repo"], row["id"]])) + '"><small>',
+        html.escape(row["repo"]), " · ", html.escape(row["id"]), "</small><h2>",
         html.escape(row.get("question") or "Question not recorded (recording defect)."), "</h2><dl>",
         "".join(details), '</dl><form method="post" action="act">', hidden("csrf", csrf),
         hidden("generation", gen), hidden("repo", row["repo"]), hidden("id", row["id"]),
@@ -238,7 +249,7 @@ class Page(ThreadingHTTPServer):
                 return
             choice = form.get("choice", "")
             if choice == "other":
-                text = form.get("other", "")
+                text = form.get("other", "").replace("\r\n", "\n").replace("\r", "\n")
                 if not text.strip() or len(text) > 4000 or "\x00" in text:
                     raise PageError(400, "Enter an answer of up to 4,000 characters.")
             else:
@@ -281,8 +292,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_content(200, "text/plain", "saved-question-page-v1")
             if route == "watch.js":
                 return self.send_content(200, "text/javascript", WATCH)
-            if route == "state":
-                return self.send_content(200, "application/json", json.dumps({"generation": srv.gate()}))
             if route == "":
                 return self.send_content(200, "text/html", srv.view())
         elif route == "act":

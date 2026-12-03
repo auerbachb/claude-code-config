@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 BIN = Path(__file__).resolve().parent
 SCRIPTS = BIN.parents[1] / ".claude" / "scripts"
 STATE = Path.home() / ".claude" / "session-state.json"
-ENDPOINT = Path(os.getenv("UNATTENDED_DIR", str(STATE.parent / "unattended"))) / "menu-page.json"
+ENDPOINT = Path(os.getenv("UNATTENDED_DIR") or STATE.parent / "unattended") / "menu-page.json"
 NEW_YORK = ZoneInfo("America/New_York")
 
 

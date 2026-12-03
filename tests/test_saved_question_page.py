@@ -87,6 +87,11 @@ class TestSavedQuestionPage(unittest.TestCase):
         self.assertEqual(self.records("org__second")[0]["answer"], other)
         self.assertNotIn("Which", self.request()[1])
 
+    def test_browser_line_break_at_other_limit(self):
+        answer = "x" * 3999 + "\r\n"
+        self.assertEqual(self.request("act", dict(self.form, choice="other", other=answer))[0], 303)
+        self.assertEqual(self.records("org__first")[0]["answer"], "x" * 3999 + "\n")
+
     def test_stored_recommendation_marker_is_shown_once_and_answered_verbatim(self):
         self.seed("org/first", "Delivery?", ["Weekly", "Daily (Recommended)"], "Daily")
         body = self.request()[1]
@@ -107,7 +112,7 @@ class TestSavedQuestionPage(unittest.TestCase):
         self.assertIn("Legacy question", body)
         self.assertEqual(self.request("act", self.form)[0], 409)
         self.gen = ""
-        self.assertEqual(json.loads(self.request("state")[1]), {"generation":""})
+        self.assertIn('data-generation=""', self.request()[1])
         self.assertNotIn("<form ", self.request()[1])
         self.assertEqual(self.request("act", self.form)[0], 409)
         self.gen = "next-return"
