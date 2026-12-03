@@ -155,6 +155,16 @@ class InstalledDashboards(unittest.TestCase):
         self.assertEqual(row["open_now"]["items"], [])
         self.assertTrue(result["complete"])
 
+    def test_standup_fractional_boundaries(self):
+        window = "2020-07-07T12:59:59Z..2020-07-07T13:00:01Z"
+        bounds = ("2020-07-07T12:59:59.900Z", "2020-07-07T13:00:00.750Z")
+        closed = [{"number": n, "closedAt": stamp} for n, stamp in enumerate(
+            (bounds[0], "2020-07-07T13:00:00.125Z", bounds[1], "2020-07-07T13:00:00.751Z"))]
+        steps = [gh(["repo", "view"], REPO), gh(["pr", "list"], [], ["merged:" + window]),
+                 gh(["issue", "list"], closed, ["closed:" + window]), gh(["pr", "list"], [])]
+        report = self.invoke("standup", steps, "--since", bounds[0], "--until", bounds[1])
+        self.assertEqual([item["number"] for item in report["repositories"][0]["closed"]["items"]], [1, 2])
+
     def test_standup_partial_sources_cutoff_and_scope(self):
         explicit = ["--repo", "org/project", "--since", "2020-07-01", "--until", "2020-07-07T13:00:00Z"]
         h = historical_pr(stamp="2020-07-02T14:00:00Z")

@@ -65,7 +65,11 @@ def read_history(repo, start, end, zone):
     def iso(t):
         return t.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
-    interval = f"{iso(start)}..{iso(end)}"
+    # GitHub search accepts whole seconds. Round outward before the exact local filter.
+    search_end = end.astimezone(dt.timezone.utc)
+    if search_end.microsecond:
+        search_end += dt.timedelta(microseconds=1_000_000 - search_end.microsecond)
+    interval = f"{iso(start)}..{iso(search_end)}"
     sections = {}
     for key, command, state, field in (("merged", "pr", "merged", "mergedAt"),
                                       ("closed", "issue", "closed", "closedAt"),
