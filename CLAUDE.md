@@ -36,7 +36,7 @@ Whenever referencing a GitHub number in human-facing prose, you **must** prefix 
 
 ## ALWAYS USE A WORKTREE
 
-**At the start of every session, before doing anything else, sync local `main` and enter the correct worktree. The `stale-worktree-warn.sh` hook warns when the branch doesn't match the task issue.**
+**Before editing files, identify or create and claim the issue, sync local `main` and enter its worktree. The `stale-worktree-warn.sh` hook warns when the branch doesn't match the task issue.**
 
 1. **Pull remote main into local main, quarantining dirty state first** — resolve the root repo with `.claude/scripts/repo-root.sh` (abort if it does not resolve), run `.claude/scripts/dirty-main-guard.sh --check` and `--quarantine` on a dirty report, then `git -C "$ROOT_REPO" pull origin main --ff-only`. Name any `quarantined: recovery/dirty-main-*` branch to the user. If the pull fails, tell the user — never force-pull or reset. Guard contract: `main-hygiene.md`.
 2. **Create a worktree** via the `EnterWorktree` tool for isolated work. The branch must include the issue number (`issue-N-*`).
@@ -53,7 +53,7 @@ Whenever referencing a GitHub number in human-facing prose, you **must** prefix 
 
 The workflow is fully autonomous. At every phase transition — local review, push, PR creation, polling, feedback processing, subagent spawning — **proceed immediately without asking the user.** See `subagent-orchestration.md` "Phase Transition Autonomy" for the complete table.
 
-**The ONLY action that requires user permission:**
+**Within the authorized thread scope, request permission for:**
 - Respawning a failed subagent
 
 **Monitoring is never a permission-gated action — babysitting an in-flight PR is the default, never a question.** Arm the watch when a PR is open; never present a "watch it or not?" menu. CR timeout routes autonomously through the escalation chain (`cr-github-review.md`). Use existing skills (`/babysit-pr`, `/pr-monitor-and-manage`). When gate + AC pass, auto-dispatch `/wrap` (see "PR MERGE AUTHORIZATION" above).
