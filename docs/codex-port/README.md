@@ -19,7 +19,7 @@ If access is unavailable, the reports identify the missing evidence.
 | `$pr-status` | Open PRs with current head, checks, unresolved discussions and evidence gaps. Requires GitHub read access. |
 | `$receiving-code-review` followed by a finding | Assessment against the current code and a proposed response. |
 | `$markdown-audit` followed by a file or directory | Located findings from a read-only audit of the selected checkout. |
-| `$standup` | Activity by the selected GitHub user since the preceding workday. |
+| `$standup` | Merged PRs and closed issues in the selected repositories since the preceding workday, plus the signed-in user’s currently open PRs. |
 | `$tldr` | A recap of the visible conversation, including pending decisions. |
 
 **Optional personal install.** Run `./setup-codex.sh --plan` to preview paths,
