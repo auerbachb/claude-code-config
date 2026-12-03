@@ -373,7 +373,7 @@ names the ceiling. Raising the wrong knob leaves the run killed at exactly the s
 
 ## Coverage enum — mapping failure states
 
-`cr-local-review.md` defines coverage as `both | cr-only | codeant-only | none`. A CLI contributes to coverage **only** when it produced a verified-successful clean pass. Failures map as:
+Record verified clean coverage before pushing. The labels are `both | cr-only | codeant-only | none`. With neither CLI available, `none` records self-review alone. The merge gate is independent. A CLI contributes to coverage **only** when it produced a verified-successful clean pass. Failures map as:
 
 | Failure state | Coverage contribution |
 |---|---|

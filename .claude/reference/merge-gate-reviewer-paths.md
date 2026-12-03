@@ -61,16 +61,19 @@ Applies when neither BugBot nor Greptile was triggered (`merge-gate.sh` reviewer
 - **SHA freshness:** stale approvals do not count (wrong `commit_id`); re-trigger `@coderabbitai full review` or `@codeant-ai review` for the bot that must refresh, subject to the rate cap, and keep polling.
 - **Retraction:** a newer same-SHA `CHANGES_REQUESTED` from the **same** bot retracts that bot's earlier `APPROVED` until findings are fixed, pushed, and re-approved (same rule as legacy CR-only, evaluated per bot).
 - **Stale bot `CHANGES_REQUESTED`:** A bot review with `state: CHANGES_REQUESTED` but `commit_id` **not** equal to the current PR head is obsolete after you push fixes. **`/fixpr` dismisses these** via `.claude/scripts/dismiss-stale-bot-changes.sh` after every push (bots only — never humans). If `merge-gate.sh` or GitHub still shows `reviewDecision: CHANGES_REQUESTED` because of leftover bot reviews on old SHAs, **dismiss those reviews** (automation or GitHub UI) rather than treating it as a human change request. Human-authored `CHANGES_REQUESTED` on the current HEAD still blocks until addressed or withdrawn by that reviewer.
+- CodeAnt or CodeRabbit in PR history routes to the CR path. Cursor-only history routes to BugBot (`reviewer-of.sh`). A hollow approval carries no substantive footprint, predates the bot's run, follows a capability failure, or names another SHA. Check `review_evidence` and the CodeAnt exceptions below.
 - **Not approvals:**
   - The "Actions performed — Full review triggered" ack comment (review started, not finished).
   - "0 unresolved threads right now" without an APPROVED review on the current SHA.
   - Absence of findings in the first N minutes after triggering (CR can run slowly or time out).
   - CR check-run `status: "completed"` without an accompanying APPROVED review object on the current SHA.
-- **Re-trigger policy:** after 12 min without approval, re-trigger `@coderabbitai full review` up to 2 times on the same SHA, capped at 2 explicit triggers/PR/hour. Rate-limit signals override the timeout. After 2 failed re-triggers on one SHA, fall back BugBot → Greptile → self-review.
+- **Re-trigger policy:** after 12 min without approval, re-trigger `@coderabbitai full review` up to 2 times on the same SHA, capped at 2 explicit triggers/PR/hour. Rate-limit signals override the timeout. After the free retries, follow the escalation gate in `cr-github-review.md`. Paid review requires owner approval in chat.
 
 ## CodeAnt on the CR path
 
 `codeant-ai[bot]`; parallel to CR — see `cr-github-review.md`.
+
+A CodeAnt subscription or author-license refusal alone does not block the gate.
 
 - **Applies** when CodeAnt has review/comment on current HEAD **or** a CodeAnt check-run on that commit.
 - **Clean:** `APPROVED` on HEAD **or** completed CodeAnt check with `conclusion: success` — read from the deduped list, so a superseded CodeAnt success no longer counts as clean when a newer CodeAnt run failed (#675).
