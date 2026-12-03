@@ -21,7 +21,7 @@ Each row was checked against that commit's own `git show --numstat` and `git sho
 | #2238 | 2026-11-11 | 5 | Header (`--shard`, `--list`); serial group (pointer to `hook-test-serial-group.md`); arguments; shard argument (new); discovery (pool and serial lists); round-robin split (new); `--list` (new) | Split the macOS full run across two shards (Issue #2207) | +98/-1 | 658 / 4,142 |
 | #2249 | 2026-11-11 | 5 | Header (`--timing-file`, weights); arguments (`--timing-file`, empty-path check); selection read (timing-file path); weighted split (replaced round-robin); timing-file export (new) | Balance shards by weight, export timings, split the Linux full run (Issue #2207) | +107/-17 | 748 / 4,966 |
 
-The figures below are from `origin/main` at `ecdc3597`, before this change, measured with `sed -n <range>p | wc -l -w`. The remaining three lines are `set -uo pipefail`, `shopt -s nullglob` and a blank line.
+The figures below are from `origin/main` at `ecdc3597`, before this change, measured with `sed -n <range>p | wc -l -w`. The remaining 14 lines are `set -uo pipefail`, `shopt -s nullglob` and the 12 blank lines between sections.
 
 | Section | Lines | Lines / words | Counted PRs that touched it |
 |---|---|---|---|
