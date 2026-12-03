@@ -12,7 +12,8 @@
 #
 # WHAT IT DOES
 #   Reads `unreviewed-merge-ledger.sh list --pending` for the repo checked out
-#   at --repo-dir (rows the no-review override logged), oldest merge first.
+#   at --repo-dir (rows the no-review override logged), fewest failed
+#   attempts first, then oldest merge.
 #   For each row it reviews the MERGED diff — merge commit vs its first parent —
 #   in a throwaway detached worktree (git hooks disabled), with the local
 #   CodeRabbit / CodeAnt CLIs through local-review.sh. Real bugs (severity
@@ -66,8 +67,9 @@
 #   (~/.claude/backfill-range-marker.json, override BACKFILL_RANGE_MARKER)
 #   in stretches bounded by distinct changed-file count per reviewer
 #   (CodeAnt 15, CodeRabbit 150; see the reference doc). Each stretch is one
-#   committed-range review; the marker advances only after a verified run
-#   whose findings were parsed and filed. Free reviewers only; no PR is
+#   committed-range review; a reviewed stretch advances the marker only after
+#   a verified run whose findings were parsed and filed (the uncovered and
+#   net-empty cases below advance it with no review). Free reviewers only; no PR is
 #   opened, labelled or commented on, and the per-PR ledger is not read.
 #   --from SHA sets the start on a first run (no marker yet); without it the
 #   start is the parent of the oldest first-parent commit within
@@ -76,7 +78,8 @@
 #   A single commit over EVERY channel's hard cap (150 files) is never sent to
 #   a reviewer: it is recorded in the marker's repos[<repo>].uncovered list and
 #   the marker moves past it in the same atomic write. That is the only case
-#   where the marker passes code no reviewer saw; a lowered bound yields
+#   where the marker passes code no reviewer saw that is still on main. A
+#   commit over a lowered bound alone is reviewed alone, in full.
 #   A stretch is always covered in full: the reviewer is only ever handed a
 #   stretch within its own hard cap, so no range record is partial.
 #   A net-empty stretch (zero changed files, e.g. a change and its revert) is
