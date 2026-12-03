@@ -380,12 +380,11 @@ proceeding on an unexplained empty.
 
    ```bash
    # Same `|| VAR=$?` form, and for the same reason as --extract above.
-   TICK_AT=$(date -u +%FT%TZ)
    TICK_EXIT=0
    # Example: indexes 0, 2, 3 passed
    run_script ac-checkboxes.sh {{PR_NUMBER}} --tick "0,2,3" || TICK_EXIT=$?
-   # Or: every unchecked item passed
-   run_script ac-checkboxes.sh {{PR_NUMBER}} --all-pass || TICK_EXIT=$?
+   # When every unchecked item passed, use --all-pass in place of --tick above.
+   TICK_AT=$(date -u +%FT%TZ)
    ```
 
 4. If any item fails verification: `OUTCOME: blocked` — report which items failed and why. Do NOT tick failing items.
