@@ -526,6 +526,10 @@ has "the hook names PushNotification" "$ctx" "PushNotification"
 has "the hook names the parked step" "$ctx" "U-1"
 has "the hook says not to end the window" "$ctx" "Do not run presence.sh return"
 check "the hook claimed the push" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" due
+checkin_claim() { jq -r '.presence.checkin.claim // empty' "$HOME/.claude/session-state.json"; }
+first_claim=$(checkin_claim)
+[ -n "$first_claim" ] && ok "hook stores a delivery claim" || bad "missing first check-in claim"
+has "hook gives the sender the exact claim" "$ctx" "--claim $first_claim"
 ctx2=$(hook_ctx "$day_mid")
 lacks "a second hook does not send another push" "$ctx2" "one push for the parked steps"
 rc=0; out=$(cd "$REPO" && PRESENCE_NOW="$day_mid" "$PRESENCE" checkin 2>"$tmp/err") || rc=$?
@@ -533,13 +537,13 @@ check "check-in after the claim is silent" "$rc:$out" "0:"
 (cd "$REPO" && "$UNATT" answer "$qid" --answer "Use the staging database" --by operator >/dev/null)
 P $owner1 status --json
 check "answering the push leaves him away" "$(field .state)" away
-rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result sent 2>"$tmp/err") || rc=$?
+rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result sent --claim "$first_claim" 2>"$tmp/err") || rc=$?
 check "check-in recorded sent" "$rc" 0
 has "sent line" "$out" "recorded: sent"
 P $owner1 status --json
 check "recording the push leaves him away" "$(field .state)" away
 check "check-in status is sent" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" sent
-rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result sent 2>"$tmp/err") || rc=$?
+rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result sent --claim "$first_claim" 2>"$tmp/err") || rc=$?
 check "a second result is refused" "$rc" 1
 
 away_for $((day_mid - 18000)) 10h
@@ -552,11 +556,55 @@ case "$(cat "$tmp/c1")" in *PushNotification*) p1=1 ;; esac
 case "$(cat "$tmp/c2")" in *PushNotification*) p2=1 ;; esac
 check "two watchers: exactly one push" "$((p1 + p2))" 1
 check "two watchers: status due" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" due
-rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result missed --reason "tool unavailable" 2>"$tmp/err") || rc=$?
+second_claim=$(checkin_claim)
+if [ -n "$second_claim" ] && [ "$second_claim" != "$first_claim" ]; then ok "redeclaring in the same second gets a new delivery claim"; else bad "new window reused its claim"; fi
+for late_result in sent missed; do
+  rc=0
+  late_args=("$late_result" --claim "$first_claim")
+  if [ "$late_result" = missed ]; then late_args+=(--reason "from previous window"); fi
+  (cd "$REPO" && "$PRESENCE" checkin-result "${late_args[@]}") >"$tmp/late" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] && ok "late $late_result is refused" || bad "accepted late $late_result"
+  check "late $late_result leaves the replacement due" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" due
+done
+rc=0; out=$(cd "$REPO" && "$PRESENCE" checkin-result missed --claim "$second_claim" --reason "tool unavailable" 2>"$tmp/err") || rc=$?
 check "a missed push is recorded" "$rc" 0
 check "missed status" "$(jq -r '.presence.checkin.status' "$HOME/.claude/session-state.json")" missed
 P $owner1 status --json
 check "a missed push leaves him away" "$(field .state)" away
+
+# A newer unattended period can keep effective status away after the original presence period.
+window_start=$((day_mid - 18000))
+window_end=$((day_mid + 18000))
+away_for "$window_start" 10h
+for moment in "$window_end" "$((window_end + 60))"; do
+  rc=0; out=$(cd "$REPO" && PRESENCE_NOW="$moment" "$PRESENCE" checkin) || rc=$?
+  check "check-in silent at or after the exact end ($moment)" "$rc:$out" "0:"
+done
+"$STATE" --set ".unattended={\"active\":true,\"since_epoch\":$((window_end - 60)),\"until_epoch\":$((window_end + 3600))}" >/dev/null
+rc=0; out=$(cd "$REPO" && PRESENCE_NOW=$((window_end + 60)) "$PRESENCE" checkin) || rc=$?
+check "a newer unattended period cannot extend the old check-in" "$rc:$out" "0:"
+
+# Replace the declaration while the checker is outside the state lock reading saved questions.
+# Both declarations start in the same second, so comparing only declared_epoch would miss it.
+away_for "$window_start" 10h
+previous_window=$(jq -r '.presence.checkin_window' "$HOME/.claude/session-state.json")
+cat > "$tmp/replace-on-list" <<'REPLACE'
+#!/usr/bin/env bash
+set -eu
+PRESENCE_NOW="$WINDOW_START" PRESENCE_UNATTENDED_SH="$REAL_UNATTENDED" "$REAL_PRESENCE" set away --by operator-message --for 10h >/dev/null
+exec "$REAL_UNATTENDED" "$@"
+REPLACE
+chmod +x "$tmp/replace-on-list"
+rc=0; out=$(cd "$REPO" && WINDOW_START="$window_start" REAL_UNATTENDED="$UNATT" REAL_PRESENCE="$PRESENCE" \
+  PRESENCE_NOW="$day_mid" PRESENCE_UNATTENDED_SH="$tmp/replace-on-list" "$PRESENCE" checkin) || rc=$?
+lacks "a replaced window cannot publish its push" "$out" "PushNotification"
+current_window=$(jq -r '.presence.checkin_window' "$HOME/.claude/session-state.json")
+if [ -n "$current_window" ] && [ "$current_window" != "$previous_window" ]; then
+  ok "otherwise identical window was replaced during the list"
+else
+  bad "list callback did not replace the window"
+fi
+check "older check-in left the replacement unclaimed" "$(checkin_claim)" ""
 
 printf '== skill text: an "I'"'"'ll do it later" answer becomes a human task (issue #2562)\n'
 pskill=$(tr '\n' ' ' < "$root/.claude/skills/presence/SKILL.md" | tr -s ' ')

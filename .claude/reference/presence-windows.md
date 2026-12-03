@@ -293,10 +293,10 @@ midpoint before 08:00 or from 20:00 on is not daytime. An away window set with `
 `set away` prints a persistent Monitor that sleeps until the midpoint, then runs `presence.sh
 checkin`. A Monitor can end after about 30 minutes. The prompt hook runs `checkin` whenever the
 window is still live, so a lost watch is noticed on the next prompt instead of never. `checkin`
-is silent before the midpoint. At the midpoint it lists saved questions that are still open. None
+is silent before the midpoint and from the end of that presence window onward, even when a newer unattended period keeps him away. At the midpoint it lists saved questions that are still open. None
 open: one line, no push, and that declaration does not ask again. Some open: it claims the push
-once and prints the `PushNotification` text. The thread records `checkin-result sent` or
-`missed --reason`. A reply is `unattended.sh answer` and does not run `presence.sh return`.
+once and prints the `PushNotification` text with its delivery claim. The thread uses that same claim for
+`checkin-result sent --claim <claim>` or `checkin-result missed --claim <claim> --reason "<why>"`. A delayed result cannot mark a later window. A reply is `unattended.sh answer` and does not run `presence.sh return`.
 
 ## Left out (later increments)
 

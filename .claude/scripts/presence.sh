@@ -63,7 +63,7 @@
 #                                   inclusive, PRESENCE_DAY_END exclusive; default 8 and 20). Overnight
 #                                   (--rest-of-day) and open-ended windows never qualify. One push: a
 #                                   second call prints nothing. Nothing parked: one line, no push.
-#   presence.sh checkin-result sent|missed --reason TEXT
+#   presence.sh checkin-result sent|missed --claim TOKEN [--reason TEXT]
 #                                   record the PushNotification outcome for the due check-in. missed
 #                                   needs --reason. Does not end the away window.
 #   presence.sh afk-parse --by <source> [--] <text>   read "afk" phrasing (issue #2418); pure, writes nothing.
@@ -359,6 +359,9 @@ cmd_set() {
     fi
   fi
 
+  # Two operator declarations can land during one clock second with identical fields.
+  local checkin_window=null
+  [ "$kind" != timed ] || checkin_window="away-$n-$$-$RANDOM-$RANDOM"
   local sets
   sets=(--set ".presence.state=$([ "$want" = away ] && echo away || echo here)"
         --set ".presence.until_epoch=$until_json"
@@ -368,6 +371,7 @@ cmd_set() {
         --set ".presence.dismissed_until=null"
         --set ".presence.return=null"
         --set ".presence.window_kind=$kind"
+        --set ".presence.checkin_window=$checkin_window"
         --set ".presence.checkin=null")
   # A closing window remembers whose /leave-by deadline it follows, so a later evaluation can
   # compare it with that record (reconcile_closing); every other declaration forgets it.
@@ -541,7 +545,7 @@ print_checkin_watch() { # DECLARED UNTIL KIND
 parked_summary() {
   local raw joined
   raw=$("$UNATTENDED_SH" list --all --json 2>/dev/null) || return 1
-  joined=$(printf '%s' "$raw" | "$JQ" -r '
+  joined=$(printf '%s' "$raw" | "$JQ" -er '
     if type != "array" then empty
     else [.[] | select(.status == "open" and (.id | type) == "string")
           | .id
@@ -557,77 +561,61 @@ push_text() { # SUMMARY
 }
 
 cmd_checkin() {
-  local j state lapsed decl until kind mid now_s old status gen parked new text
+  local snapshot decl until mid now_s parked new text hour claim
   [ $# -eq 0 ] || die_usage "checkin takes no arguments"
   [ -f "$STATE_FILE" ] || return 0
-  # `set away` also arms unattended mode at the same epoch, so the shared decision
-  # names source unattended on a tie. The check-in follows the presence record.
-  j=$(effective_json)
-  state=$(printf '%s' "$j" | "$JQ" -r '.state // ""')
-  lapsed=$(printf '%s' "$j" | "$JQ" -r '.lapsed // false')
-  [ "$state" = away ] && [ "$lapsed" != true ] || return 0
-  decl=$("$JQ" -r '.presence.declared_epoch // empty' "$STATE_FILE" 2>/dev/null) || return 0
-  until=$("$JQ" -r '.presence.until_epoch // empty' "$STATE_FILE" 2>/dev/null) || return 0
-  kind=$("$JQ" -r '.presence.window_kind // ""' "$STATE_FILE" 2>/dev/null) || return 0
-  [ "$("$JQ" -r '.presence.state // ""' "$STATE_FILE" 2>/dev/null)" = away ] || return 0
-  [ "$kind" = timed ] || return 0
-  mid=$(checkin_midpoint "$decl" "$until" "$kind") || return 0
-  [ -n "$mid" ] || return 0
   now_s=$(now)
-  case "$now_s" in *[!0-9]*) return 0 ;; esac
-  [ "$now_s" -ge "$mid" ] || return 0
-  old=$("$JQ" -c '.presence.checkin // null' "$STATE_FILE" 2>/dev/null) || return 0
-  status=$(printf '%s' "$old" | "$JQ" -r 'if type == "object" then (.status // "") else "" end' 2>/dev/null) || status=""
-  gen=$(printf '%s' "$old" | "$JQ" -r 'if type == "object" then (.generation // "" | tostring) else "" end' 2>/dev/null) || gen=""
-  if [ "$gen" = "$decl" ] && [ -n "$status" ]; then
-    return 0
-  fi
+  # Keep the exact two records that justified this claim. The state writer checks
+  # them under its lock, including the identity of a same-second redeclaration.
+  snapshot=$("$JQ" -ce -L "$LIB_DIR" --argjson n "$now_s" "$JQ_DECIDE_INCLUDE"'
+    {presence, unattended} | select(.presence.state == "away" and .presence.window_kind == "timed")
+    | select((.presence.until_epoch | type) == "number" and .presence.until_epoch > $n)
+    | select(decide(.presence; .unattended // {}; $n) | .state == "away" and .lapse == null)
+    | select(.presence.checkin == null)' "$STATE_FILE" 2>/dev/null) || return 0
+  decl=$(printf '%s' "$snapshot" | "$JQ" -r '.presence.declared_epoch')
+  until=$(printf '%s' "$snapshot" | "$JQ" -r '.presence.until_epoch')
+  mid=$(checkin_midpoint "$decl" "$until" timed) || return 0
+  [ -n "$mid" ] && [ "$now_s" -ge "$mid" ] || return 0
   parked=$(parked_summary) || {
     printf 'long-away check-in: parked steps could not be read; run %s checkin again\n' "$SELF_Q"
     return 0
   }
-  if [ -z "$parked" ]; then
-    new=$("$JQ" -cn --argjson g "$decl" --argjson m "$mid" \
-      '{generation:$g, status:"skipped", midpoint_epoch:$m, reason:"nothing parked"}') || return 0
-    "$SESSION_STATE_SH" --cas ".presence.checkin=$new" --expect "$old" >/dev/null 2>&1 || return 0
+  # Recovery on a later prompt must still be both daytime and within the window.
+  now_s=$(now)
+  hour=$(local_hour "$now_s") || return 0
+  day_bounds
+  [ "$now_s" -lt "$until" ] && [ "$hour" -ge "$DAY_START" ] && [ "$hour" -lt "$DAY_END" ] || return 0
+  local status=due reason=""
+  if [ -z "$parked" ]; then status=skipped; reason="nothing parked"; fi
+  claim="checkin-$decl-$$-$RANDOM-$RANDOM"
+  new=$("$JQ" -cn --argjson g "$decl" --argjson m "$mid" --arg st "$status" --arg why "$reason" --arg key "$claim" \
+    '{generation:$g, status:$st, midpoint_epoch:$m, reason:$why, claim:$key}') || return 0
+  "$SESSION_STATE_SH" --cas ".presence.checkin=$new" --expect null --expect-root "$snapshot" >/dev/null 2>&1 || return 0
+  if [ "$status" = skipped ]; then
     printf 'long-away check-in: nothing is parked, so no push is sent.\n'
     return 0
   fi
-  new=$("$JQ" -cn --argjson g "$decl" --argjson m "$mid" \
-    '{generation:$g, status:"due", midpoint_epoch:$m, reason:""}') || return 0
-  "$SESSION_STATE_SH" --cas ".presence.checkin=$new" --expect "$old" >/dev/null 2>&1 || return 0
   text=$(push_text "$parked")
-  printf 'long-away check-in due: one push for the parked steps. Call PushNotification with exactly this text, then run %s checkin-result sent (or %s checkin-result missed --reason "<why>"). Do not run presence.sh return. A reply answers those steps and the away window stays: %s\n' \
-    "$SELF_Q" "$SELF_Q" "$text"
+  printf 'long-away check-in due: one push for the parked steps. Call PushNotification with exactly this text, then run %s checkin-result sent --claim %s (or %s checkin-result missed --claim %s --reason "<why>"). Do not run presence.sh return. A reply answers those steps and the away window stays: %s\n' \
+    "$SELF_Q" "$claim" "$SELF_Q" "$claim" "$text"
 }
 
 cmd_checkin_result() {
-  local res="${1-}" reason="" cur decl gen status new
-  case "$res" in
-    sent) shift ;;
-    missed)
-      shift
-      while [ $# -gt 0 ]; do
-        case "$1" in
-          --reason) [ $# -ge 2 ] || die_usage "checkin-result --reason needs a value"; reason=$2; shift 2 ;;
-          *) die_usage "unknown argument to checkin-result: $1" ;;
-        esac
-      done
-      [ -n "$reason" ] || die_usage "checkin-result missed needs --reason"
-      ;;
-    *) die_usage "checkin-result takes sent or missed" ;;
-  esac
-  [ $# -eq 0 ] || die_usage "unknown argument to checkin-result: $1"
-  [ -f "$STATE_FILE" ] || { printf 'presence.sh: no check-in is due\n' >&2; return 1; }
-  cur=$("$JQ" -c '.presence.checkin // null' "$STATE_FILE" 2>/dev/null) || {
-    printf 'presence.sh: cannot read the check-in; nothing written\n' >&2; return 1; }
-  status=$(printf '%s' "$cur" | "$JQ" -r 'if type == "object" then (.status // "") else "" end' 2>/dev/null) || status=""
-  gen=$(printf '%s' "$cur" | "$JQ" -r 'if type == "object" then (.generation // "" | tostring) else "" end' 2>/dev/null) || gen=""
-  decl=$("$JQ" -r '.presence.declared_epoch // "" | tostring' "$STATE_FILE" 2>/dev/null) || decl=""
-  if [ "$status" != due ] || [ -z "$gen" ] || [ "$gen" != "$decl" ]; then
-    printf 'presence.sh: no check-in is due\n' >&2
-    return 1
-  fi
+  local res="${1-}" reason="" claim="" cur new
+  case "$res" in sent|missed) shift ;; *) die_usage "checkin-result takes sent or missed" ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --claim) [ $# -ge 2 ] || die_usage "--claim needs the issued token"; claim=$2; shift 2 ;;
+      --reason) [ $# -ge 2 ] && [ "$res" = missed ] || die_usage "--reason needs a missed result and a value"; reason=$2; shift 2 ;;
+      *) die_usage "unknown argument to checkin-result: $1" ;;
+    esac
+  done
+  [ -n "$claim" ] || die_usage "checkin-result needs --claim"
+  [ "$res" != missed ] || [ -n "$reason" ] || die_usage "checkin-result missed needs --reason"
+  cur=$("$JQ" -ce --arg token "$claim" '
+    .presence | select(.declared_epoch == .checkin.generation) | .checkin
+    | select(.status == "due" and .claim == $token)' "$STATE_FILE" 2>/dev/null) || {
+    printf 'presence.sh: no matching check-in is due\n' >&2; return 1; }
   new=$("$JQ" -cn --argjson cur "$cur" --arg st "$res" --arg why "$reason" \
     '$cur + {status:$st, reason:$why}') || { printf 'presence.sh: cannot record the check-in\n' >&2; return 1; }
   if ! "$SESSION_STATE_SH" --cas ".presence.checkin=$new" --expect "$cur" >/dev/null 2>&1; then

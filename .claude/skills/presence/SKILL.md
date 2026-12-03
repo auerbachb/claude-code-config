@@ -152,8 +152,8 @@ that line too.
 
 - Not yet the midpoint, or nothing parked: do what the line says. Do not call `PushNotification`.
 - A due line: call `PushNotification` once with exactly the text it gives, then
-  `presence.sh checkin-result sent`. If the tool is missing or the call fails,
-  `presence.sh checkin-result missed --reason "<why>"` and say so. A claimed check-in is not sent twice.
+  `presence.sh checkin-result sent --claim <claim>` using the claim in that same due line. If the tool is missing or the call fails,
+  run `presence.sh checkin-result missed --claim <claim> --reason "<why>"` with that claim and say so. A new away window gets its own claim.
 - A reply answers the parked steps (`unattended.sh answer U-<n> --answer … --by operator`). Do not
   run `presence.sh return`. He is still away.
 
