@@ -366,7 +366,8 @@ below `--timeout` is allowed and makes the ceiling dominate, leaving the idle bo
 
 **Reading a `timeout` verdict.** Check `log_path` for `heartbeat` records and a terminal
 `complete`. Both present means the run was working and the bound was too tight for the change
-set — retry with a larger bound rather than counting the CLI as dropped. `relevant_error` says
+set. `cr-local-review.md` §Timeout & fallback owns what happens next: one retry with a larger
+bound before the CLI is dropped; any other timeout drops it. `relevant_error` says
 which one tripped: raise `--timeout` when it names the idle bound, `--max-duration` when it
 names the ceiling. Raising the wrong knob leaves the run killed at exactly the same second.
 
@@ -385,7 +386,7 @@ names the ceiling. Raising the wrong knob leaves the run killed at exactly the s
 | CodeAnt `command not found` / not installed | CodeAnt **not covered** |
 | CodeAnt false-clean (stderr error, stdout `{"issues":[]}`) | CodeAnt **not covered** |
 | CodeAnt only `contentless_findings` left after the flagged-scope review | CodeAnt **not covered** (verified, but never a clean pass) |
-| Either CLI trips a wrapper bound (`failure_mode: timeout`) or errors twice (dropped) | That CLI **not covered** |
+| Either CLI trips a wrapper bound (`failure_mode: timeout`) or errors twice (dropped) | That CLI **not covered** by that run; only a verified clean retry (the timeout retry case above) covers it |
 
 Enforcement ownership stays in `cr-local-review.md`. This table only maps failure appearances to the enum.
 
