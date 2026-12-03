@@ -1168,7 +1168,7 @@ or `due`, or inline when that line is `due`. The payload is
 
 1. `"$LEAVE_RELAY_SH" prove --repo "$REPO_KEY" --generation "$TOKEN"`. Anything but `proved` exits
    silently: write nothing, print nothing.
-2. Run `/pause` for **this session's work only**. Do not run Step 8.5 or 8.6. Those belong to the
+2. Run `/pause --this-thread` for **this session's work only**. Do not run Step 8.5 or 8.6. Those belong to the
    declaring session's `--checkin`. Retiring `.leave` or `.window` here would drop the deadline
    other sessions still have to honour.
 3. On a complete `/pause`, `"$LEAVE_RELAY_SH" complete` for this session and this generation.

@@ -74,7 +74,16 @@ register() {
 }
 
 case "$EVENT" in
-  SessionStart) register; exit 0 ;;
+  SessionStart)
+    register
+    # A session started after a leave declaration has no ceiling tick yet.
+    # Read the actual payload checkout. Ignore inherited or unresolved scope.
+    scripts="${HERE%/hooks}/scripts"
+    if [[ -s "$HOME/.claude/session-state.json" && -d "${CWD:-}" && -x "$scripts/leave-relay.sh" ]]; then
+      repo=$(cd "$CWD" && unset CLAUDE_SESSION_REPO && CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/session-state.sh" --repo-key 2>/dev/null) || repo=""
+      CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/leave-relay.sh" notice --repo "$repo" --session "$SID" 2>/dev/null || true
+    fi
+    exit 0 ;;
   SessionEnd) "$PA" --unregister --session "$SID" >/dev/null 2>&1 || true; exit 0 ;;
   UserPromptSubmit|PostToolUse) ;;
   *) exit 0 ;;

@@ -255,6 +255,12 @@ it stops the old Monitor, so a relay of the old token proves nothing. A token fo
 repo proves nothing. An elicited deadline (`winddown_scheduled: false`) is not a wind-down
 and is not relayed.
 
+The existing background-work ceiling Monitor checks for a new generation on each tick. A late
+session receives the same notice from its SessionStart hook. The notice carries no token: it
+asks the session to read its own repo's record and follow Step 8r. The declarer and acknowledged
+watchers stay quiet. Cancellation invalidates the proof, and a new declaration can be noticed
+again without another user message.
+
 A session that starts later runs `leave-relay.sh recover`. `declarer` is the only answer
 that may mint a new generation (Step 11). Any other answer arms or fires that session's
 own watch and leaves the shared token alone. `none`, `done`, and `watching` print nothing

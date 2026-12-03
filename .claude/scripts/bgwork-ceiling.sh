@@ -311,6 +311,7 @@ SESSION_ID="${SESSION_ID:-default}"
 HEARTBEAT_FILE="${MARKER_DIR}/claude-heartbeat-${SESSION_ID}"
 BGWORK_FILE="${MARKER_DIR}/claude-bgwork-${SESSION_ID}"
 ARMED_FILE="${MARKER_DIR}/claude-bgceiling-armed-${SESSION_ID}"
+RELAY_REPO_FILE="${MARKER_DIR}/claude-bgceiling-repo-${SESSION_ID}"
 EMITTED_FILE="${MARKER_DIR}/claude-bgceiling-emitted-${SESSION_ID}"
 BLOCKS_FILE="${MARKER_DIR}/claude-bgceiling-blocks-${SESSION_ID}"
 BREACH_FILE="${MARKER_DIR}/claude-bgceiling-unguarded-${SESSION_ID}"
@@ -346,6 +347,11 @@ case "$MODE" in
     ;;
 
   record-armed)
+    # The hook resolves this from its actual tool-call cwd; a later Monitor
+    # tick must never inherit some other checkout's repo from the shell.
+    if [[ -n "${CLAUDE_BGCEILING_RELAY_REPO+x}" ]]; then
+      write_marker "$RELAY_REPO_FILE" "$CLAUDE_BGCEILING_RELAY_REPO" || exit 5
+    fi
     write_marker "$ARMED_FILE" "$(date -u +%FT%TZ)" || exit 5
     rm -f "$BLOCKS_FILE" "$BREACH_FILE" "$ADVISED_FILE" "$TICKED_FILE" "$LAPSE_FILE" 2>/dev/null || true
     log_event "armed" "ceiling_s=${CEILING_S}"
@@ -370,6 +376,16 @@ case "$MODE" in
     # Liveness first, before any early exit: this marker is what proves the
     # watch is still running. A failed touch must never fail the tick.
     touch "$TICKED_FILE" 2>/dev/null || true
+    # This already-running Monitor can wake an active peer between user turns.
+    # A partial installation, empty repo or unreadable leave record must not
+    # break its independent child-progress and silence checks.
+    if [[ -f "$RELAY_REPO_FILE" && -x "${SCRIPT_PATH%/*}/leave-relay.sh" ]]; then
+      relay_repo=$(<"$RELAY_REPO_FILE")
+      if [[ "$relay_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        CLAUDE_SCRIPT_USAGE_LOG=0 "${SCRIPT_PATH%/*}/leave-relay.sh" notice \
+          --repo "$relay_repo" --session "$RUNTIME_SESSION_ID" 2>/dev/null || true
+      fi
+    fi
     # Run before the independent parent-heartbeat early exits. Read only exact
     # session/runtime registry rows; never mutate or stop another task.
     if [[ -f "$BGWORK_FILE" ]]; then
@@ -451,7 +467,7 @@ case "$MODE" in
     ;;
 
   clear)
-    rm -f "$BGWORK_FILE" "$ARMED_FILE" "$EMITTED_FILE" "$BLOCKS_FILE" "$BREACH_FILE" \
+    rm -f "$BGWORK_FILE" "$ARMED_FILE" "$RELAY_REPO_FILE" "$EMITTED_FILE" "$BLOCKS_FILE" "$BREACH_FILE" \
           "$ADVISED_FILE" "$TICKED_FILE" "$LAPSE_FILE" 2>/dev/null || true
     python3 "${SCRIPT_PATH%/*}/lib/bgwork-child-progress.py" --clear "$RUNTIME_SESSION_ID" \
       "$MARKER_DIR/claude-bgprogress-${SESSION_ID}" || \

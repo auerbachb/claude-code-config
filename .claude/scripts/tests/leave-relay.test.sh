@@ -73,6 +73,8 @@ expect_line "second session is told to arm" "arm $GEN $CHECKIN"
 
 run_out 0 "$REL" recover --repo "$REPO" --session sess-b --now 100 || true
 expect_line "first recover owns the declaration" "declarer $GEN $CHECKIN"
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+expect_line "publication alone cannot wake the declarer as its own peer" ""
 
 run_out 0 "$REL" prove --repo "$REPO" --generation "$GEN" || true
 expect_line "live generation proves" "proved"
@@ -86,6 +88,37 @@ expect_line "other repo is rejected" "rejected"
 run_out 0 "$REL" ack --repo "$REPO" --session sess-a --generation "$GEN" --task-id decl-task --role declarer --now 100 || true
 expect_line "declarer ack" "acked"
 
+# Exercise both real delivery entry points. The hook registration scopes the
+# existing Monitor to the payload checkout, even if the shell names another.
+export CLAUDE_BGWORK_MARKER_DIR="$TMP/markers" CLAUDE_BGWORK_LOG_DIR="$TMP/logs"
+mkdir -p "$CLAUDE_BGWORK_MARKER_DIR" "$TMP/checkout"
+git -C "$TMP/checkout" init -q
+git -C "$TMP/checkout" remote add origin "https://github.invalid/$REPO.git"
+CEIL="$ROOT/.claude/scripts/bgwork-ceiling.sh"
+HOOKS="$ROOT/.claude/hooks"
+watch_cmd=$("$CEIL" --arm-command --session sess-b)
+jq -nc --arg cmd "$watch_cmd" --arg cwd "$TMP/checkout" \
+  '{tool_name:"Monitor",session_id:"sess-b",cwd:$cwd,tool_input:{command:$cmd}}' |
+  CLAUDE_SESSION_REPO="$OTHER" "$HOOKS/bgwork-ceiling-arm.sh" >/dev/null || fail "ceiling hook"
+tick_note=$(CLAUDE_SESSION_REPO="$OTHER" "$CEIL" --tick --session sess-b)
+start_note=$(jq -nc --arg cwd "$TMP/checkout" \
+  '{hook_event_name:"SessionStart",session_id:"sess-c",cwd:$cwd}' |
+  CLAUDE_SESSION_REPO="$OTHER" "$HOOKS/pause-all-relay.sh")
+for entry in "sess-b:$tick_note" "sess-c:$start_note"; do
+  sid=${entry%%:*}; notice=${entry#*:}
+  if [[ "$notice" == *"status --repo $REPO --session $sid "* && "$notice" != *"$GEN"* ]]; then
+    ok "$sid receives a scoped, token-free notice"
+  else
+    fail "$sid expected read-only scoped notice, got: $notice"
+  fi
+done
+run_out 0 "$REL" notice --repo "$REPO" --session sess-a || true
+expect_line "the declaring session stays quiet on its ceiling" ""
+run_out 0 "$REL" notice --repo "$OTHER" --session sess-b || true
+expect_line "another repo sees no notice" ""
+run_out 2 "$REL" notice --repo "$REPO" --session $'sess-b\nnot-a-session' || true
+[ -z "$REL_OUT" ] || fail "multiline session id entered a notice"
+
 run_out 1 "$REL" ack --repo "$REPO" --session sess-b --generation "$GEN" --task-id relay-task --role declarer --now 100 || true
 expect_line "second declarer is rejected" "rejected"
 
@@ -97,6 +130,9 @@ expect_line "relay ack" "acked"
 
 run_out 0 "$REL" status --repo "$REPO" --session sess-b --now 100 || true
 expect_line "acked relay is watching" "watching $GEN"
+
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+expect_line "acknowledged peer stays quiet on its ceiling" ""
 
 # The ack must not rewrite the declaration the declarer owns.
 LEAVE_AFTER=$("$SS" --get-json ".repos[\"$REPO\"].leave" 2>/dev/null) || LEAVE_AFTER=""
@@ -129,6 +165,8 @@ run_out 0 "$REL" status --repo "$REPO" --session sess-b --now 100 || true
 expect_line "cancel stops the old watch and says nothing else" "none stop relay-task"
 run_out 1 "$REL" prove --repo "$REPO" --generation "$GEN" || true
 expect_line "cancelled declaration does not prove" "rejected"
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+expect_line "cancel is never a fresh wind-down notice" ""
 run_out 1 "$REL" ack --repo "$REPO" --session sess-d --generation "$GEN" --task-id x --role relay --now 100 || true
 expect_line "ack after cancel writes nothing" "rejected"
 
@@ -140,6 +178,11 @@ run_out 0 "$REL" status --repo "$REPO" --session sess-b --now 100 || true
 expect_line "re-declare swaps the token and names the old task" "arm $GEN2 $CHECKIN stop relay-task"
 run_out 0 "$REL" prove --repo "$REPO" --generation "$GEN2" || true
 expect_line "new generation proves" "proved"
+run_out 0 "$REL" ack --repo "$REPO" --session sess-a --generation "$GEN2" --task-id new-decl --role declarer || true
+expect_line "re-declared generation has an owner" "acked"
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+[[ "$REL_OUT" == *"status --repo $REPO --session sess-b "* && "$REL_OUT" != *"$GEN2"* ]] ||
+  fail "the moved declaration did not notify the old watcher"
 run_out 1 "$REL" prove --repo "$REPO" --generation "$GEN" || true
 expect_line "stale generation is rejected" "rejected"
 

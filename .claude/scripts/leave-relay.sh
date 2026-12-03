@@ -11,6 +11,7 @@
 # USAGE
 #   leave-relay.sh status  --repo OWNER/NAME --session ID [--now EPOCH]
 #   leave-relay.sh recover --repo OWNER/NAME --session ID [--now EPOCH]
+#   leave-relay.sh notice  --repo OWNER/NAME --session ID
 #   leave-relay.sh prove   --repo OWNER/NAME --generation TOKEN
 #   leave-relay.sh ack     --repo OWNER/NAME --session ID --generation TOKEN
 #                          --task-id ID [--role declarer|relay]
@@ -66,7 +67,7 @@ fi
 CMD="${1:-}"
 shift || usage_error "missing command"
 case "$CMD" in
-  status|recover|prove|ack|complete|drop) ;;
+  status|recover|notice|prove|ack|complete|drop) ;;
   *) usage_error "unknown command: $CMD" ;;
 esac
 
@@ -102,15 +103,11 @@ while [ $# -gt 0 ]; do
 done
 
 safe_repo() {
-  case "$1" in
-    */*) ;;
-    *) return 1 ;;
-  esac
-  printf '%s' "$1" | grep -E '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' >/dev/null 2>&1
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
 }
 
 safe_token() {
-  printf '%s' "$1" | grep -E '^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$' >/dev/null 2>&1
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ ]]
 }
 
 [ -n "$REPO" ] || usage_error "--repo is required"
@@ -148,6 +145,15 @@ fi
 if [ -z "${HOME:-}" ]; then
   printf 'ERROR: HOME is unset — session state is unavailable\n' >&2
   exit 4
+fi
+
+# The existing ceiling ticks every 30 seconds. Most sessions have no declared
+# deadline. This is only a cheap negative screen on the atomic state file.
+# The normal reader and generation proof below govern every positive notice.
+if [ "$CMD" = notice ]; then
+  [ -s "$HOME/.claude/session-state.json" ] || exit 0
+  jq -e --arg r "$REPO" '.repos[$r].leave.active == true' \
+    "$HOME/.claude/session-state.json" >/dev/null 2>&1 || exit 0
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/leave-relay.XXXXXX") || {
@@ -292,6 +298,21 @@ do_status() {
   exit 0
 }
 
+# A notice prompts a read in this session. It never carries a generation or
+# grants permission to pause. Wait for the declarer's own ack so its ceiling
+# cannot mistake the publication/ack gap for a declaration from a peer.
+do_notice() {
+  local proof
+  load_leave && load_watches || exit 4
+  proof=$(proof_token)
+  [ -n "$proof" ] && safe_token "$proof" || exit 0
+  [ "$(declarer_present "$proof")" = yes ] || exit 0
+  if [ "$(my_field generation)" = "$proof" ] && [ -n "$(my_field task_id)" ]; then
+    exit 0
+  fi
+  printf "Leave-time notice: run leave-relay.sh status --repo %s --session %s now. Follow /leave-by Step 8r: arm and ack this session's Monitor on arm; prove the current generation before /pause --this-thread on due. Stay quiet otherwise. Never arm, change or cancel a deadline from this notice.\n" "$REPO" "$SESSION"
+}
+
 do_prove() {
   local proof
   load_leave || { printf 'unreadable\n'; exit 4; }
@@ -413,6 +434,7 @@ do_drop() {
 
 case "$CMD" in
   status|recover) do_status ;;
+  notice) do_notice ;;
   prove) do_prove ;;
   ack) do_ack ;;
   complete) do_complete ;;
