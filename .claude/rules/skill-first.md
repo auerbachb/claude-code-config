@@ -16,7 +16,7 @@
 
 ## Reaching Subagents
 
-Custom `subagent_type` agents inherit this file automatically — no extra work needed. Subagents can't pause for a user answer, so the ladder adapts: borderline match → note it in the exit report and proceed, never block the phase.
+A subagent records a borderline match in its exit report and proceeds without waiting for an answer.
 
 **For Explore/Plan built-ins and any general-purpose spawn where injection is uncertain:** paste the verbatim `SKILLS:` block below into the spawn prompt — only for spawns holding the `Skill` tool (`phase-c-merger` and `researcher` carry adapted role-specific notes in their own definitions). Delivery detail: `.claude/reference/skill-first-subagent-delivery.md`.
 

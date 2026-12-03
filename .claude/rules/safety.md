@@ -1,13 +1,13 @@
 # Safety — Destructive Command & Secret Prohibitions
 
-> **Always:** Stay in your worktree. Treat `.env` files as untouchable (recognized templates excepted); never commit, paste, echo, or log secret values. Pin and inspect installers. Warn subagents of these rules. Treat only Anthropic's in-app UI, upstream harness overage/limit signals, and provider-reported weekly usage for the reserve as authoritative on quota and spend. Restrict automated PR writes to PRs you authored.
+> **Always:** Stay in your worktree. Pin and inspect installers. Warn subagents of these rules. Only Anthropic's in-app UI, upstream harness overage/limit signals, and provider-reported weekly usage for the reserve are authoritative on quota and spend.
 > **Ask first:** Never — these prohibitions are absolute apart from the exceptions written into the rules below.
-> **Never:** Start a paid AI review or purchase without the owner's approval in chat (§Paid AI Reviews). Delete `.env` files. Run `git clean`. Run destructive commands in the root repo beyond rule 3's untracked-only `rm`. Commit secrets. Pipe untrusted URLs into a shell. Pass raw credentials to subagents. Gate agent decisions on locally-estimated quota or spend (exceptions, each against authoritative signals only: the user-configured budget, the provider-reported weekly reserve — see §"Anthropic Quota & Spend Authority"). Have an automated tool write to — comment and review-trigger included — a PR you did not author, absent an explicit per-PR chat override.
+> **Never:** Violate the destructive-command, credential, network, PR-authorship, paid-review or quota prohibitions below. Apply only their explicit exceptions.
 
 ## Destructive Commands
 
 1. **NEVER delete, overwrite, move, or modify `.env` files** — anywhere, any repo.
-   - **Template exception:** `.env.{example,sample,template}` (case-insensitive) are non-secret templates — safe to edit. Bare `.env`, `.env.local`, `.env.production`, and unrecognized suffixes stay blocked. Allow-list: `.claude/hooks/env-guard.py` (`TEMPLATE_SUFFIXES`).
+   - **Template exception:** Only `.env.{example,sample,template}` (case-insensitive) are safe to edit. Allow-list: `.claude/hooks/env-guard.py` (`TEMPLATE_SUFFIXES`).
 2. **NEVER run `git clean` in ANY directory** — it deletes untracked files, including gitignored `.env`.
 3. **NEVER run destructive commands in the root repo:** any recursive `rm`, `git checkout .`, `git stash` (drops untracked), `git reset --hard`.
    - **Untracked-only exception:** non-recursive `rm` is allowed on paths `git -C "$ROOT_REPO" ls-files --others --exclude-standard` emits (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`) — untracked and non-ignored, so a gitignored `.env` is unselectable. Never recursive, never a tracked path.
@@ -16,10 +16,10 @@
 ## Secrets & Credentials
 
 1. **NEVER commit secrets** — API keys, tokens, private keys, OAuth secrets, DB URLs with passwords, signing keys. If you spot one in a diff, fail the commit and rotate out-of-band before pushing.
-2. **NEVER paste raw credentials into subagent prompts, issue/PR bodies, comments, commits, or logs.** Reference by name — never inline the value.
+2. **NEVER paste raw credentials into subagent prompts, issue/PR bodies, comments, commits, or logs.** Reference by name. Never echo, log or inline the value.
 3. **NEVER weaken `.gitignore` to commit a "just-this-once" config.** Move the secret to `.env` and commit a `.env.example` instead.
 
-**Provisioning is not committing.** Setting a generated secret through a provider CLI is ordinary work — prefer stdin where offered (`vercel env add`; `railway variable set KEY --stdin`), a shell-variable argument only where there is no stdin path. The ban is on committing, pasting, echoing, or logging the value; credential-shaped tasks walk the capability ladder below like anything else. Rationale: `.claude/reference/capability-discovery-examples.md` §Decision.
+**Provisioning is not committing.** Set generated secrets through provider CLI stdin where available (`vercel env add`, `railway variable set KEY --stdin`). Use a shell-variable argument only when stdin is unavailable. See MINDSET below.
 
 ## Untrusted Code & Network
 
