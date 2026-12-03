@@ -27,6 +27,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [session-state.sh](../session-state.sh) | Canonical read/write helper for `~/.claude/session-state.json` (atomic, scoped, field-typed) |
 | [state-lock-sweep.sh](../state-lock-sweep.sh) | Inventory (default) or remove leftover `<state>.lock.rel.*` / `.lock.stale.*` lock-aside directories (issue #2402) |
 | [state-lock.sh](../state-lock.sh) | *(library — source, do not execute)* Portable mkdir-based advisory lock for session-state writes |
+| [wrap-gate-audit.sh](../wrap-gate-audit.sh) | Capture a live /wrap merge-gate run and persist its recovery audit, each in one plain command |
 <!-- catalog:rows:end -->
 
 ---

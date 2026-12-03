@@ -256,49 +256,25 @@ fi
 
 **The silent default preserves required signals:** owner-action blockers, safety events and exhausted recovery surface immediately; a clean merge emits `merged PR #N`, then the close-hint line when one is due. Dispatch transitions and ordinary waits remain recorded and silent.
 
-After each action, append to **`WRAP_RECOVERY_AUDIT`**: cycle number, blocker summary, action taken, result. Then run the write below before continuing or exiting, including cap/blocker exits. It saves the complete current-run audit and last gate JSON under `.prs["<PR>"].wrap_sweep.recovery_audit`; Step 3.13's sibling-field writes preserve it. The explicit `CURRENT_REPO` from Step 1.1's repo-scoping guard overrides an inherited `CLAUDE_SESSION_REPO`; never fall back to that ambient variable for this write. Later status/verbose requests read the target repo's record rather than relying on a child shell's variables. A failed write stops recovery with an evidence-storage error, never a clean result.
+After each action, append to **`WRAP_RECOVERY_AUDIT`**: cycle number, blocker summary, action taken, result. Then run the write below before continuing or exiting, including cap/blocker exits. It saves the complete current-run audit and last gate JSON under `.prs["<PR>"].wrap_sweep.recovery_audit`; Step 3.13's sibling-field writes preserve it. The repository is the verified `CURRENT_REPO` from Step 1.1's repo-scoping guard, typed as `<PR_OWNER>` and `<PR_NAME>`; an inherited `CLAUDE_SESSION_REPO` never chooses it. Later status/verbose requests read the target repo's record rather than relying on a child shell's variables. A failed write stops recovery with an evidence-storage error, never a clean result.
+
+**Each step is one plain command with every value typed on it** (issue #2714, the treatment issue #2496 gave Step 2.5). Each Bash tool call starts a fresh shell, so a variable set by an earlier call is empty here; a worktree-isolated agent is refused a multi-line block with `$(…)` or an array, and a heredoc that writes one to a file. Replace each `<…>` with its literal value. `<WRAP_GATE_AUDIT_SH>` is the absolute path `resolve_script wrap-gate-audit.sh` prints: the first executable of `$HOME/.claude/skills-worktree/.claude/scripts/wrap-gate-audit.sh`, `$HOME/.claude/scripts/wrap-gate-audit.sh`, `.claude/scripts/wrap-gate-audit.sh`. When none resolves: `ERROR: wrap-gate-audit.sh not found (checked all three paths) — recovery capture unavailable; no gate accepted`, and stop. Shape catalog: `.claude/reference/worktree-isolation-command-shapes.md`.
 
 <!-- test-anchor: wrap-persist-recovery-audit -->
 ```bash
-[[ -n "${WRAP_AUDIT_STATE_SH:-}" ]] || { echo "ERROR: recovery audit storage unavailable" >&2; exit 1; }
-[[ -n "${CURRENT_REPO:-}" ]] || { echo "ERROR: verified PR repository unavailable; audit not saved" >&2; exit 1; }
-[[ -n "${RECOVERY_EVIDENCE_SH:-}" ]] || { echo "ERROR: raw recovery capture unavailable; no gate accepted" >&2; exit 1; }
-if [[ -z "${WRAP_GATE_CAPTURE:-}" ]]; then
-  WRAP_GATE_CAPTURE=$("$RECOVERY_EVIDENCE_SH" new --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM") || exit 1
-  printf '%s' "${GATE_JSON:-}" > "$WRAP_GATE_CAPTURE/stdout" || exit 1
-  printf '%s' "${GATE_STDERR:-}" > "$WRAP_GATE_CAPTURE/stderr" || exit 1
-fi
-"$RECOVERY_EVIDENCE_SH" check --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM" --directory "$WRAP_GATE_CAPTURE" || exit 1
-printf '%s' "${WRAP_RECOVERY_AUDIT:-}" > "$WRAP_GATE_CAPTURE/audit" || exit 1
-WRAP_AUDIT_JSON=$("$RECOVERY_EVIDENCE_SH" record --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM" \
-  --directory "$WRAP_GATE_CAPTURE" --exit-code "${GATE_RC:--1}") || exit 1
-GATE_CLASS=$(jq -r '.classification' <<<"$WRAP_AUDIT_JSON") || exit 1
-GATE_JSON=$(jq -c '.last_gate // empty' <<<"$WRAP_AUDIT_JSON") || exit 1
-WRAP_SAVE_ARGS=(--repo "$CURRENT_REPO" --set ".prs[\"$PR_NUM\"].wrap_sweep.recovery_audit=$WRAP_AUDIT_JSON")
-if [[ "$(jq -r '.failure' <<<"$WRAP_AUDIT_JSON")" == true ]]; then
-  WRAP_CAPTURE_ID=$(jq -r '.capture_id' <<<"$WRAP_AUDIT_JSON") || exit 1
-  WRAP_SAVE_ARGS+=(--set ".prs[\"$PR_NUM\"].wrap_sweep.recovery_failures[\"$WRAP_CAPTURE_ID\"]=$WRAP_AUDIT_JSON")
-fi
-"$WRAP_AUDIT_STATE_SH" "${WRAP_SAVE_ARGS[@]}" || {
-  echo "ERROR: recovery audit not saved; stopping; raw capture: $WRAP_GATE_CAPTURE" >&2
-  exit 1
-}
-case "$GATE_CLASS" in
-  valid_pass|valid_blocked|not_open) ;;
-  *) echo "ERROR: gate $GATE_CLASS; recovery stopped; evidence: $WRAP_GATE_CAPTURE" >&2; exit 1 ;;
-esac
+"<WRAP_GATE_AUDIT_SH>" persist --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>" --capture-id "<WRAP_GATE_CAPTURE_ID>" --exit-code "<GATE_RC>" --audit-line '<audit line 1>' --audit-line '<audit line 2>'
 ```
+
+`<WRAP_GATE_CAPTURE_ID>` and `<GATE_RC>` are the values the latest capture below printed. Pass the **complete** `WRAP_RECOVERY_AUDIT`, one `--audit-line` per line in order (none while it is still empty); single-quote each line, writing a `'` inside it as `'\''`. The helper runs `recovery-evidence.sh check`, writes the audit into the capture, runs `record`, then one `session-state.sh --repo <PR_OWNER>/<PR_NAME>` write of `recovery_audit` and, for a failure, `recovery_failures["<capture id>"]`. Only after that write succeeds does it print `GATE_CLASS=`, `GATE_JSON=` (the complete classified `last_gate`, compact) and `WRAP_GATE_CAPTURE=` (the raw capture directory). Record those values; a later block that reads `GATE_JSON` gets the printed value typed in. Exit `0` only for `valid_pass`, `valid_blocked` or `not_open`; any other class, and any check/record/storage fault, exits `1` with the raw capture named on stderr — recovery stops. A missing or foreign `--capture-id` exits non-zero and saves nothing.
 
 Capture every gate execution with this block, including the merge-ready shortcut. Then execute the audit block above **before any routing or early exit**. A malformed/empty/error result is recorded and stops recovery; it can never reach AC/merge merely because a prior `GATE_JSON` was valid. Full raw captures and failure indexes survive later clean snapshots; retrieval/lifecycle: `recovery-evidence.md`.
 
 <!-- test-anchor: wrap-capture-gate -->
 ```bash
-[[ -n "${CURRENT_REPO:-}" && -n "${RECOVERY_EVIDENCE_SH:-}" ]] || { echo "ERROR: verified recovery capture unavailable" >&2; exit 1; }
-WRAP_GATE_CAPTURE=$("$RECOVERY_EVIDENCE_SH" new --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM") || exit 1
-GATE_RC=0
-"$MERGE_GATE_SH" "$PR_NUM" --live > "$WRAP_GATE_CAPTURE/stdout" 2> "$WRAP_GATE_CAPTURE/stderr" || GATE_RC=$?
-GATE_JSON=""  # filled only from the newly classified record, never stale memory
+"<WRAP_GATE_AUDIT_SH>" capture --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
+
+It creates a fresh private capture (`recovery-evidence.sh new`), runs `merge-gate.sh <PR_NUMBER> --live` with stdout and stderr written into it, and prints `WRAP_GATE_CAPTURE_ID=` and `GATE_RC=` (exit `0`; exit `1` when no capture could be made). `GATE_JSON` is filled only from the persist step's newly classified record, never stale memory.
 
 **Merge-ready shortcut:** Use the capture and audit blocks once before the loop. Only `GATE_RC=0` **and** `GATE_CLASS=valid_pass`, with no pending findings or half-applied recovery, reaches Step 2.2. `GATE_JSON` is the complete parsed current verdict; Step 2.4 reads its merge state.
 
