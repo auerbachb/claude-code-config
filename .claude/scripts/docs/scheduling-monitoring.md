@@ -29,6 +29,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [round-membership.sh](../round-membership.sh) | Reads a session's ordered round or an observer union without replacing another dispatch |
 | [session-scheduling-reconcile.sh](../session-scheduling-reconcile.sh) | Session-start reconciliation of durable scheduling state — purge dead in-memory job bookkeeping, surface the on-disk records that survived |
 | [silence-watchdog.sh](../silence-watchdog.sh) | External launchd watchdog that checks heartbeat files when Claude is stalled (macOS only) |
+| [standing-orders.sh](../standing-orders.sh) | Record a project's standing orders, match a question an order already answers, and list orders due for one reassessment menu |
 | [statusline.sh](../statusline.sh) | Render the Claude Code status line — one stdout line of `ET time · branch · N agents · M watchers`; reads the session JSON on stdin, always exits 0 |
 | [table-freshness.sh](../table-freshness.sh) | Hourly floor on "Running now" table freshness during active rounds — the complementary bound to the silence ceiling; mechanism in `.claude/reference/time-estimates.md` §"Table freshness" |
 | [tick-digest-gate.sh](../tick-digest-gate.sh) | Compare a tick's state digest to the last one; print nothing when unchanged, one bounded event line when changed |
