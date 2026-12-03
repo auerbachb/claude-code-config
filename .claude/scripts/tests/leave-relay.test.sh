@@ -180,6 +180,15 @@ expect_line "a cleared generation cannot complete an old receipt" "rejected"
 seed "\"$GEN\"" true true "\"$GEN\"" || fail "restore live declaration"
 
 
+# A restore can land between generation publication and the declarer ack.
+# Its existing job gets a real retry path; an idle session got none above.
+"$SS" --set ".repos[\"$REPO\"].leave_watches[\"sess-a\"].generation=\"pending\"" || fail "model publication gap"
+gap_note=$(jq -nc --arg cwd "$TMP/checkout" \
+  '{hook_event_name:"SessionStart",session_id:"sess-c",cwd:$cwd}' | "$HOOKS/pause-all-relay.sh")
+[[ "$gap_note" == *"--arm-command --session sess-c."* && "$gap_note" != *"$GEN"* ]] ||
+  fail "a restored live job in the ack gap lost its retry path"
+"$REL" ack --repo "$REPO" --session sess-a --generation "$GEN" --task-id decl-task --role declarer >/dev/null ||
+  fail "restore declarer acknowledgement"
 # Check-in time reached: wind down, once.
 run_out 0 "$REL" status --repo "$REPO" --session sess-b --now "$CHECKIN" || true
 expect_line "check-in is due" "due $GEN"

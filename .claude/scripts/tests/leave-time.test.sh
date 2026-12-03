@@ -1402,6 +1402,9 @@ require_text "$LEAVE_SKILL" 'Do not null `declaration_generation` in this disarm
   'Step 8.5 must not clear the token relays prove against'
 require_text "$LEAVE_SKILL" '--role declarer' \
   'the declaring session must record itself as the declarer'
+RELAY_STEP=$(awk '/^## Step 8r:/ {yes=1; next} /^## Step 9:/ {exit} yes' "$LEAVE_SKILL")
+[[ "$RELAY_STEP" == *'.window.deadline_epoch'* && "$RELAY_STEP" == *'/pause --window ${REMAINING_MIN}m --this-thread'* ]] ||
+  fail 'a relay pause must use the recorded deadline rather than the default runway'
 require_text "$PAUSE_SKILL" 'A relay `/pause` skips this entry' \
   'a relay pause must not tear down the declaring session monitor'
 require_text .claude/rules/scheduling-reliability.md 'leave-relay.sh prove' \

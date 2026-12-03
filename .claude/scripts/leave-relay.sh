@@ -311,7 +311,7 @@ do_notice() {
   if [ "$(my_field generation)" = "$proof" ] && { [ -n "$(my_field task_id)" ] || [ "$(my_field begun)" = true ] || [ "$(my_field completed)" = true ]; }; then
     exit 0
   fi
-  printf "Leave-time notice: run leave-relay.sh status --repo %s --session %s now. Follow /leave-by Step 8r: arm and ack this session's Monitor on arm; run Step 8r's begin proof before /pause --this-thread on due. Stay quiet otherwise. Never arm, change or cancel a deadline from this notice.\n" "$REPO" "$SESSION"
+  printf "Leave-time notice: run leave-relay.sh status --repo %s --session %s now. Follow /leave-by Step 8r: arm and ack this session's Monitor on arm; run Step 8r's begin proof and pause this thread within the remaining recorded deadline on due. Stay quiet otherwise. Never arm, change or cancel a deadline from this notice.\n" "$REPO" "$SESSION"
 }
 
 do_prove() {

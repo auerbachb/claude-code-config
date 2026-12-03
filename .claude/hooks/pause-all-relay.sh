@@ -83,7 +83,15 @@ case "$EVENT" in
       repo=$(cd "$CWD" && unset CLAUDE_SESSION_REPO && CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/session-state.sh" --repo-key 2>/dev/null) || repo=""
       owned=$("$scripts/background-task-registry.sh" --repo "$repo" --count --session "$SID" --live 2>/dev/null) || owned=""
       if [[ "$owned" =~ ^[1-9][0-9]*$ ]]; then
-        CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/leave-relay.sh" notice --repo "$repo" --session "$SID" 2>/dev/null || true
+        notice=$(CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/leave-relay.sh" notice --repo "$repo" --session "$SID" 2>/dev/null) || notice=""
+        if [[ -n "$notice" ]]; then
+          printf '%s\n' "$notice"
+        elif ! "$scripts/bgwork-ceiling.sh" --status --session "$SID" 2>/dev/null |
+             jq -e '.armed == true and .tick_stale == false' >/dev/null; then
+          # Another session may still be publishing, or declare later. A
+          # restored live job needs its normal ticking ceiling in either case.
+          printf 'Restore the background-work ceiling for this session’s existing jobs. Arm the native Monitor from bgwork-ceiling.sh --arm-command --session %s. Its ticks check for a published repo leave time; never start a pause just from this reminder.\n' "$SID"
+        fi
       fi
     fi
     exit 0 ;;

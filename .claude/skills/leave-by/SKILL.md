@@ -1170,7 +1170,12 @@ or `due`, or inline when that line is `due`. The payload is
    This applies the `leave-relay.sh prove` gate and records the current session's proof. Only
    `proved` proceeds. `done` or a rejection exits silently. An inline due check-in has no Monitor
    task ID; `begin` records its real receipt before shutdown.
-2. Run `/pause --this-thread` for **this session's work only**. Do not run Step 8.5 or 8.6. Those belong to the
+2. Read the current repo's `.window.deadline_epoch` with `session-state.sh --get-json`.
+   Set `REMAINING_MIN` to the whole minutes left (`(deadline_epoch - now_epoch) / 60`), bounded
+   to 0–1440. Use zero when the validated declaration's deadline has elapsed or the declarer
+   has already retired the window. An unreadable state file is an incomplete check-in, reported
+   without substituting the default runway. Run `/pause --window ${REMAINING_MIN}m --this-thread`
+   for **this session's work only**. Do not run Step 8.5 or 8.6. Those belong to the
    declaring session's `--checkin`. Retiring `.leave` or `.window` here would drop the deadline
    other sessions still have to honour.
 3. On a complete `/pause`, `"$LEAVE_RELAY_SH" complete` for this session and this generation.
