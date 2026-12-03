@@ -435,6 +435,17 @@ require_field() { # FLAG VALUE
   [ "$(letter_count "$2")" -ge 15 ] || die_usage "$1 is too short: one plain sentence a stranger can follow"
 }
 
+check_question_fields() { # required|optional NOW CHANGE WHY RISK
+  local presence="$1" flag
+  shift
+  for flag in --now --change --why --risk; do
+    if [ "$presence" = required ] || [ -n "$1" ]; then
+      require_field "$flag" "$1"
+    fi
+    shift
+  done
+}
+
 cmd_record() {
   local q="" ctx="" rec="" opts="" did="" sid="" src="agent" f n id rc
   local fnow="" fchange="" fwhy="" frisk="" flinks=""
@@ -460,8 +471,7 @@ cmd_record() {
   # hook-captured menu may arrive without them (the agent adds them with `update`).
   if [ "$src" != hook ]; then
     require_plain --question "$q"
-    require_field --now "$fnow"; require_field --change "$fchange"
-    require_field --why "$fwhy"; require_field --risk "$frisk"
+    check_question_fields required "$fnow" "$fchange" "$fwhy" "$frisk"
     [ -z "$did" ] || require_plain --did "$did"
     [ -z "$ctx" ] || context_ok "$ctx" || die_usage "--context is too thin: at least a sentence (30 letters) of plain background, not just an id or a ref"
   fi
@@ -512,10 +522,7 @@ cmd_update() {
   done
   [ -n "$did$ctx$fnow$fchange$fwhy$frisk$flinks" ] || die_usage "update needs at least one of --did --now --change --why --risk --links --context"
   [ -z "$did" ] || require_plain --did "$did"
-  [ -z "$fnow" ] || require_field --now "$fnow"
-  [ -z "$fchange" ] || require_field --change "$fchange"
-  [ -z "$fwhy" ] || require_field --why "$fwhy"
-  [ -z "$frisk" ] || require_field --risk "$frisk"
+  check_question_fields optional "$fnow" "$fchange" "$fwhy" "$frisk"
   [ -z "$ctx" ] || context_ok "$ctx" || die_usage "--context is too thin: at least a sentence (30 letters) of plain background, not just an id or a ref"
   local f rc=0
   f=$(q_file)
