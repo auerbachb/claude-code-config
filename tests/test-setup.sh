@@ -188,34 +188,29 @@ test_4_hook_path_migration() {
 
   # Replace a hook path with a stale root-repo path
   local seed_output
-  seed_output=$(python3 -c "
-import json, sys
-path = '$HOME/.claude/settings.json'
-with open(path) as f:
-    data = json.load(f)
+  seed_output=$(python3 - "$REPO_ROOT" <<'PYSEED'
+import json
+from pathlib import Path
+import shlex
+import sys
 
-# Find the first hook with a skills-worktree path and replace it
-migrated_seeded = False
-for event_key, event_groups in data.get('hooks', {}).items():
-    for group in event_groups:
+settings = Path.home() / '.claude/settings.json'
+data = json.loads(settings.read_text())
+managed = Path.home() / '.claude/skills-worktree/.claude/hooks'
+legacy = Path(sys.argv[1]) / '.claude/hooks'
+for groups in data.get('hooks', {}).values():
+    for group in groups:
         for hook in group.get('hooks', []):
-            if 'command' in hook and 'skills-worktree' in hook['command']:
-                hook['command'] = hook['command'].replace('/.claude/skills-worktree/', '/')
-                migrated_seeded = True
-                break
-        if migrated_seeded:
-            break
-    if migrated_seeded:
-        break
-
-if not migrated_seeded:
-    print('ERROR: No hook with skills-worktree path found to seed migration test', file=sys.stderr)
-    sys.exit(1)
-
-with open(path, 'w') as f:
-    json.dump(data, f, indent=2)
-print('Seeded stale path for migration test')
-" 2>&1)
+            argv = shlex.split(hook.get('command', ''))
+            if argv and Path(argv[0]).parent == managed:
+                argv[0] = str(legacy / Path(argv[0]).name)
+                hook['command'] = shlex.join(argv)
+                settings.write_text(json.dumps(data, indent=2))
+                print('Seeded a hook in the legacy checkout')
+                sys.exit(0)
+sys.exit('No managed hook found to seed')
+PYSEED
+)
   local seed_exit=$?
   echo "  Seed output: $seed_output"
   assert "Stale path seed succeeded" "[ $seed_exit -eq 0 ]"
@@ -280,7 +275,7 @@ test_6_hooks_resolve() {
 
   local result
   result=$(python3 -c "
-import json
+import json, os, shlex
 
 d = json.load(open('$HOME/.claude/settings.json'))
 hooks = d.get('hooks', {})
@@ -293,10 +288,10 @@ for event_key, groups in hooks.items():
             cmd = hook.get('command', '')
             if cmd:
                 checked += 1
-                import os
-                if not os.path.isfile(cmd):
+                argv = shlex.split(cmd)
+                if not argv or not os.path.isfile(argv[0]):
                     errors.append(f'NOT FOUND: {cmd}')
-                elif not os.access(cmd, os.X_OK):
+                elif not os.access(argv[0], os.X_OK):
                     errors.append(f'NOT EXECUTABLE: {cmd}')
 
 if checked == 0:
