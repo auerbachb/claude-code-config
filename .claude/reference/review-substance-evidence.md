@@ -424,7 +424,8 @@ The raw `pre_run_approval` boolean stays `true` when redeemed (the ordering
 violation really did happen), a new `run_has_findings_on_head` boolean reports
 the deciding term, and the login appears in both the `pre_run[]` and
 `redeemed_by_clean_run[]` top-level buckets. `merge-gate.sh` announces every
-redemption on stderr — the same "redemption is never silent" convention as
+redemption on stderr, naming the reviewer, HEAD, and the run's start and finish
+— the same "redemption is never silent" convention as
 the #876 `STALE_REDEEMED` messages. The two are **separate axes**: #876 asks
 whether the approval object is fresh, #1432 asks whether anything actually
 reviewed the commit. Neither substitutes for the other.

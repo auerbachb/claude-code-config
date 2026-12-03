@@ -163,8 +163,10 @@ never a replacement for it.
 
 Order matters, and it is 2D.7's order rather than 2D.6's: **claim, then stop**
 (why a claim-first lost race costs nothing: `../skills/pm/modules/day-park-preemptive.md`
-§2D.7, Step 1). The account is already refusing work, so there is nothing to land and
-nothing is lost by claiming immediately.
+§2D.7, Step 1). On the reactive leg (§1) the account is already refusing work, so there
+is nothing to land and nothing is lost by claiming immediately. §7's pre-emptive leg
+claims first too, but calls still succeed there, so it lands work inside its landing
+window after the claim (§7.4).
 
 Read the thrash counter before the claim — the claim carries it — and fail
 closed when it cannot be read, exactly as 2D.6 does. A corrupt or lock-timed
