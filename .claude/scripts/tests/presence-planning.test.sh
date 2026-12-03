@@ -70,6 +70,13 @@ question example/first 'Keep the original heading?' --hold-here --did 'Kept the 
 question example/other 'Keep the original colors?' --hold-here --did 'Kept the original colors.' >/dev/null
 if question example/other 'Approve the irreversible choice?' --hold-here; then exit 1; fi
 [[ -z "$("$U" digest --all)" ]]
+# An unreadable declaration cannot prove that the boundary was reached.
+state="$HOME/.claude/session-state.json"
+cp "$state" "$tmp/valid"
+printf '%s\n' '{' >"$state"
+if "$P" plan --complete <<<"$rows" >"$tmp/invalid"; then exit 1; else [[ $? == 21 && ! -s "$tmp/invalid" ]]; fi
+[[ -z "$("$U" digest --all)" ]]
+mv "$tmp/valid" "$state"
 # A parked step uses the usual live question tool during a here window.
 [[ -z "$("$guard" <<<'{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Approve the irreversible choice?"}]}}')" ]]
 payload=$(jq -cn --arg cwd "$PWD" '{cwd:$cwd,prompt:"hello",session_id:"fixture"}')

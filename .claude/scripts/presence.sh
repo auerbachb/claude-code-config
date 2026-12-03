@@ -115,15 +115,25 @@ fmt_time() { date -r "$1" '+%a %H:%M %Z' 2>/dev/null || date -d "@$1" '+%a %H:%M
 LIB_DIR="$HERE/lib"
 JQ_DECIDE_INCLUDE='include "presence-decision";'
 
-# The effective state as one JSON object. Never fails: an unreadable file is "unset".
+# Display reads keep their historical unset fallback. Scheduling and question
+# routing validate the same snapshot they consume and report an unknown read.
 effective_json() {
-  local n
+  local strict="${1:-0}" n prefix="$JQ_DECIDE_INCLUDE" opts=(-c)
   n=$(now)
   if [ ! -f "$STATE_FILE" ]; then
+    if [ "$strict" -eq 1 ]; then
+      strict_away || { printf 'presence.sh: %s\n' "$STRICT_WHY" >&2; return "$UNKNOWN_RC"; }
+    fi
     printf '{"state":"unset","source":"none","until_epoch":null,"declared_epoch":null,"machine_on":true,"expired":false,"lapsed":false,"away":false,"remaining_seconds":null,"now_epoch":%s}\n' "$n"
     return 0
   fi
-  "$JQ" -L "$LIB_DIR" -c --argjson now "$n" "$JQ_DECIDE_INCLUDE"'
+  if [ "$strict" -eq 1 ]; then
+    opts=(-cs)
+    prefix="$prefix"' strict_away($now) as $verified | .[0]
+      | if (.presence.here_window | type) as $t | $t == "null" or $t == "string"
+        then . else error("invalid here window identity") end | '
+  fi
+  "$JQ" -L "$LIB_DIR" "${opts[@]}" --argjson now "$n" "$prefix"'
     (.presence | if type == "object" then . else {} end) as $p
     | (.unattended | if type == "object" then . else {} end) as $u
     | decide($p; $u; $now)
@@ -134,8 +144,11 @@ effective_json() {
     | if .source == "presence" and .state == "here" and (.away | not) then
         .here_window = ($p.here_window // ("legacy-" + (.declared_epoch | tostring)))
       else . end
-    | del(.lapse)' "$STATE_FILE" 2>/dev/null ||
-    printf '{"state":"unset","source":"none","until_epoch":null,"declared_epoch":null,"machine_on":true,"expired":false,"lapsed":false,"away":false,"remaining_seconds":null,"now_epoch":%s}\n' "$n"
+    | del(.lapse)' "$STATE_FILE" 2>/dev/null && return 0
+  if [ "$strict" -eq 1 ]; then
+    printf 'presence.sh: could not validate the presence snapshot\n' >&2; return "$UNKNOWN_RC"
+  fi
+  printf '{"state":"unset","source":"none","until_epoch":null,"declared_epoch":null,"machine_on":true,"expired":false,"lapsed":false,"away":false,"remaining_seconds":null,"now_epoch":%s}\n' "$n"
 }
 
 status_line() { # JSON
@@ -171,8 +184,7 @@ cmd_status() {
     esac
   done
   reconcile_closing
-  if [ "$strict" -eq 1 ]; then strict_away || { printf 'presence.sh: %s\n' "$STRICT_WHY" >&2; return "$UNKNOWN_RC"; }; fi
-  j=$(effective_json)
+  j=$(effective_json "$strict") || return $?
   if [ "$json" -eq 1 ]; then printf '%s\n' "$j"; else status_line "$j"; fi
 }
 
