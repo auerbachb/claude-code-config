@@ -48,7 +48,15 @@ async function check() {
     if (!fresh || current !== epoch || document.hidden) return;
     const sameVisit = fresh.dataset.generation === area.dataset.generation;
     const previous = new Map(Array.from(area.querySelectorAll('article'), card => [card.dataset.question, card]));
-    const desired = Array.from(fresh.children, card => sameVisit && previous.get(card.dataset.question) || card);
+    const desired = Array.from(fresh.children, card => {
+      const existing = sameVisit && previous.get(card.dataset.question);
+      if (!existing) return card;
+      // unattended.sh update changes the brief while the operator may be typing below it.
+      const updatedBrief = card.querySelector('dl');
+      const currentBrief = existing.querySelector('dl');
+      if (!currentBrief.isEqualNode(updatedBrief)) currentBrief.replaceWith(updatedBrief);
+      return existing;
+    });
     // Only remove stale or moved cards. A surviving form keeps focus, typed text and selection.
     const retained = new Set(desired);
     for (const child of [...area.children]) if (!retained.has(child)) child.remove();
