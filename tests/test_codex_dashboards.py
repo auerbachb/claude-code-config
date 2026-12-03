@@ -178,7 +178,9 @@ class InstalledDashboards(unittest.TestCase):
         self.assertEqual(visible["merged"], {"state": "complete", "items": []})
 
     def test_calendar_matches_observed_cross_year_and_dst(self):
-        for until, expected in [("2022-01-03T19:00:00Z", "2021-12-30T12:00:00-05:00"),
+        for until, expected in [("2020-06-20T19:00:00Z", "2020-06-19T12:00:00-04:00"),
+                                ("2021-06-19T19:00:00Z", "2021-06-17T12:00:00-04:00"),
+                                ("2022-01-03T19:00:00Z", "2021-12-30T12:00:00-05:00"),
                                 ("2020-03-09T18:00:00Z", "2020-03-06T12:00:00-05:00"),
                                 ("2020-07-06T18:00:00Z", "2020-07-02T12:00:00-04:00")]:
             result = self.invoke("standup", [gh(["repo", "view"], error=1)], "--until", until, status=1)

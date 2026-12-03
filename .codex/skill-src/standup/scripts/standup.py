@@ -24,8 +24,10 @@ def previous_workday(end, eastern):
     day = end.astimezone(eastern).date() - dt.timedelta(days=1)
     holidays = set()
     for year in (day.year - 1, day.year, day.year + 1):
-        for month, number in ((1, 1), (6, 19), (7, 4), (11, 11), (12, 25)):
+        for month, number in ((1, 1), (7, 4), (11, 11), (12, 25)):
             holidays.add(observed(dt.date(year, month, number)))
+        if year >= 2021:
+            holidays.add(observed(dt.date(year, 6, 19)))
         holidays.update(nth(year, m, wd, n) for m, wd, n in ((1, 0, 3), (2, 0, 3), (9, 0, 1), (10, 0, 2)))
         last_may = dt.date(year, 5, 31)
         holidays.add(last_may - dt.timedelta(days=last_may.weekday()))
