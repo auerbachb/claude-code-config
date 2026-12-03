@@ -470,8 +470,9 @@ check_eq true "$(jq -r .met <<<"$OUT")" "--live from cold: the green, approved P
 check_eq 1 "$(calls reviews)" "--live: the nested readers also read live (one review read in total)"
 reset_all; PR_SNAPSHOT_TTL=60 SLOW_READ_CACHE_TTL=300 run_gate_b --live
 check_eq 0 "$(all_files)" "--live beats a caller that sets both lifetimes high"
-for f in .claude/skills/wrap/SKILL.md .claude/skills/merge/SKILL.md .claude/agents/phase-c-merger.md .claude/skills/wrap/references/wrap-merge-gate-recovery.md; do
-  if grep -qE '(merge-gate\.sh|MERGE_GATE_SH).*--live' "$REPO_ROOT/$f"; then ok "$f: the pre-merge gate call passes --live"; else bad "$f: the pre-merge gate call does not pass --live"; fi
+for f in .claude/skills/wrap/SKILL.md .claude/scripts/wrap-gate-audit.sh .claude/skills/merge/SKILL.md .claude/agents/phase-c-merger.md .claude/skills/wrap/references/wrap-merge-gate-recovery.md; do
+  # Comment lines are skipped, so a header that mentions --live cannot stand in for the call.
+  if grep -vE '^[[:space:]]*#' "$REPO_ROOT/$f" | grep -qE '(merge-gate\.sh|MERGE_GATE_SH).*--live'; then ok "$f: the pre-merge gate call passes --live"; else bad "$f: the pre-merge gate call does not pass --live"; fi
 done
 unset FAKE_REVIEWS FAKE_THREADS
 export FAKE_CHECK_RUNS="$ONE_RUN"

@@ -281,6 +281,7 @@ opt-in of issue #1544.
 | [workspace-artifacts.test.sh](../tests/workspace-artifacts.test.sh) | Verify cadence artifact cleanup with disposable Git/files, terminal PRs, liveness, guarded publication and retention races |
 | [workspace-sweep.test.sh](../tests/workspace-sweep.test.sh) | Exercise finished-worktree cadence with real disposable Git cleanup and extracted orchestration commands |
 | [worktree-isolation-shapes.test.sh](../tests/worktree-isolation-shapes.test.sh) | Tests `worktree-status.sh` and `wait-until.sh` — the issue #1470 command shapes |
+| [wrap-gate-audit.test.sh](../tests/wrap-gate-audit.test.sh) | Tests `wrap-gate-audit.sh` — /wrap Step 2.1 gate capture and audit persistence as plain calls (issue #2714) |
 <!-- catalog:rows:end -->
 
 ## Pointing a merge-gate suite at another checkout
