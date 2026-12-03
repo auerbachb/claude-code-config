@@ -33,8 +33,10 @@
 #
 # PUBLIC FUNCTIONS
 #   hq_db_connect          validate env + probe; exits 7 on any failure
-#   hq_db_try_connect      the same probe; returns 1 instead of exiting 7,
-#                          with the reason in HQ_DB_CONNECT_ERROR
+#   hq_db_try_connect      the same probe; returns 1 instead of exiting,
+#                          with the reason in HQ_DB_CONNECT_ERROR. A bad
+#                          schema is a return here (the strict connect still
+#                          exits 4), so an optional copy can warn and go on.
 #   hq_psql ARGS...        run psql with the scoped env (-X -w -q, ON_ERROR_STOP)
 #                          under the connect-phase deadline; needs hq_db_connect
 #   hq_db_script ARGS...   run the SQL script on stdin in ONE READ COMMITTED
@@ -331,17 +333,15 @@ hq_psql() {
   return "$hq__rc"
 }
 
-# hq_db_prepare — the probe hq_db_connect and hq_db_try_connect share.
-# Returns 0 once a probe query has succeeded (HQ_CONN_MARKER is set). On a
-# bad HUMAN_QUEUE_SCHEMA, exits 4: that message is already printed. On
-# anything else that makes the database unusable, returns 1 and sets
-# HQ_DB_CONNECT_ERROR to the one-line reason, with nothing printed.
-hq_db_prepare() {
+# hq__db_probe — the connection probe. HQ_SCHEMA is already set. Returns 0
+# once a probe query has succeeded (HQ_CONN_MARKER is set). On anything that
+# makes the database unusable, returns 1 and sets HQ_DB_CONNECT_ERROR to the
+# one-line reason, with nothing printed. The watchdog and the probe itself
+# are unchanged from the strict connect path.
+hq__db_probe() {
   local rc pid wd version_file
 
   HQ_DB_CONNECT_ERROR=""
-  HQ_SCHEMA=$(hq_schema) || exit "$?"
-
   if [ -z "${HUMAN_QUEUE_DATABASE_URL:-}" ]; then
     HQ_DB_CONNECT_ERROR="HUMAN_QUEUE_DATABASE_URL is not set — database unavailable"
     return 1
@@ -412,18 +412,37 @@ hq_db_prepare() {
   return 1
 }
 
+# hq_db_prepare — schema check plus the probe. Returns 0 once a probe query
+# has succeeded (HQ_CONN_MARKER is set). On a bad HUMAN_QUEUE_SCHEMA, exits 4:
+# that message is already printed. On anything else that makes the database
+# unusable, returns 1 and sets HQ_DB_CONNECT_ERROR, with nothing printed.
+hq_db_prepare() {
+  HQ_DB_CONNECT_ERROR=""
+  HQ_SCHEMA=$(hq_schema) || exit "$?"
+  hq__db_probe
+}
+
 # hq_db_connect — exits 4 on a bad HUMAN_QUEUE_SCHEMA, 7 on anything that
 # makes the database unusable; returns 0 once a probe query has succeeded.
 hq_db_connect() {
   hq_db_prepare || hq_die_unavailable "$HQ_DB_CONNECT_ERROR"
 }
 
-# hq_db_try_connect — hq_db_connect that returns 1 instead of exiting 7, with
-# the reason in HQ_DB_CONNECT_ERROR and nothing printed. A bad schema still
-# exits 4. Used when a copy of data is optional and the command's own result
-# must still be printed (the task mirror, issue #2565).
+# hq_db_try_connect — hq_db_connect that returns 1 instead of exiting, with
+# the reason in HQ_DB_CONNECT_ERROR and nothing printed. A bad schema is the
+# same return (the message, no second diagnostic), so the task mirror can
+# warn and still print the GitHub list (issue #2666). Strict callers keep
+# hq_db_connect, which still exits 4.
 hq_db_try_connect() {
-  hq_db_prepare
+  local rc=0 schema
+  HQ_DB_CONNECT_ERROR=""
+  schema=$(hq__schema_check) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    HQ_DB_CONNECT_ERROR="$schema"
+    return 1
+  fi
+  HQ_SCHEMA="$schema"
+  hq__db_probe
 }
 
 # hq_db_script ARGS... — runs the SQL script on stdin as ONE transaction in

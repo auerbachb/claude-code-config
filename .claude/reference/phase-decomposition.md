@@ -14,9 +14,9 @@ Canonical reference for per-phase subagent procedures. Used by agent definitions
 
 1. Read handoff file on startup (GitHub API fallback if missing)
 2. Before ANY `@greptileai` trigger, check daily budget (see `greptile.md`)
-3. CR path: poll for review (fast-path → check BugBot → 10-min BugBot timeout → Greptile trigger). BugBot path: poll for BugBot review on the 3 endpoints. Greptile path: poll for existing Greptile review; only re-trigger `@greptileai` for P0 findings (max 3 reviews/PR).
-4. Greptile findings: classify P0/P1/P2, fix all, commit, push, reply. Re-trigger only for P0 (max 3 reviews/PR).
-5. CR gate: verify an explicit `state: "APPROVED"` CR review exists on the current HEAD SHA (stale approvals don't count — re-trigger if the latest approval's `commit_id` is not HEAD)
+3. CR path: poll for a free review. A missing free verdict is `no_reviewer`: keep polling, post no `@cursor review` and no `@greptileai`, and let the no-review override meet the gate when its window passes. Paid BugBot or Greptile runs only with an owner grant (`paid-review-grant.sh`). BugBot path: poll for a BugBot review on the 3 endpoints. Greptile path: poll for an existing Greptile review; a further `@greptileai` post is another paid review and needs its own owner grant.
+4. Greptile findings: classify P0/P1/P2, fix all, commit, push, reply. A P0 re-trigger is another paid review and needs its own owner grant (max 3 reviews/PR). Do not re-trigger for P1 or P2.
+5. CR gate: when no review was requested and the no-review override window has passed, that override satisfies the gate. When a review exists, it must be an explicit `state: "APPROVED"` review on the current HEAD SHA.
 6. Update handoff file. Deduplicate: `string[]` by exact value, `findings_dismissed` by `.id`.
 7. Print exit report and EXIT.
 
@@ -106,7 +106,7 @@ A subagent that inherits implicit context from your session will fail when that 
 
 ### Concrete prompt template
 
-Model and `mode: "bypassPermissions"` are Agent-call parameters, never prompt text, and both are required at every call site (`subagent-orchestration.md` §How to Spawn Subagents and §Model Selection); effort is not settable on an Agent call at all. The `**Model:** / **Effort:**` header belongs to click-to-launch chips and live card tool payloads, which `chip-spawn.md` requires to carry both; that contract does not reach an Agent-call prompt body like the one below.
+The model, and an optional per-launch `effort` for a non-fork agent on Claude Code ≥ 2.1.292, belong on the Agent call, never in prompt text (`subagent-orchestration.md` §How to Spawn Subagents and §Model Selection; `agent-launch-mode-effort-check-2026-12.md`). Routing does not pick effort. Do not pass a permission `mode`. A child inherits the parent's mode. Frontmatter `permissionMode` applies only when the parent is not in `bypassPermissions`, `acceptEdits`, or `auto`; those parent modes override it. The `**Model:** / **Effort:**` header belongs to click-to-launch chips and live card tool payloads, which `chip-spawn.md` requires to carry both; that contract does not reach an Agent-call prompt body like the one below.
 
 The bracketed lines below are **mandatory substitutions**, not content: replace each with the full verbatim block from `.claude/reference/subagent-phase-guardrails.md` before dispatching. A prompt sent with the brackets still in it carries no guardrails at all. The three shown are the Phase A set; that file names the set for every other spawn type.
 

@@ -27,6 +27,7 @@
 #   bgwork-ceiling.sh --note-started <kind> [--session ID]
 #   bgwork-ceiling.sh --record-armed        [--session ID]
 #   bgwork-ceiling.sh --check               [--session ID]
+#   bgwork-ceiling.sh --check-watch         [--session ID]
 #   bgwork-ceiling.sh --tick                [--session ID]
 #   bgwork-ceiling.sh --arm-command         [--session ID]
 #   bgwork-ceiling.sh --status              [--session ID]
@@ -47,7 +48,10 @@
 #                   and ticking; exit 1 when background work is in flight and
 #                   unarmed; exit 3 when it was armed but has not ticked within
 #                   the stale threshold (the Monitor most likely expired —
-#                   .claude/reference/monitor-expiry.md). Silent on stdout.
+#                   .claude/reference/monitor-expiry.md). Also prints a read-only
+#                   advisory if a finished subagent still owns a background task
+#                   or its tasks cannot be checked. That never changes this status.
+#   --check-watch   Check only watch liveness (PostToolUse hot path).
 #   --tick          What the armed watch runs on a loop. Every tick touches the
 #                   claude-bgceiling-ticked-<id> liveness marker that --check
 #                   and --status read, so a watch that expired is detectable
@@ -178,6 +182,51 @@ log_event() {
     "$(date -u +%FT%TZ)" "$SESSION_ID" "$event" "$detail" >> "$LOG_FILE" 2>/dev/null || true
 }
 
+report_leftovers() (
+  local projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
+  local sweep="${SCRIPT_PATH%/*}/leftover-task-sweep.sh" session_dir notice scratch="" remaining
+  # The registered Stop timeout includes this scan’s two seconds, bounded-run's
+  # five seconds of worst-case termination/reaping, and the watch check itself.
+  local deadline=$((SECONDS + 2))
+  # Never turn an untrusted session id into a path, or inspect a sibling session.
+  if [[ "$RUNTIME_SESSION_ID" != "$SESSION_ID" || "$SESSION_ID" == "." || "$SESSION_ID" == ".." ]]; then
+    echo "LEFTOVER TASKS UNKNOWN: cannot locate this session's transcripts."
+    return
+  fi
+  if [[ -d "$projects" && ( ! -r "$projects" || ! -x "$projects" ) ]]; then
+    echo "LEFTOVER TASKS UNKNOWN: cannot read the projects directory."
+    return
+  fi
+  for session_dir in "$projects"/*/"$SESSION_ID"; do
+    [[ -d "$session_dir/subagents" ]] || continue
+    if [[ -z "$scratch" ]]; then
+      if ! source "${SCRIPT_PATH%/*}/lib/bounded-run.sh" || ! scratch=$(mktemp -d); then
+        echo "LEFTOVER TASKS UNKNOWN: could not initialize the bounded check."
+        return
+      fi
+      CAPTURE="$scratch/out"
+      CAPTURE_ERR="$scratch/err"
+      trap 'rm -rf "$scratch"' EXIT
+    fi
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+      echo "LEFTOVER TASKS UNKNOWN: finished-subagent check reached its time limit."
+      return
+    fi
+    if [[ ! -x "$sweep" ]] ||
+       ! run_bounded "$remaining" "$sweep" --report --json --finished-only --session-dir "$session_dir" ||
+       ! notice=$(jq -er '
+         if .ok == true and (.tasks | type == "array") then
+           [.tasks[] | "LEFTOVER TASK: finished \(.agent) still has background task \(.task_id) running (pid \(.holders | map(.pid | tostring) | join(", ")))."] | join("\n")
+         else error("invalid leftover sweep report") end
+       ' "$CAPTURE"); then
+      printf 'LEFTOVER TASKS UNKNOWN: could not check finished subagents in %s.\n' "$session_dir"
+    elif [[ -n "$notice" ]]; then
+      printf '%s\n' "$notice"
+    fi
+  done
+)
+
 resolve_tick_stale() {
   local raw="${CLAUDE_BGCEILING_TICK_STALE_SECONDS:-}"
   # Force base 10: a leading zero would otherwise read as octal ("060" -> 48).
@@ -204,7 +253,7 @@ while (( $# > 0 )); do
       KIND="$2"
       shift
       ;;
-    --record-armed|--check|--tick|--arm-command|--status|--clear|--ceiling-seconds)
+    --record-armed|--check|--check-watch|--tick|--arm-command|--status|--clear|--ceiling-seconds)
       [[ -n "$MODE" ]] && die_usage "only one mode may be given (already have --$MODE)"
       MODE="${1#--}"
       ;;
@@ -242,7 +291,7 @@ fi
 # The two agent-facing modes refuse to guess. A bare --arm-command used to
 # print `--session default`, which the arm hook (keyed on the payload session
 # id) then rejected — a watch that ran but never counted (Issue #2201).
-if [[ "$MODE" == "arm-command" || "$MODE" == "check" ]]; then
+if [[ "$MODE" == "arm-command" || "$MODE" == "check" || "$MODE" == "check-watch" ]]; then
   if (( SESSION_GIVEN == 1 )) && [[ -z "$SESSION_ID" || "$SESSION_ID" == -* ]]; then
     die_usage "--session needs a real session id with --$MODE, got '${SESSION_ID}'"
   fi
@@ -302,7 +351,8 @@ case "$MODE" in
     log_event "armed" "ceiling_s=${CEILING_S}"
     ;;
 
-  check)
+  check|check-watch)
+    if [[ "$MODE" == "check" ]]; then report_leftovers; fi
     # Nothing started -> nothing to guard.
     [[ -f "$BGWORK_FILE" ]] || exit 0
     [[ -f "$ARMED_FILE" ]] || exit 1

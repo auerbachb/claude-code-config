@@ -74,7 +74,7 @@ Then update the failure streak from this tick's terminal outcomes, in completion
 
 Name each blocked pipeline's issue and its blocker, so the user can see at a glance whether this is one broken thing or three unrelated ones — that distinction is the entire value of halting on a streak rather than on a count.
 
-The placement is the point: D2 reads `refill_halted` to decide whether to launch, so evaluating the threshold in D4 would let the very tick that crossed it refill first and halt afterwards, pushing one more pipeline into a board already known to be failing. A halt that takes effect one tick late is a halt that fired after the damage.
+For the ordering of the halt and refill, see `.claude/reference/pm-day-mode.md` §Exits, pauses, and the one halt.
 
 **D2 — Refill.** Run **Step 3.4 unchanged** — the pause read with its exit-code table, `$SCOPE` narrowing, operator order, claimed successors and standing picks, then backlog top-up (with the operator-priority re-read), per-pick re-validation, overlap chains, `FREE` from `active-work-cap.sh`, and the reported-not-proposed launch lines. Day-mode conditions sit **on top of** it, none replacing any part.
 
@@ -154,7 +154,7 @@ printf 'HORIZON_STATUS=%s\nHORIZON_REFILL_OK=%s\nHORIZON_PARK=%s\nHORIZON_IDLE_R
 - **Refill runs only when `refill_halted` on `$DAY_STATE_PATH` is `false`.** This is day mode's own automatic halt, set in D1 the moment the streak crosses the threshold so it binds on the same tick, and it is deliberately a *separate* field from `.repos[<key>].refill`: that one is contractually human-written-only, and a machine writing it would blur the very distinction that keeps issue text from being able to halt a pipeline. Read both; refill needs both clear. Report a halt as `paused (pipeline failures)` on the idle line.
 - **Refill runs only when `credit-budget.sh --check` exits 0 (`ok`).** Read it once per D2 tick (same moment as the refill.paused read, not in a separate phase). Apply 3.4's exit-code table: exit 1 (`reached`) → land near-done work and park (3.4's budget gate above); exit 2 (`unknown`) → conservative posture — finish in-flight, start nothing new, report `paused (budget unknown)`. The budget check is re-read per pick exactly as refill.paused is.
 - **Record a census on other D2 holds too.** If failure halt, pause, priority, budget, or deadline prevents the normal 3.4 dispatch path, take the same counts and use 3.4’s gate mapping once before leaving the evaluation.
-- **At most one new chip per turn — counting the arming turn as tick 0.** Day mode runs for hours, so a thread-prompt issue deferred now is offered on the next tick, minutes later — spreading costs nothing, and a wall of chips is the exact failure day mode exists to end (#1190). `FREE` still bounds it from above; this is a second, tighter bound that applies only in day mode. **The bound covers Step 1's dispatch too, not just later ticks:** Step 1 runs inside the arming turn and reaches 3.1's chip path bounded only by `FREE`, so without this it would be the *first* turn of a run that emits six chips at once — the failure, on the turn most likely to be watched. Report the rest as deferred exactly as 3.1 already does, with `Deferred (cap)` rows so nothing is forgotten; they are re-offered one per tick as the run proceeds. Inline dispatch is **not** rate-limited — it fills to the ceiling on the turn it can.
+- **At most one new chip per turn — counting the arming turn as tick 0.** Apply `FREE` and this limit to Step 1 and subsequent ticks. List the remaining candidates as `Deferred (cap)` and re-offer them one per tick. Inline dispatch still fills to its ceiling. See `.claude/reference/pm-day-mode.md` §The chip bound: one per tick.
 
 For the immediate tick of an arming invocation, a gate that prevents Step
 3.4 records `3.4 skipped` with the observed hold reason before any early
@@ -192,12 +192,12 @@ PREV_STREAK=$("$SESSION_STATE_SH" --get "$DAY_STATE_PATH.digest_streak")
 if [ "$DAY_DIGEST" = "$PREV_DIGEST" ]; then DAY_STREAK=$(( PREV_STREAK + 1 )); else DAY_STREAK=0; fi
 ```
 
-**Reset to `0`, not `1`** — day mode's streak is fleet-shaped like `/pr-monitor-and-manage`'s, and unlike `/babysit-pr` it writes nothing `polling-backoff-warn.sh` reads (that hook watches `.prs[N].*`), so PMM's convention is the one to match. Then:
+Reset the fleet digest streak to `0` on change (`.claude/reference/pm-day-mode.md` §The digest tuple). Then apply this cadence.
 
 | `digest_streak` | Cadence |
 |-----------------|---------|
 | `< 3` | base (`cadence_base_minutes`) |
-| `>= 3` | `max(15, 3 × base)` minutes, then 51–75m is pulled back to 45m |
+| `>= 3` | `max(15, 3 × base)` minutes, then 60–75m is pulled back to 45m |
 | `>= 9` | pause — `stable-frozen` (D4) |
 
 Compute the tier into an explicit variable, because the re-arm below must sleep for the **effective** cadence and 2D.2's arming template names only the base one:
@@ -212,7 +212,7 @@ DAY_EFF_MIN=$DAY_BASE_MIN
 if [ "$DAY_STREAK" -ge 3 ]; then
   DAY_EFF_MIN=$(( DAY_BASE_MIN * 3 ))
   [ "$DAY_EFF_MIN" -lt 15 ] && DAY_EFF_MIN=15
-  [ "$DAY_EFF_MIN" -ge 51 ] && [ "$DAY_EFF_MIN" -le 75 ] && DAY_EFF_MIN=45
+  [ "$DAY_EFF_MIN" -ge 60 ] && [ "$DAY_EFF_MIN" -le 75 ] && DAY_EFF_MIN=45
 fi
 ```
 

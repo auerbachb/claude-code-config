@@ -86,6 +86,21 @@ ctx="$(run_hook "$PR" | context_of)"
 grep -q "90m" <<<"$ctx" || fail "expected 90m in message at base=30m, got: $ctx"
 ok "streak=3 base=30m → widen to 90m (left as a long gap)"
 
+# ── 4c. 51–59m stays inside the hour; 60 and 75 pull back; 78 does not ───────
+for spec in "17 51" "18 54" "19 57" "25 45" "26 78"; do
+  set -- $spec
+  write_state "$PR" "{\"digest_streak\":3,\"babysit\":{\"cadence_base_minutes\":$1}}"
+  ctx="$(run_hook "$PR" | context_of)"
+  grep -q "replacement at ${2}m" <<<"$ctx" || fail "base $1 should widen to ${2}m, got: $ctx"
+done
+write_state "$PR" '{"digest_streak":4,"babysit":{"cadence_base_minutes":17},"last_cron_action":{"type":"update","interval":"51m"}}'
+ctx="$(run_hook "$PR" | context_of)"
+[[ -z "$ctx" ]] || fail "base 17 already at 51m must stay quiet, got: $ctx"
+write_state "$PR" '{"digest_streak":4,"babysit":{"cadence_base_minutes":17},"last_cron_action":{"type":"update","interval":"45m"}}'
+ctx="$(run_hook "$PR" | context_of)"
+grep -q "replacement at 51m" <<<"$ctx" || fail "a stored 45m widen is stale for base 17, got: $ctx"
+ok "51-59m stays, 60-75m pulls back to 45, and a stale 45m at base 17 emits 51m once"
+
 # ── 5. No mid-tier: streak=6 with base=5m still widens to 15m (not 5m) ──────
 write_state "$PR" '{"digest_streak":6,"babysit":{"cadence_base_minutes":5}}'
 ctx="$(run_hook "$PR" | context_of)"

@@ -142,3 +142,37 @@ delivery at the caller boundary, not an acknowledgment from the ultimate UI.
 Pending state is not authoritative; `--clear` removes it. The existing200-child,
 256KiB notice,1MiB cache and3-second probe bounds remain. Overflow stays unknown
 and retains previous dedup state; it does not certify progress or stop a child.
+
+### Closing registry entries: which evidence is verified (issue #2498)
+
+`background-task-reap.sh` closes `running` registry entries the completion hook never sees. Each evidence path it trusts, and how far that trust has been checked:
+
+| Evidence | Status | Notes |
+|----------|--------|-------|
+| Stop/SubagentStop `background_tasks` array omits the id | Assumed runtime contract, exercised by tests | The runtime builds the list before Stop hooks run, so `--reap` never closes an entry registered or updated within `CLAUDE_BACKGROUND_TASK_REAP_GRACE_S` (default 120 s). A background subagent's registration can land after the snapshot; delay only keeps the entry open, and the next Stop closes it. A missing, null or id-less list closes nothing. |
+| `<task-notification>` prompt with a terminal `<status>` | Verified shape | Only a prompt made entirely of notification blocks retires the named ids. |
+| Exit marker `[exited with code N]` as the last line of the task's output file | Verified for background Bash task output files | Agent output files are symlinks into the transcript and are skipped, so an Agent never closes on this path. |
+| Bash `tool_response.pid` (and its aliases) recorded as `task_pid` | **Unverified** field name | When absent, nothing is recorded and the pid path never fires. When present, an entry closes only when `kill -0` reports no such process (ESRCH), or when `ps -o lstart` (read under `LC_ALL=C TZ=UTC` at both registration and reap) shows a different start time. A permission error, a failed or empty `ps`, or a missing recorded start time leaves the entry open. |
+| Foreground Agent result `status: "completed"` | **Unverified** field value | A finished foreground Agent registers as `done` rather than `running`. Without the field it stays `running` and the next Stop list closes it as `abandoned`. |
+| Owning Claude Code process gone (`owner_pid` + `owner_pid_start`, `--reap-proven` at SessionStart) | Verified on the desktop app: `--owner-pid auto` from the arm hook finds the `claude` executable among its ancestors | Same pid rule as `task_pid` (ESRCH, or a reused pid whose start differs). Agent, Monitor and Workflow run inside that process. A Bash entry also needs a process table with no orphaned runtime Bash wrapper (args carrying `/shell-snapshots/snapshot-`, or `pwd -P >|` with `/claude-`, whose parent is neither a Claude Code process nor another wrapper); that wrapper shape is an **assumed** runtime contract, so the table must also show at least one process with that shape, or Bash entries stay open. A recorded `task_pid` outranks the owner. No ancestor named `claude` (an npm `node` install) records nothing. |
+| No live Claude Code process existed when the entry was last written (`--reap-unowned`, owner-run) | Verified ordering of two clocks read from the same system clock: `started_at`/`updated_at` (`date -u`) and `ps -o lstart` | For entries with no `task_pid` and no `owner_pid`. Live processes are every `claude` executable, every process whose args name `@anthropic-ai/claude-code`, and every pid in the runtime session registry (`~/.claude/sessions/<pid>.json`) not confirmed gone. An unreadable table, registry or start time writes nothing. While any process older than the entry lives, the entry stays `running`. |
+
+Age alone never closes an entry, and `StopFailure` or `SessionEnd` never closes one on the event alone.
+
+#### Leak paths (audit, issue #2498)
+
+| Path | Why the entry stayed `running` | Closer | Reproduction |
+|------|-------------------------------|--------|--------------|
+| Monitor expiry (30 min on the desktop app), finished background Bash or Workflow, in a live session | No completion hook for those types | Next Stop/SubagentStop list (PR #2661) | `background-task-reap.test.sh` (expired Monitor, end to end) |
+| Claude Code process crash, usage-limit death (`StopFailure`), killed session (`SessionEnd`), `/end` or `/pause` exiting before its transitions land | The session never sends another Stop list; the tool response carries no task pid or Bash output path, so `--reap-proven` had no proof | Owner proof at the next SessionStart in any session | `background-task-owner-reap.test.sh` section 1 (end to end through the arm hook and the SessionStart hook) |
+| Entries registered before the owner record existed (about 8,700 on 2026-12-03, nearly all from 2026-11-09..18) | No pid, no output file, no owner, and their sessions are gone | `--reap-unowned`, run by the owner | `background-task-owner-reap.test.sh` section 3 |
+
+Owner-run sweep for the existing entries (dry run first; `--apply` writes under the state lock):
+
+```bash
+R="$HOME/.claude/skills-worktree/.claude/scripts/background-task-registry.sh"
+"$R" --reap-unowned            # prints would_retire, by_type, cutoff; writes nothing
+"$R" --reap-unowned --apply    # retires those entries as abandoned (stopping → stopped)
+```
+
+A dry run against a copy of the owner's state file on 2026-12-03 reported 8,743 of 8,764 live entries (agent 255, bash 5,585, monitor 2,899, workflow 4) with 10 live Claude Code processes. Compaction (PR #2494) archives them once they are terminal.

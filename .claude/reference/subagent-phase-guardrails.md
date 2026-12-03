@@ -6,6 +6,8 @@ Verbatim SAFETY/MINDSET/SKILLS/QUESTIONS/RESOLVE blocks for subagent spawn promp
 
 **Operator-only steps (every phase, issue #2561):** a sub-agent that reaches a step only the operator can do, after the capability ladder has failed, reports it as an `OWNER_ACTION:` line above its exit report (`.claude/reference/exit-report-format.md`). The parent saves it with `owner-task.sh add` (`.claude/reference/owner-tasks.md`); the sub-agent neither saves it nor waits for him. Phase A and B prompts carry this paragraph with the full file; Phase C, whose prompt takes only RESOLVE and SAFETY, carries it in `.claude/agents/phase-c-merger.md`.
 
+**Throwaway databases (every phase, issue #2278):** start a test database only with `with-throwaway-pg.sh`, resolved like every other helper. Never run `pg_ctl start`, `initdb`, or a detached `postgres`. The wrapper owns the server: it is a child of the command, and it is stopped and deleted when that command exits, fails, or is killed. The stray sweep stops a server only when it is one of these test databases, it has no clients, and its owning session is gone. It never stops a Homebrew, system, or any other server outside a Claude scratchpad or an agent worktree.
+
 ---
 
 ## RESOLVE (Portable Script Resolution)

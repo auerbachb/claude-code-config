@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -14,6 +15,93 @@ import time
 spec = importlib.util.spec_from_file_location("finished_cleanup", Path(__file__).with_name("stale-cleanup-finished.py"))
 finished = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(finished)
+
+
+def cwd_pins_directory(cwd_pids, directory, ignored_pids):
+    """True when a live cwd inside ``directory`` should block removal.
+
+    ``ignored_pids`` holds only ownerless test servers whose processes are
+    already gone. A classify-eligible server that is still alive keeps the
+    directory pinned. Any other process whose cwd is the directory or inside
+    it does too.
+    """
+    root = str(directory)
+    ignored = set()
+    for pid in ignored_pids or ():
+        if type(pid) is int:
+            ignored.add(pid)
+    for pid, cwd in cwd_pids or ():
+        if type(pid) is int and pid in ignored:
+            continue
+        if not isinstance(cwd, str):
+            continue
+        if cwd == root or cwd.startswith(root + "/"):
+            return True
+    return False
+
+
+def _dev_server_sweep_script():
+    override = os.environ.get("DEV_SERVER_SWEEP_SH")
+    if override:
+        return override
+    return str(Path(__file__).resolve().parents[1] / "dev-server-sweep.sh")
+
+
+def _process_gone(pid):
+    """True only when the kernel reports that this pid no longer exists."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def ownerless_server_pids(root):
+    """Pids of ownerless test databases that are gone after the stop.
+
+    ``--classify`` action ``stop`` means the server is eligible, not that it
+    stopped. A pid is returned only when that process no longer exists, so a
+    failed stop cannot unpin a live server. A failure returns an empty set so
+    the scratch skip stays conservative.
+    """
+    script = _dev_server_sweep_script()
+    if not os.path.isfile(script):
+        return set()
+    try:
+        proc = subprocess.run(["/bin/bash", script, "--classify"], cwd=root,
+                              capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return set()
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        return set()
+    pids = set()
+    if not isinstance(doc, dict):
+        return pids
+    for row in doc.get("servers") or []:
+        if isinstance(row, dict) and row.get("action") == "stop" and _process_gone(row.get("pid")):
+            pids.add(row["pid"])
+    return pids
+
+
+def stop_ownerless_test_servers(root):
+    """Best-effort stop. Never raises: a sweep failure must not block cleanup."""
+    script = _dev_server_sweep_script()
+    if not os.path.isfile(script):
+        return "failed"
+    try:
+        proc = subprocess.run(["/bin/bash", script, "--stop", "--json"], cwd=root,
+                              capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return "failed"
+    return "ok" if proc.returncode == 0 else "failed"
 
 
 class Artifacts:
@@ -319,8 +407,15 @@ class Artifacts:
         else:
             raise finished.Skip("live_owner_process")
         self.terminal(number)
+        if self.apply:
+            self.ensure_test_servers_stopped()
         self.sweep.census()
-        if any(cwd == str(path) or cwd.startswith(str(path) + "/") for cwd in self.sweep.cwds):
+        pins = self.sweep.cwd_pids
+        if pins is None:
+            pins = [(None, cwd) for cwd in (self.sweep.cwds or [])]
+        # Ignore an ownerless throwaway server only after its process is gone.
+        # A classify-eligible server that is still alive keeps this directory.
+        if cwd_pins_directory(pins, path, self.ownerless_test_server_pids()):
             raise finished.Skip("live_process")
         before = self.inventory(path)
         if any(entry.lstat().st_mtime > self.now - 7 * 86400 for entry, _ in before):
@@ -342,6 +437,21 @@ class Artifacts:
                     row["logical_bytes_reclaimed"] += old[-2]
             path.rmdir()
             row.update(outcome="removed", removed=True)
+
+    def ensure_test_servers_stopped(self):
+        if getattr(self, "_test_servers_swept", False):
+            return
+        self._test_servers_swept = True
+        stop_ownerless_test_servers(str(self.root))
+
+    def ownerless_test_server_pids(self):
+        cached = getattr(self, "_ownerless_test_pids", None)
+        if cached is None:
+            cached = ownerless_server_pids(str(self.root))
+            self._ownerless_test_pids = cached
+        # A pid confirmed gone can be reused before a later directory is
+        # considered. Recheck before treating it as an exemption.
+        return {pid for pid in cached if _process_gone(pid)}
 
     def scratch_locations(self):
         roots = [(self.home / ".claude/scratch", "*"), (Path("/tmp").resolve(), "claude-*")]

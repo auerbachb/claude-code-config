@@ -96,8 +96,9 @@ that row's preference order, named in `reason`. The table never recommends Fable
 a starting tier; only an owner choice, or a parent choice in speed mode, starts there. Speed mode escalates one step at a time: Sonnet
 to Opus, then Opus to Fable (only while Fable is eligible). Default and cheap
 escalate on diagnosis only and never reach Fable unless the owner pins it. A Fable
-worker started by an owner pin keeps its model on retries in speed mode and is
-blocked in default or cheap mode. An explicit owner pin wins in every mode, an
+worker the owner pinned keeps Fable on retries in every mode. A Fable worker with
+no owner pin keeps its model on retries in speed mode and is blocked in default or
+cheap mode unless a parent choice moves it to another eligible model. An explicit owner pin wins in every mode, an
 unavailable pin still blocks, and budget, reserve, launch, review and merge gates
 are unchanged. A mode change affects only later launches.
 

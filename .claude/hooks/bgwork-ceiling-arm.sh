@@ -46,8 +46,9 @@ BACKGROUNDED=$(json_field '.tool_input.run_in_background')
 CWD=$(json_field '.cwd')
 PARENT_AGENT_ID=$(json_field '.agent_id')
 TASK_NAME=$(json_field '.tool_input.name // .tool_input.description')
-OUTPUT_FILE=$(json_field '.tool_response.outputFile // .tool_response.output_file')
+OUTPUT_FILE=$(json_field '.tool_response.outputFile // .tool_response.output_file // .tool_response.persistedOutputPath // .tool_response.persisted_output_path')
 RECOVERY_PATH=$(json_field '.tool_response.worktreePath // .tool_response.worktree_path')
+TASK_PID=$(json_field '.tool_response.pid // .tool_response.shellPid // .tool_response.shell_pid // .tool_response.processId // .tool_response.process_id')
 
 resolve_payload_repo() {
   local key="" payload_examined=0
@@ -102,10 +103,11 @@ register_runtime_task() {
   fi
   local -a args
   args=(--repo "$REPO_KEY" --register --session "$SESSION_ID" --task-id "$task_id"
-        --type "$task_type" --name "$name")
+        --type "$task_type" --name "$name" --owner-pid auto)
   [[ -n "$PARENT_AGENT_ID" ]] && args+=(--parent-agent "$PARENT_AGENT_ID")
   [[ -n "$OUTPUT_FILE" ]] && args+=(--output-file "$OUTPUT_FILE")
   [[ -n "$RECOVERY_PATH" ]] && args+=(--recovery-path "$RECOVERY_PATH")
+  [[ "$TASK_PID" =~ ^[1-9][0-9]*$ ]] && (( 10#$TASK_PID > 1 )) && args+=(--task-pid "$TASK_PID")
   local rc=0
   if [[ -n "$CWD" && -d "$CWD" ]]; then
     (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
@@ -144,6 +146,15 @@ case "$TOOL_NAME" in
   Agent)
     RUNTIME_TASK_ID=$(json_field '.tool_response.agentId')
     [[ -n "$RUNTIME_TASK_ID" ]] && register_runtime_task "$RUNTIME_TASK_ID" agent "${TASK_NAME:-agent:$RUNTIME_TASK_ID}"
+    # A foreground Agent's PostToolUse fires after it finished (its
+    # SubagentStop ran before this registration existed). Record it done, not
+    # running, so the next Stop list does not close it as abandoned. Assumed,
+    # not verified against the runtime: a finished foreground result carries
+    # status "completed"; a background launch carries "async_launched".
+    if [[ -n "$RUNTIME_TASK_ID" && "$BACKGROUNDED" != true \
+          && "$(json_field '.tool_response.status')" == completed ]]; then
+      transition_runtime_task "$RUNTIME_TASK_ID" "done"
+    fi
     ;;
   Workflow)
     RUNTIME_TASK_ID=$(json_field '.tool_response.taskId // .tool_response.backgroundTaskId // .tool_response.workflowId')
@@ -233,7 +244,7 @@ fi
 # get neither advice nor a Stop notice. Advise on that call, and withdraw the
 # spent lapse notice so the Stop guard can report the lapse once more.
 CHECK_RC=0
-"$CEILING_SH" --check --session "$SESSION_ID" || CHECK_RC=$?
+"$CEILING_SH" --check-watch --session "$SESSION_ID" || CHECK_RC=$?
 if (( CHECK_RC == 0 )) || (( CHECK_RC == 3 && started == 0 )); then
   echo '{}'
   exit 0

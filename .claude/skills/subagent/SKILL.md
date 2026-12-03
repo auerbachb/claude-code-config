@@ -4,7 +4,7 @@ description: Run issues inline as subagents directly from a PM thread — any ti
 argument-hint: "#42 [#55 #61 ...] (one or more issue numbers)"
 ---
 
-> **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Explicit status/verbose requests retain tables and reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery.
+> **Human output:** Apply `.claude/reference/decision-only-output.md` to the examples below.
 
 Execute one or more issues as subagents within the current thread. Each issue goes through the full Phase A/B/C orchestration protocol (fix, review, merge prep) while this skill monitors progress and manages transitions. Inline execution is the default for issues of any tier. Only two of Step 4's three too-big criteria route an issue out to a separate thread; the third — "should be split into multiple PRs" — is decomposed into an inline increment chain instead (Step 5.1).
 
@@ -107,7 +107,7 @@ For each valid issue, extract and record:
 
 ## Step 2: Detect Implementation Plan
 
-For each issue, first try the shared CR plan detector — it encapsulates the canonical substantive-plan filter (`cr-plan-filter.py`: CR author, reject issue-enrichment/Issue-Planner boilerplate and "actions performed" ack lines, then require >200 chars of stripped content plus a heading or numbered step — issue #541) behind a stable CLI. Branch on the exit code explicitly — don't swallow it with `|| true`, or a closed issue (exit 3) and a gh API outage (exit 4) look the same as "no plan" (exit 1):
+For each issue, try the shared CR plan detector first. `cr-plan.sh --help` defines its plan filter, polling options and exit statuses.
 
 ```bash
 PLAN=""
@@ -133,7 +133,6 @@ else
 fi
 ```
 
-Exit codes: `0` plan found on stdout, `1` no plan, `3` issue not found/closed, `4` gh/env error (network, missing `python3`, or filter failure). Run `"$CR_PLAN" --help` for full usage.
 
 **If `$PLAN` is empty (no CR plan), fall back to scanning comments for a human-authored plan** — a tech lead or teammate may have written one directly on the issue. The script intentionally only matches `coderabbitai`, so the human-only fallback scan is the agent's job. Explicitly filter out bot accounts so automated comments can't become `$PLAN`:
 
@@ -547,24 +546,24 @@ esac
 
    Read `COHERENCE_MD` and apply its four checks to the fetched bodies. Do not copy the checks and do not invoke `/issue-maker`. A requirement in the parent source that no open child's acceptance criterion or body sentence quotes is a gap. Report the gap. Do not file an issue for it. Clear fixes go through `update:edit` under its split-child exception. Anything that changes scope is reported, not applied.
 
-   The block below is the record, the reads, the fix writes and the report. Run it once without `SPLIT_JUDGED`. If it prints one `SPLIT_FETCH=` line, apply the four checks to that JSON (its `source` is the parent body with `## Increment chain` removed; `children` are the open members in position order). Then run it again with `SPLIT_JUDGED=true`, `SPLIT_FINDINGS` set to the report-only lines (one per line; empty when there are none) and `SPLIT_FIXES` set to a JSON array of clear fixes. Each fix is `{number, fix, title, body, snapshot}` where `fix` is `depends`, `parent`, `boundary` or `marker`, `title` and `body` are the proposed replacement, and `snapshot` is the `{title, body}` the fix was built from. A second fix on the same issue uses the verified post-write `{title, body}` as its snapshot.
+   The block below is the record, the reads, the fix writes and the report. Run it once without `SPLIT_JUDGED`. A `SPLIT_FETCH=` line is a request for judgment, not permission to launch: that exit 0 leaves the pass in `reviewing`. Apply the four checks to that JSON (`source` is the parent body with `## Increment chain` removed; `children` are the open members in position order; `closed` lists the closed members). Its `digest` is `git hash-object --stdin` (no `-w`) of the sorted-key compact JSON `{split_id, parent, source, children, closed}`. Run the block again with `SPLIT_JUDGED=true`, `SPLIT_FETCH_DIGEST` set to that digest, `SPLIT_FINDINGS` set to the report-only lines (one per line; empty when there are none) and `SPLIT_FIXES` set to a JSON array of clear fixes. Each fix is `{number, fix, title, body, snapshot}` where `fix` is `depends`, `parent`, `boundary` or `marker`, `title` and `body` are the proposed replacement, and `snapshot` is the `{title, body}` the fix was built from. A second fix on the same issue uses the verified post-write `{title, body}` as its snapshot. The judged run rebuilds the digest from its own read and compares it with `SPLIT_FETCH_DIGEST` before it consumes findings or fixes. A missing or different digest stores `Coherence pass: fetched set changed before judgment — set not checked` and writes no fix. A read that fails still names that issue. A child can change again after the set comparison, so each fix still checks its own fresh snapshot.
 
    Recovery, from the record, before any new begin:
 
-   - `done` — do not rerun the pass and do not reprint the report. Continue a head launch that is still pending.
-   - `reviewing`, and the parent passes sub-step 2's ownership check — rerun the reads, skip fixes already in `applied_fixes`, and before an unrecorded fix compare it with the fresh body. If that body is already the proposed title and body, record the receipt and do not write.
+   - `done` — do not rerun the pass and do not reprint the report. When the first child has a receipt, re-read that issue and print `SPLIT_HEAD`. A failed re-read exits 5 with no launch signal; the next run retries only that read.
+   - `reviewing`, and the parent passes sub-step 2's ownership check — if `pending_fix` is set, re-read that child before any fetch or digest compare. An exact title-and-body digest match records the receipt and clears `pending_fix` without another write. A conclusive mismatch, or a child that is no longer an eligible open member, clears `pending_fix` and exits 5 so the next run fetches afresh. An unreadable child leaves `pending_fix` and exits 5. Then rerun the reads, skip fixes already in `applied_fixes`, and before an unrecorded fix compare it with the fresh body. If that body is already the proposed title and body, record the receipt and do not write.
    - `filed` — run the pass. The begin compare moves the record to `reviewing` only while the parent passes sub-step 2's ownership check: `mine` when a caller handed over `INHERITED_PARENT_HOLDER`, otherwise `unclaimed`, `mine` or `stale`. The same check runs again before every fix write. A lost begin compare means another runner owns the pass: exit 6 with no report, and do not launch the head from this run.
    - `filing` — the chain is incomplete. Exit 3; do not run the pass and do not launch the head.
 
-   The block prints `SPLIT_STATE=done` for a recorded `done` pass (continue a pending head launch), and exits 0 only when the head may launch. Exit 3 (`filing`), 4 (claim unverifiable), 5 (refused or unrecorded) and 6 (lost begin compare) all mean the head does not launch from this run.
+   The block prints `SPLIT_STATE=done` only for a recorded `done` pass whose head re-read succeeded or was not required. That line, and a judged run's exit 0, are the launch signals. A fetch's exit 0 is not one. Exit 3 (`filing`), 4 (claim unverifiable), 5 (refused, unrecorded, or a failed head re-read) and 6 (lost begin compare) all mean the head does not launch from this run. The deadline path and Phase A both wait for a launch signal. A nonzero exit stops the launch. When `SPLIT_HEAD` is present, Phase A uses that body.
 
-   Each fix must target a child listed on this split record whose fresh read is OPEN and whose body carries the line `- Parent: #<parent>` (`update:edit`'s split-child rule). Any other target — the parent, a closed child, an issue outside the record — is reported as `Rejected fix on #N — reported, not applied` and never written.
+   Each fix must target a child listed on this split record whose fresh read is OPEN and whose body carries the line `- Parent: #<parent>` (`update:edit`'s split-child rule). Any other target — the parent, a closed child, an issue outside the record — is reported as `Rejected fix on #N — reported, not applied` and never written. Before the edit, the pass records `pending_fix` (`{number, fix, digest}` of the proposed title and body). The post-write title and body are the verdict: a match records the receipt and clears `pending_fix` even when `gh issue edit` exits nonzero. A readable mismatch clears `pending_fix` and reports the fix as not applied. An unreadable result, or a receipt compare that does not land, leaves `pending_fix` and exits 5 without finishing.
 
-   The report is one clean line, or at most five lines naming applied fixes, decision items and affected issues. Print it directly after the split report above. The clean line is the requested report, so decision-only output does not suppress it. A closed child is left out of the checks and named in the report. A parent or child read that fails stops the checks and prints `Coherence pass could not read #<n> (<reason>) — set not checked`.
+   The report is one clean line, or at most five lines naming applied fixes, decision items and affected issues. When the lines fit, their text and order stay as built: applied fixes, then refused fixes, then findings, then closed children. When they do not, group the decision lines into coverage/gap, overlap, order, and boundary, then one line for every other finding, refused fix, and closed-child notice, joining each group's original text in input order. Applied receipts share one line when a slot remains; when all five lines are decision lines, that receipt summary is appended to the last. The same array is printed and stored. Print it directly after the split report above. The clean line is the requested report, so decision-only output does not suppress it. A closed child is left out of the checks and named in the report. A parent or child read that fails stops the checks and prints `Coherence pass could not read #<n> (<reason>) — set not checked`.
 
-   The report is printed before `phase:"done"` is recorded, so an interruption in that window can print the report once more on the next run. A remote fix is written before its receipt, so recovery checks the remote body. This is not exactly-once output.
+   The report is printed before `phase:"done"` is recorded, so an interruption in that window can print the report once more on the next run. A recorded `done` pass does not reprint it. A remote fix is written after `pending_fix` and before its receipt, so recovery checks the remote body. This is not exactly-once output.
 
-   Then continue the existing launch, including the deadline-path `split` decision and the head's own deadline recheck. When a fix touched the head child, the block fetches that body again and prints it as `SPLIT_HEAD=<{number,title,body} JSON>`; the Phase A prompt uses that verified body. A failed re-read exits 5 and the head does not launch.
+   Then continue the existing launch, including the deadline-path `split` decision and the head's own deadline recheck. When a fix touched the head child, the same re-read used on a later `done` recovery prints `SPLIT_HEAD=<{number,title,body} JSON>`; the Phase A prompt uses that verified body. A failed re-read exits 5 and the head does not launch.
 
    <!-- test-anchor: subagent-split-coherence-pass -->
 
@@ -572,6 +571,7 @@ esac
    : "${PARENT:?}"
    : "${SESSION_STATE_SH:?}"
    : "${ISSUE_CLAIM:?}"
+   set -o pipefail
    REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
    if [[ -z "$REPO_KEY" || "$REPO_KEY" == "_unknown" ]]; then
      printf 'ERROR: repo key unresolved — coherence pass for #%s not run; head not launched\n' "$PARENT" >&2
@@ -590,18 +590,209 @@ esac
      and (.expected_total | type == "number") and (.phase | type == "string")
      and (.children | type == "array") and (.applied_fixes | type == "array")
      and (.report | type == "array") and (.owner | type == "string") and (.chain_id | type == "string")
-     and (.completed_at == null or (.completed_at | type == "string"))' >/dev/null; then
+     and (.completed_at == null or (.completed_at | type == "string"))
+     and (.pending_fix == null or (
+       (.pending_fix | type) == "object"
+       and ((.pending_fix | keys) == ["digest","fix","number"])
+       and (.pending_fix.number | type) == "number"
+       and (.pending_fix.fix == "depends" or .pending_fix.fix == "parent" or .pending_fix.fix == "boundary" or .pending_fix.fix == "marker")
+       and (.pending_fix.digest | type) == "string"
+       and (.pending_fix.digest | test("^[0-9a-f]{40}$|^[0-9a-f]{64}$"))
+     ))' >/dev/null; then
      printf 'ERROR: split record for #%s is malformed — coherence pass not run; head not launched\n' "$PARENT" >&2
      exit 5
    fi
    PHASE=$(printf '%s' "$SPLIT_JSON" | jq -r '.phase')
+   SPLIT_ID=$(printf '%s' "$SPLIT_JSON" | jq -r '.split_id')
+   ERR=$(mktemp) || exit 5
+   trap 'rm -f "$ERR"' EXIT
+   split_read_reason() {
+     local err_file="$1" reason
+     reason=$(tr '\n' ' ' <"$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')
+     [[ -n "$reason" ]] || reason="read failed"
+     printf '%s' "${reason:0:160}"
+   }
+   split_refresh_head() {
+     local record="$1" head_n head_view
+     head_n=$(printf '%s' "$record" | jq -r '.children | sort_by(.position) | .[0].number // empty') || return 5
+     [[ -n "$head_n" ]] || return 0
+     if ! printf '%s' "$record" | jq -e --argjson n "$head_n" 'any(.applied_fixes[]?; .number == $n)' >/dev/null; then
+       return 0
+     fi
+     head_view=$(gh issue view "$head_n" --json number,title,body 2>"$ERR") || head_view=""
+     if [[ -n "$head_view" ]]; then
+       head_view=$(printf '%s' "$head_view" | jq -c --argjson n "$head_n" '
+         select((.number | type) == "number" and .number == $n and (.title | type) == "string" and (.body | type) == "string")
+         | {number, title, body}') || head_view=""
+     fi
+     if [[ -z "$head_view" || "$head_view" == "null" ]]; then
+       printf 'ERROR: head #%s body was not re-read after a fix — head not launched\n' "$head_n" >&2
+       return 5
+     fi
+     printf 'SPLIT_HEAD=%s\n' "$head_view"
+   }
+   split_parent_source() {
+     printf '%s\n' "$1" | awk '/^## Increment chain$/{f=1} !f'
+   }
+   split_set_digest() {
+     jq -ncS \
+       --arg split_id "$SPLIT_ID" \
+       --argjson parent "$PARENT" \
+       --arg source "$1" \
+       --argjson children "$OPEN_JSON" \
+       --argjson closed "$CLOSED_JSON" \
+       '{split_id:$split_id, parent:$parent, source:$source, children:$children, closed:$closed}' \
+       | git hash-object --stdin
+   }
+   split_reviewing_slot() {
+     printf '%s' "$1" | jq -e --arg id "$SPLIT_ID" --argjson p "$PARENT" \
+       '.split_id == $id and .parent == $p and .phase == "reviewing"' >/dev/null
+   }
+   split_cas_receipt() {
+     local n="$1" fix="$2" cur next rc
+     cur=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || {
+       printf 'ERROR: receipt for #%s (%s) was not recorded — head not launched\n' "$n" "$fix" >&2
+       return 5
+     }
+     if ! split_reviewing_slot "$cur"; then
+       printf 'ERROR: receipt for #%s (%s) was not recorded — head not launched\n' "$n" "$fix" >&2
+       return 5
+     fi
+     next=$(printf '%s' "$cur" | jq -c --argjson n "$n" --arg fix "$fix" '
+       .applied_fixes = ((.applied_fixes // []) | if any(.[]; .number == $n and .fix == $fix) then . else . + [{number:$n, fix:$fix}] end)
+       | .pending_fix = null') || return 5
+     rc=0
+     "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$next" --expect "$cur" >/dev/null || rc=$?
+     if [[ "$rc" -ne 0 ]]; then
+       printf 'ERROR: receipt for #%s (%s) was not recorded (rc=%s) — head not launched\n' "$n" "$fix" "$rc" >&2
+       return 5
+     fi
+     SPLIT_JSON=$next
+   }
+   split_clear_pending() {
+     local cur next rc
+     cur=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || return 5
+     if ! split_reviewing_slot "$cur"; then
+       return 5
+     fi
+     next=$(printf '%s' "$cur" | jq -c '.pending_fix = null') || return 5
+     rc=0
+     "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$next" --expect "$cur" >/dev/null || rc=$?
+     [[ "$rc" -eq 0 ]] || return 5
+     SPLIT_JSON=$next
+   }
+   split_cas_pending() {
+     local n="$1" fix="$2" digest="$3" cur next rc
+     cur=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || {
+       printf 'ERROR: pending fix for #%s was not recorded — head not launched\n' "$n" >&2
+       return 5
+     }
+     if ! split_reviewing_slot "$cur"; then
+       printf 'ERROR: pending fix for #%s was not recorded — head not launched\n' "$n" >&2
+       return 5
+     fi
+     if printf '%s' "$cur" | jq -e --argjson n "$n" --arg fix "$fix" 'any(.applied_fixes[]?; .number == $n and .fix == $fix)' >/dev/null; then
+       SPLIT_JSON=$cur
+       return 2
+     fi
+     if ! printf '%s' "$cur" | jq -e '.pending_fix == null' >/dev/null; then
+       printf 'ERROR: pending fix for #%s would overwrite another — head not launched\n' "$n" >&2
+       return 5
+     fi
+     next=$(printf '%s' "$cur" | jq -c --argjson n "$n" --arg fix "$fix" --arg digest "$digest" \
+       '.pending_fix = {number:$n, fix:$fix, digest:$digest}') || return 5
+     rc=0
+     "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$next" --expect "$cur" >/dev/null || rc=$?
+     if [[ "$rc" -ne 0 ]]; then
+       printf 'ERROR: pending fix for #%s was not recorded (rc=%s) — head not launched\n' "$n" "$rc" >&2
+       return 5
+     fi
+     SPLIT_JSON=$next
+   }
+   reconcile_pending() {
+     local pending n fix digest fresh fresh_rc remote elig_rc eligible
+     if ! printf '%s' "$SPLIT_JSON" | jq -e '.pending_fix != null' >/dev/null; then
+       return 0
+     fi
+     pending=$(printf '%s' "$SPLIT_JSON" | jq -c '.pending_fix') || return 5
+     n=$(printf '%s' "$pending" | jq -r '.number') || return 5
+     fix=$(printf '%s' "$pending" | jq -r '.fix') || return 5
+     digest=$(printf '%s' "$pending" | jq -r '.digest') || return 5
+     fresh_rc=0
+     fresh=$(gh issue view "$n" --json number,title,body,state 2>"$ERR") || fresh_rc=$?
+     if [[ "$fresh_rc" -ne 0 || -z "$fresh" ]] || ! printf '%s' "$fresh" | jq -e '(.title | type) == "string" and (.body | type) == "string" and (.state | type) == "string"' >/dev/null; then
+       printf 'ERROR: pending fix on #%s could not be read — head not launched\n' "$n" >&2
+       return 5
+     fi
+     eligible=0
+     if printf '%s' "$SPLIT_JSON" | jq -e --argjson num "$n" 'any(.children[]?; .number == $num)' >/dev/null; then
+       elig_rc=0
+       printf '%s' "$fresh" | jq -e --arg p "$PARENT" '
+         (.state | ascii_upcase) == "OPEN"
+         and any((.body // "") | split("\n")[]; rtrimstr("\r") | test("^- Parent: #" + $p + "[[:space:]]*$"))' >/dev/null || elig_rc=$?
+       if [[ "$elig_rc" -gt 1 ]]; then
+         printf 'ERROR: pending fix on #%s could not be read — head not launched\n' "$n" >&2
+         return 5
+       fi
+       if [[ "$elig_rc" -eq 0 ]]; then eligible=1; fi
+     fi
+     remote=$(printf '%s' "$fresh" | jq -cS '{title: (.title // ""), body: (.body // "")}' | git hash-object --stdin) || {
+       printf 'ERROR: pending fix on #%s could not be read — head not launched\n' "$n" >&2
+       return 5
+     }
+     if [[ "$eligible" -eq 1 && "$remote" == "$digest" ]]; then
+       split_cas_receipt "$n" "$fix"
+       return $?
+     fi
+     if ! split_clear_pending; then
+       printf 'ERROR: pending fix on #%s could not be cleared — head not launched\n' "$n" >&2
+       return 5
+     fi
+     printf 'ERROR: pending fix on #%s no longer matches — head not launched\n' "$n" >&2
+     return 5
+   }
+   split_cap_report() {
+     jq -c '
+       def kind:
+         if test("^(gap|coverage)\\b"; "i") then "gap"
+         elif test("^overlap\\b"; "i") then "overlap"
+         elif test("^(order|reorder)\\b"; "i") then "order"
+         elif test("^boundary\\b"; "i") then "boundary"
+         else "other" end;
+       if length <= 5 then .
+       else
+         (map(select(startswith("Fixed #")))) as $fixes
+         | (map(select(startswith("Fixed #") | not))) as $decisions
+         | ["gap","overlap","order","boundary","other"] as $order
+         | [ $order[] as $k
+             | [ $decisions[] | select(kind == $k) ]
+             | select(length > 0)
+             | join("; ")
+           ] as $grouped
+         | ($fixes | join("; ")) as $fixline
+         | if ($fixline | length) == 0 then $grouped
+           elif ($grouped | length) == 0 then [$fixline]
+           elif ($grouped | length) < 5 then $grouped + [$fixline]
+           else ($grouped[0:4] + [($grouped[4] + "; " + $fixline)])
+           end
+         | .[0:5]
+       end'
+   }
    case "$PHASE" in
      filing)
        printf 'ERROR: chain incomplete for #%s — coherence pass not run; head not launched\n' "$PARENT" >&2
        exit 3
        ;;
      done)
+       HEAD_RC=0
+       HEAD_OUT=$(split_refresh_head "$SPLIT_JSON") || HEAD_RC=$?
+       if [[ "$HEAD_RC" -ne 0 ]]; then
+         exit "$HEAD_RC"
+       fi
        printf 'SPLIT_STATE=done\n'
+       if [[ -n "$HEAD_OUT" ]]; then
+         printf '%s\n' "$HEAD_OUT"
+       fi
        exit 0
        ;;
      filed|reviewing) ;;
@@ -666,15 +857,13 @@ esac
        exit 5
      fi
      SPLIT_JSON=$NEXT
+     PHASE=reviewing
    fi
-   split_read_reason() {
-     local err_file="$1" reason
-     reason=$(tr '\n' ' ' <"$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')
-     [[ -n "$reason" ]] || reason="read failed"
-     printf '%s' "${reason:0:160}"
-   }
-   ERR=$(mktemp) || exit 5
-   trap 'rm -f "$ERR"' EXIT
+   RECON_RC=0
+   reconcile_pending || RECON_RC=$?
+   if [[ "$RECON_RC" -ne 0 ]]; then
+     exit "$RECON_RC"
+   fi
    UNCHECKED=""
    PARENT_RC=0
    PARENT_VIEW=$(gh issue view "$PARENT" --json body,state 2>"$ERR") || PARENT_RC=$?
@@ -702,19 +891,23 @@ esac
        fi
      done < <(printf '%s' "$SPLIT_JSON" | jq -r '.children | sort_by(.position) | .[].number')
    fi
-   if [[ -z "$UNCHECKED" && "${SPLIT_JUDGED:-}" != true ]]; then
-     PARENT_SOURCE=$(printf '%s\n' "$PARENT_BODY" | awk '/^## Increment chain$/{f=1} !f')
-     FETCH=$(jq -nc --argjson parent "$PARENT" --arg source "$PARENT_SOURCE" --argjson children "$OPEN_JSON" --argjson closed "$CLOSED_JSON" \
-       '{parent:$parent, source:$source, children:$children, closed:$closed}') || { rm -f "$ERR"; exit 5; }
-     rm -f "$ERR"
-     printf 'SPLIT_FETCH=%s\n' "$FETCH"
-     exit 0
+   if [[ -z "$UNCHECKED" ]]; then
+     PARENT_SOURCE=$(split_parent_source "$PARENT_BODY")
+     SET_DIGEST=$(split_set_digest "$PARENT_SOURCE") || exit 5
+     if [[ "${SPLIT_JUDGED:-}" != true ]]; then
+       FETCH=$(jq -nc --argjson parent "$PARENT" --arg source "$PARENT_SOURCE" --argjson children "$OPEN_JSON" --argjson closed "$CLOSED_JSON" --arg digest "$SET_DIGEST" \
+         '{parent:$parent, source:$source, children:$children, closed:$closed, digest:$digest}') || exit 5
+       printf 'SPLIT_FETCH=%s\n' "$FETCH"
+       exit 0
+     fi
+     if [[ -z "${SPLIT_FETCH_DIGEST:-}" || "$SPLIT_FETCH_DIGEST" != "$SET_DIGEST" ]]; then
+       UNCHECKED="Coherence pass: fetched set changed before judgment — set not checked"
+     fi
    fi
    NOTE_LINES=""
    if [[ -z "$UNCHECKED" ]]; then
      FIXES=${SPLIT_FIXES:-[]}
      if ! printf '%s' "$FIXES" | jq -e 'type == "array"' >/dev/null; then
-       rm -f "$ERR"
        echo "ERROR: SPLIT_FIXES must be a JSON array" >&2
        exit 1
      fi
@@ -725,9 +918,6 @@ esac
        FIX_I=$((FIX_I + 1))
        N=$(printf '%s' "$FIX_JSON" | jq -r '.number')
        FIX=$(printf '%s' "$FIX_JSON" | jq -r '.fix')
-       NEW_TITLE=$(printf '%s' "$FIX_JSON" | jq -r '.title')
-       NEW_BODY=$(printf '%s' "$FIX_JSON" | jq -r '.body')
-       SNAPSHOT=$(printf '%s' "$FIX_JSON" | jq -c '.snapshot')
        case "$FIX" in
          depends|parent|boundary|marker) ;;
          *)
@@ -744,6 +934,10 @@ esac
        if printf '%s' "$SPLIT_JSON" | jq -e --argjson n "$N" --arg fix "$FIX" 'any(.applied_fixes[]?; .number == $n and .fix == $fix)' >/dev/null; then
          continue
        fi
+       if ! printf '%s' "$FIX_JSON" | jq -e '(.title | type) == "string" and (.body | type) == "string" and (.snapshot.title | type) == "string" and (.snapshot.body | type) == "string"' >/dev/null; then
+         NOTE_LINES+=$'Rejected fix on #'"$N"$' — reported, not applied\n'
+         continue
+       fi
        FRESH_RC=0
        FRESH=$(gh issue view "$N" --json title,body,state 2>"$ERR") || FRESH_RC=$?
        if [[ "$FRESH_RC" -ne 0 || -z "$FRESH" ]]; then
@@ -755,46 +949,61 @@ esac
          NOTE_LINES+=$'Rejected fix on #'"$N"$' — reported, not applied\n'
          continue
        fi
-       if printf '%s' "$FRESH" | jq -e --arg t "$NEW_TITLE" --arg b "$NEW_BODY" '.title == $t and .body == $b' >/dev/null; then
-         :
-       elif printf '%s' "$FRESH" | jq -e --argjson before "$SNAPSHOT" '.title == $before.title and .body == $before.body' >/dev/null; then
-         CLAIM_OK=0
-         split_parent_claim_ok || CLAIM_OK=$?
-         if [[ "$CLAIM_OK" -eq 2 ]]; then
-           NOTE_LINES+=$'Claim check failed before fixing #'"$N"$' — reported, not applied\n'
-           continue
+       if printf '%s' "$FRESH" | jq -e --argjson fix "$FIX_JSON" '.title == $fix.title and .body == $fix.body' >/dev/null; then
+         if ! split_cas_receipt "$N" "$FIX"; then
+           exit 5
          fi
-         if [[ "$CLAIM_OK" -ne 0 ]]; then
-           NOTE_LINES+=$'Claim on #'"$PARENT"$' was not ours before fixing #'"$N"$' — reported, not applied\n'
-           continue
-         fi
-         BODY_FILE=$(mktemp) || exit 5
-         printf '%s' "$NEW_BODY" >"$BODY_FILE"
-         EDIT_RC=0
-         gh issue edit "$N" --title "$NEW_TITLE" --body-file "$BODY_FILE" || EDIT_RC=$?
-         rm -f "$BODY_FILE"
-         VERIFIED=$(gh issue view "$N" --json title,body,state 2>"$ERR") || VERIFIED=""
-         if [[ "$EDIT_RC" -ne 0 || -z "$VERIFIED" ]] || ! printf '%s' "$VERIFIED" | jq -e --arg t "$NEW_TITLE" --arg b "$NEW_BODY" '.title == $t and .body == $b' >/dev/null; then
-           NOTE_LINES+=$'Fix #'"$N"$' ('"$FIX"$') did not verify — reported, not applied\n'
-           continue
-         fi
-       else
+         continue
+       fi
+       if ! printf '%s' "$FRESH" | jq -e --argjson fix "$FIX_JSON" '.title == $fix.snapshot.title and .body == $fix.snapshot.body' >/dev/null; then
          NOTE_LINES+=$'Freshness refused #'"$N"$' ('"$FIX"$') — reported, not applied\n'
          continue
        fi
-       CUR=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || {
-         NOTE_LINES+=$'Receipt for #'"$N"$' ('"$FIX"$') was not recorded — reported\n'
-         continue
-       }
-       RECEIPT_NEXT=$(printf '%s' "$CUR" | jq -c --argjson n "$N" --arg fix "$FIX" \
-         '.applied_fixes = ((.applied_fixes // []) | if any(.[]; .number == $n and .fix == $fix) then . else . + [{number:$n, fix:$fix}] end)') || continue
-       RCPT_RC=0
-       "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$RECEIPT_NEXT" --expect "$CUR" >/dev/null || RCPT_RC=$?
-       if [[ "$RCPT_RC" -ne 0 ]]; then
-         NOTE_LINES+=$'Receipt for #'"$N"$' ('"$FIX"$') was not recorded (rc='"$RCPT_RC"$') — reported\n'
+       CLAIM_OK=0
+       split_parent_claim_ok || CLAIM_OK=$?
+       if [[ "$CLAIM_OK" -eq 2 ]]; then
+         NOTE_LINES+=$'Claim check failed before fixing #'"$N"$' — reported, not applied\n'
          continue
        fi
-       SPLIT_JSON=$RECEIPT_NEXT
+       if [[ "$CLAIM_OK" -ne 0 ]]; then
+         NOTE_LINES+=$'Claim on #'"$PARENT"$' was not ours before fixing #'"$N"$' — reported, not applied\n'
+         continue
+       fi
+       FIX_DIGEST=$(printf '%s' "$FIX_JSON" | jq -cS '{title: (.title // ""), body: (.body // "")}' | git hash-object --stdin) || exit 5
+       PEND_RC=0
+       split_cas_pending "$N" "$FIX" "$FIX_DIGEST" || PEND_RC=$?
+       if [[ "$PEND_RC" -eq 2 ]]; then
+         continue
+       fi
+       if [[ "$PEND_RC" -ne 0 ]]; then
+         exit 5
+       fi
+       NEW_TITLE=$(printf '%s' "$FIX_JSON" | jq -j '.title' && printf x) || exit 5
+       NEW_TITLE=${NEW_TITLE%x}
+       BODY_FILE=$(mktemp) || exit 5
+       if ! printf '%s' "$FIX_JSON" | jq -j '.body' >"$BODY_FILE"; then
+         rm -f "$BODY_FILE"
+         exit 5
+       fi
+       # The edit's exit status is not the verdict: a later read of the title and body is.
+       gh issue edit "$N" --title "$NEW_TITLE" --body-file "$BODY_FILE" || true
+       rm -f "$BODY_FILE"
+       VERIFIED=$(gh issue view "$N" --json title,body,state 2>"$ERR") || VERIFIED=""
+       if [[ -z "$VERIFIED" ]]; then
+         printf 'ERROR: fix #%s (%s) could not be verified — head not launched\n' "$N" "$FIX" >&2
+         exit 5
+       fi
+       if ! printf '%s' "$VERIFIED" | jq -e --argjson fix "$FIX_JSON" '.title == $fix.title and .body == $fix.body' >/dev/null; then
+         if ! split_clear_pending; then
+           printf 'ERROR: unverified fix #%s (%s) could not be cleared — head not launched\n' "$N" "$FIX" >&2
+           exit 5
+         fi
+         NOTE_LINES+=$'Fix #'"$N"$' ('"$FIX"$') did not verify — reported, not applied\n'
+         continue
+       fi
+       if ! split_cas_receipt "$N" "$FIX"; then
+         exit 5
+       fi
      done
    fi
    if [[ -n "$UNCHECKED" ]]; then
@@ -804,7 +1013,7 @@ esac
      CLOSED_LINES=$(printf '%s' "$CLOSED_JSON" | jq -r '.[] | "Closed #\(.) left out of the checks."')
      FINDINGS=${SPLIT_FINDINGS:-}
      REPORT_JSON=$(jq -n --arg fixes "$FIX_LINES" --arg notes "$NOTE_LINES" --arg findings "$FINDINGS" --arg closed "$CLOSED_LINES" \
-       '[ $fixes, $notes, $findings, $closed ] | map(split("\n") | map(select(length > 0))) | add // []') || { rm -f "$ERR"; exit 5; }
+       '[ $fixes, $notes, $findings, $closed ] | map(split("\n") | map(select(length > 0))) | add // []') || exit 5
      if [[ "$REPORT_JSON" == "[]" ]]; then
        FIRST=$(printf '%s' "$OPEN_JSON" | jq -r '.[0].number // empty')
        LAST=$(printf '%s' "$OPEN_JSON" | jq -r '.[-1].number // empty')
@@ -813,29 +1022,40 @@ esac
        if [[ -z "$FIRST" ]]; then RANGE="none"; fi
        CLEAN="Coherence pass: read ${RANGE} back against #${PARENT} — no gaps, overlaps, or order problems."
        REPORT_JSON=$(jq -nc --arg line "$CLEAN" '[$line]')
+     else
+       REPORT_JSON=$(printf '%s' "$REPORT_JSON" | split_cap_report) || exit 5
      fi
-     REPORT_JSON=$(printf '%s' "$REPORT_JSON" | jq -c 'if length > 5 then .[0:4] + ["… and \((length - 4) | tostring) more"] else . end')
    fi
    REPORT_LINES=$(printf '%s' "$REPORT_JSON" | jq -r '.[]')
    printf '%s\n' "$REPORT_LINES"
    TS=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
-   CUR=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || { rm -f "$ERR"; printf 'ERROR: coherence pass for #%s was not recorded — head not launched\n' "$PARENT" >&2; exit 5; }
-   DONE_NEXT=$(printf '%s' "$CUR" | jq -c --argjson report "$REPORT_JSON" --arg ts "$TS" '.phase = "done" | .report = $report | .completed_at = $ts') || { rm -f "$ERR"; exit 5; }
+   CUR=$("$SESSION_STATE_SH" --get-json "$SPLIT_PATH") || {
+     printf 'ERROR: coherence pass for #%s was not recorded — head not launched\n' "$PARENT" >&2
+     exit 5
+   }
+   if ! split_reviewing_slot "$CUR"; then
+     printf 'ERROR: coherence pass for #%s was not recorded — head not launched\n' "$PARENT" >&2
+     exit 5
+   fi
+   if printf '%s' "$CUR" | jq -e '.pending_fix != null' >/dev/null; then
+     printf 'ERROR: coherence pass for #%s still has a pending fix — head not launched\n' "$PARENT" >&2
+     exit 5
+   fi
+   DONE_NEXT=$(printf '%s' "$CUR" | jq -c --argjson report "$REPORT_JSON" --arg ts "$TS" \
+     '.phase = "done" | .report = $report | .completed_at = $ts | .pending_fix = null') || exit 5
    DONE_RC=0
    "$SESSION_STATE_SH" --cas "$SPLIT_PATH=$DONE_NEXT" --expect "$CUR" >/dev/null || DONE_RC=$?
-   rm -f "$ERR"
    if [[ "$DONE_RC" -ne 0 ]]; then
      printf 'ERROR: coherence pass for #%s was not recorded (rc=%s) — chain incomplete; head not launched\n' "$PARENT" "$DONE_RC" >&2
      exit 5
    fi
-   HEAD_N=$(printf '%s' "$DONE_NEXT" | jq -r '.children | sort_by(.position) | .[0].number // empty')
-   if [[ -n "$HEAD_N" ]] && printf '%s' "$DONE_NEXT" | jq -e --argjson n "$HEAD_N" 'any(.applied_fixes[]?; .number == $n)' >/dev/null; then
-     HEAD_VIEW=$(gh issue view "$HEAD_N" --json number,title,body 2>"$ERR") || HEAD_VIEW=""
-     if [[ -z "$HEAD_VIEW" ]] || ! HEAD_VIEW=$(printf '%s' "$HEAD_VIEW" | jq -c '{number, title, body}'); then
-       printf 'ERROR: head #%s body was not re-read after a fix — head not launched\n' "$HEAD_N" >&2
-       exit 5
-     fi
-     printf 'SPLIT_HEAD=%s\n' "$HEAD_VIEW"
+   HEAD_RC=0
+   HEAD_OUT=$(split_refresh_head "$DONE_NEXT") || HEAD_RC=$?
+   if [[ "$HEAD_RC" -ne 0 ]]; then
+     exit "$HEAD_RC"
+   fi
+   if [[ -n "$HEAD_OUT" ]]; then
+     printf '%s\n' "$HEAD_OUT"
    fi
    ```
 
@@ -976,7 +1196,7 @@ if [[ -n "$ACTIVE_WORK_CAP_SH" ]]; then
 fi
 ```
 
-- Treat each issue's A→B→C run as one **pipeline**. Keep at most `LIMIT` running at once. `LIMIT` is the run mode's width from `"$ACTIVE_WORK_CAP_SH" --width` (default and speed read 15 unless configured, cheap `CHEAP_MODE_WIDTH` which defaults to the repo's `PIPELINE_CEILING` and may be set lower), already clamped to the repo-wide cap, so a mode never raises that cap (`active-work-cap.md` §Per-mode width). Use the resolved number; do not invent a new one. The count is **your own pipelines** — the ones this skill launches, all authored by you. Per `subagent-orchestration.md` (the canonical author-scoped ceiling), a collaborator's open PRs never enter it, so they can never block you from launching a queued pipeline.
+- Treat each issue's A→B→C run as one **pipeline**. Keep at most `LIMIT` running at once. `LIMIT` is the run mode's width from `"$ACTIVE_WORK_CAP_SH" --width`, already clamped to the repo cap (`.claude/reference/active-work-cap.md` §Per-mode width). The count is **your own pipelines** — the ones this skill launches, all authored by you. Per `subagent-orchestration.md` (the canonical author-scoped ceiling), a collaborator's open PRs never enter it, so they can never block you from launching a queued pipeline.
 - **Default mode judges the width.** `LIMIT` is a maximum, not a target. Read the mode silently with `run-mode.sh get`. In default mode, launch fewer than `LIMIT` when the ready, unqueued issues, the overlap-chain heads, the open PRs still waiting on a bot verdict, or GitHub request headroom say so. Launch that judged number, then write the reason to the repo's `width_judgment` object in `session-state.json` (`mode`, `width`, `limit`, `ready`, `chain_heads`, `awaiting_review`, `reason`), via `session-state.sh --set` as in Step 6.2. A failed write launches nothing.
 - **Cheap mode launches nothing new** while any running pipeline is waiting on a retry or a review round it can still finish first. Running pipelines are untouched. Launch the next queued pipeline only once none is waiting.
 - **One-time notes, keyed in `width_judgment`.** (a) When `LIMIT` is below the mode width because the repo cap binds, print once: `Mode <mode> would run <width> wide; ACTIVE_WORK_CAP holds it at <LIMIT>.` Set `cap_note_printed` true. (b) The first time the running width exceeds the free reviewer's hourly capacity (5 reviews an hour, `active-work-cap.md` §Per-mode width), print once: `Running <N> wide: expect roughly two in three PRs in a busy hour to merge without a bot review.` Set `reviewer_note_printed` true. Never reprint either on a later tick. No paid review is triggered to cover the gap.
@@ -1640,7 +1860,7 @@ Body:
 Issue #{NUMBER} is already claimed for this pipeline with holder `{CLAIM_HOLDER}`. Do not claim, renew or release it. Your worktree's default holder differs from that one, so the issue-claim guard may block `gh pr create`. If it says your own claim "may not be visible from this checkout" or "cannot match" the holder, rerun the same command with the prefix `export CLAUDE_CLAIM_HOLDER={CLAIM_HOLDER_QUOTED} && ` — never a holder read off the GitHub marker. (Parent: fill `{CLAIM_HOLDER_QUOTED}` with the holder as one single-quoted shell word, each `'` written `'\''`, so a holder containing an apostrophe still yields a runnable prefix. When the pipeline has no recorded `claim_holder`, omit this whole section.)
 
 ## Guardrails (MANDATORY)
-**Read `subagent-phase-guardrails.md` (Step 0 candidate order) and insert its full contents verbatim at this point** — RESOLVE, SAFETY, MINDSET/capability-discovery, and SKILLS-first reflex. That file is the single canonical home for these blocks; `verbatim-block-lint.sh` CI-guards them there.
+**Read `subagent-phase-guardrails.md` (Step 0 candidate order) and insert its full contents verbatim at this point** — RESOLVE, SAFETY, MINDSET/capability-discovery, and SKILLS-first reflex. That file is the single canonical home for these blocks; `verbatim-block-lint.sh` CI-guards them there. Its throwaway-database rule is part of that insert: a test database is started only with `with-throwaway-pg.sh`, never with `pg_ctl start`.
 
 ## Phase A Instructions
 
@@ -1650,7 +1870,7 @@ Issue #{NUMBER} is already claimed for this pipeline with holder `{CLAIM_HOLDER}
 4. Run the local dual-CLI review per `cr-local-review.md`: resolve `local-review.sh` per RESOLVE, then run it `--tool coderabbit` AND `--tool codeant` (each emits `{"ok":…,"findings":N,"verified_run":…,"failure_mode":…,"log_path":…}`; raw output stays at `log_path`)
    - Union the findings; fix all valid findings.
    - Run all available CLIs again. Repeat until each remaining CLI has one clean pass. Exception: CodeAnt findings counted in `contentless_findings` get the flagged-scope review and **no rerun** — when only contentless findings remain, stop and treat CodeAnt as dropped (`.claude/reference/local-review-cli-failure-modes.md` §Contentless CodeAnt findings).
-   - If a CLI trips a `local-review.sh` bound (`failure_mode: timeout` — idle or ceiling, per `cr-local-review.md`) or errors twice, drop it for the session, resolve or explicitly waive its pre-drop findings in the PR body, gate on the remaining one, and note the drop.
+   - If a CLI trips a `local-review.sh` bound (`failure_mode: timeout` — idle or ceiling; a run whose log shows `heartbeat` + `complete` gets one larger-bound retry first, per `cr-local-review.md` §Timeout & fallback) or errors twice, drop it for the session, resolve or explicitly waive its pre-drop findings in the PR body, gate on the remaining one, and note the drop.
    - If both are down, do one self-review and note it in the PR body — it exits the local loop but never satisfies the GitHub merge gate.
    - **Before committing/pushing**, classify coverage: `both | cr-only | codeant-only | none` (per `cr-local-review.md` "Coverage classification"). Print `[COVERAGE] <level> — <reason>` in-thread. For any degraded state (`none`, `cr-only`, or `codeant-only`), this line is mandatory and must be visible before the push.
 5. Commit all changes in ONE commit.
@@ -1726,7 +1946,6 @@ Issue #{NUMBER} is already claimed for this pipeline with holder `{CLAIM_HOLDER}
 ```
 
 **Agent tool call parameters:**
-- `mode: "bypassPermissions"`
 - `model: ROUTED_MODEL` (the literal alias returned by the persisted current-phase routing decision)
 - `isolation: "worktree"`
 - `run_in_background: true` (so you can monitor multiple agents)
@@ -1756,6 +1975,9 @@ evidence (`session-state-schema.json` `_rounds_comment`).
 REPO_KEY=$("$SESSION_STATE_SH" --repo-key 2>/dev/null) || REPO_KEY=""
 [[ "$REPO_KEY" == "_unknown" ]] && REPO_KEY=""
 ROUND_ISSUES=(<every issue number in this round, execution order>)
+# Caller-declared: new replaces a different set; extend unions onto this
+# session's record and keeps dispatched_at. Unset with a live record is extend.
+# Unset with no record writes a fresh record, the same as new.
 ROUND_MEMBERS=$(printf '%s\n' "${ROUND_ISSUES[@]:-}" | jq -R . | jq -s -c .)
 ROUND_NOW=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
 # This is an ownership key, unlike table_render's observer/default clock.
@@ -1781,20 +2003,44 @@ else
   else
     WRITE_ROUND=true
     REORDER_ONLY=false
+    EXTEND_UNION=false
     if printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '
       . != null and (((.members - $now) | length) == 0)
       and ((($now - .members) | length) == 0)' >/dev/null; then
       WRITE_ROUND=false
       if ! printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '.members == $now' >/dev/null; then REORDER_ONLY=true; fi
+    else
+      ROUND_MODE_RAW="${ROUND_MODE:-}"
+      if [[ -z "$ROUND_MODE_RAW" ]]; then
+        if [[ "$EXISTING_ROUND" == null ]]; then EFFECTIVE_MODE=new; else EFFECTIVE_MODE=extend; fi
+      elif [[ "$ROUND_MODE_RAW" == extend || "$ROUND_MODE_RAW" == new ]]; then
+        EFFECTIVE_MODE=$ROUND_MODE_RAW
+      else
+        echo 'DEGRADED: ROUND_MODE must be extend or new — round membership not recorded'
+        WRITE_ROUND=false
+        EFFECTIVE_MODE=""
+      fi
+      # extend keeps earlier members, including finished ones, in recorded order.
+      # A supplied set that is already contained makes no write and does not shrink.
+      # The first member stays the recorded one; stoppage notes use it.
+      if [[ "$WRITE_ROUND" == true && "$EXISTING_ROUND" != null && "$EFFECTIVE_MODE" == extend ]]; then
+        if printf '%s' "$EXISTING_ROUND" | jq -e --argjson now "$ROUND_MEMBERS" '(($now - .members) | length) == 0' >/dev/null; then
+          WRITE_ROUND=false
+        else
+          EXTEND_UNION=true
+        fi
+      fi
     fi
     if [[ "$WRITE_ROUND" == true || "$REORDER_ONLY" == true ]]; then
+      CAS_RC=0
       if [[ "$REORDER_ONLY" == true ]]; then
         # Re-planned order is the same round: keep its original dispatch time.
         ROUND_NOW=$(printf '%s' "$EXISTING_ROUND" | jq -r '.dispatched_at')
-      fi
-      CAS_RC=0
-      if [[ "$REORDER_ONLY" == true ]]; then
         ROUND_VALUE=$(printf '%s' "$EXISTING_ROUND" | jq -c --argjson members "$ROUND_MEMBERS" '.members=$members') || CAS_RC=$?
+      elif [[ "$EXTEND_UNION" == true ]]; then
+        ROUND_VALUE=$(printf '%s' "$EXISTING_ROUND" | jq -c --argjson add "$ROUND_MEMBERS" '
+          .members as $have
+          | .members = ($have + [$add[] | select(. as $m | ($have | index($m)) == null)])') || CAS_RC=$?
       else
         ROUND_VALUE=$(jq -cn --argjson members "$ROUND_MEMBERS" --arg at "$ROUND_NOW" --arg session "$ROUND_SESSION" \
           '{members:$members,dispatched_at:$at,session:$session}') || CAS_RC=$?
@@ -1830,9 +2076,10 @@ from `pipelines`, it owns **no** record — and Step 8's teardown will therefore
 round that is not its own and leave it alone. The one thing a loser must never do is
 write or clear `.round`; everything else about its round is unchanged.
 
-And **do not re-write this record on a refill** — Step 8 promotes a queued member by
-writing that issue's own `started_at`, and that alone flips the row from the derived
-queued view to the running view. `members` describes the round, not what has started.
+A refill dispatch of new picks sets `ROUND_MODE=extend` and unions those picks
+onto the recorded members. It never removes earlier members, including finished
+ones, and it keeps `dispatched_at`. Promoting a member that is already queued
+still writes only that issue's `started_at` (7.1) and does not shrink `members`.
 
 ### 7.1: Record each pipeline's launch time (once, at spawn)
 
@@ -2308,9 +2555,12 @@ Cadence: `"$ACTIVE_WORK_CAP_SH" --poll-interval <running pipelines>` prints 120 
 
    ```bash
    # ENDED_ROUND_ISSUES is CALLER-DECLARED and you assign it right here, exactly
-   # as 7.0's ROUND_ISSUES is: the round that just ended, in 7.0's order. You
-   # know it from the terminal board you just emitted; it is re-declared here
-   # rather than remembered because a compaction wipes 7.0's shell variables.
+   # as 7.0's ROUND_ISSUES is. Redeclare the full recorded membership shown on
+   # the terminal board, including earlier finished members from refills, in
+   # that recorded order. A list of only the latest picks does not match the
+   # union, and the slot stays. Re-declare it rather than remembering 7.0's
+   # shell variables, because a compaction wipes them. Emit the terminal board,
+   # record --note-rendered --active 0, then clear the slot.
    ENDED_ROUND_ISSUES=(<every issue number in the round that just ended, 7.0's order>)
    # An unfilled placeholder is not an empty round — `"${arr[@]}"` on an unset
    # array yields ONE empty string, so ENDED_MEMBERS would be `[""]`, no record
@@ -2350,11 +2600,12 @@ Cadence: `"$ACTIVE_WORK_CAP_SH" --poll-interval <running pipelines>` prints 120 
    fi
    ```
 
-   **Only the round's END clears it.** A refill inside a live round writes the
-   promoted issue's `started_at` (7.1) and nothing else: `members` still describes
-   the same round, and the promoted issue simply stops matching /board's "member
-   with no `started_at`" queued test. Clearing on a refill would delete the queue
-   the board is reading.
+   **Only the round's END clears it.** A refill dispatch of new picks uses
+   `extend` and keeps every earlier member. Promoting one that is already queued
+   writes that issue's `started_at` (7.1) and nothing else: it stops matching
+   /board's "member with no `started_at`" queued test. Clearing on a refill
+   would delete the finished rows the terminal board is showing. The clear
+   list is the full union from that board, not the latest picks alone.
 7. **Check for stale agents.** >15 min for Phase A, >10 min for Phase B, >5 min for Phase C without reporting — investigate.
 8. **Renew due claims (Step 8.1, with `DUE_ONLY=1`).** For each pipeline with a recorded `claim_holder` — running **or queued** (Step 6.0 claims and records queued issues too) — renew only when its `claim_renewed_at` is **≥30 minutes** old. **Never renew on every tick** — a 60-second cadence would cost a GitHub round trip per pipeline per minute for no gain, since the helper itself writes nothing until renewal is due.
 
@@ -2506,7 +2757,6 @@ If missing, reconstruct state from GitHub API.
 
 **Phase B Agent tool call parameters:**
 - `subagent_type: "phase-b-reviewer"`
-- `mode: "bypassPermissions"`
 - `model: ROUTED_MODEL` (the literal alias returned by the persisted current-phase routing decision)
 - `isolation: "worktree"` (same as Phase A — Phase B fetches and checks out the PR branch inside its own fresh worktree)
 - `run_in_background: true`
@@ -2602,7 +2852,6 @@ Issue #{ISSUE_NUMBER} is claimed with holder `{CLAIM_HOLDER}`. Hand `/wrap` this
 
 **Phase C Agent tool call parameters:**
 - `subagent_type: "phase-c-merger"`
-- `mode: "bypassPermissions"`
 - `model: ROUTED_MODEL` (the literal alias returned by the persisted current-phase routing decision)
 - `isolation: "worktree"` (same as Phase A — Phase C fetches and checks out the PR branch inside its own fresh worktree)
 - `run_in_background: true`

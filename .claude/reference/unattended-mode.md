@@ -146,6 +146,13 @@ the same questions in full; killed after printing, before the record, it repeats
 Why the earlier design (mark on listing, then confirm delivery) was removed, and the tests that pin the
 rule: `presence-windows.md` §Listing the saved questions, `unattended-mode.test.sh`.
 
+## When the state cannot be read (issue #2706)
+
+`is-active` exits **21**, not 1, when the away state cannot be evaluated (unreadable or corrupt
+state file, missing decision library, no `jq`; full list: `presence-windows.md`). The guard hook
+then denies `AskUserQuestion` and `start_session` with an `AWAY STATE UNKNOWN` reason and records
+nothing; `status` prints `unknown (...)` and exits 21. Open a menu only on exit 1.
+
 ## When the window runs out (issue #2294)
 
 A declared window's end no longer ends away handling. Mechanism and rationale for the whole

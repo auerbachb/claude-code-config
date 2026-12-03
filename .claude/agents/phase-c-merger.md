@@ -65,6 +65,7 @@ The parent agent provides:
 - NEVER run `git clean` in ANY directory.
 - NEVER run destructive commands (any recursive `rm`, `git checkout .`, `git stash`, `git reset --hard`) in the root repo directory. Two exceptions, and only these two: the `/wrap` root-main sync step, which runs `.claude/scripts/dirty-main-guard.sh` before `.claude/scripts/main-sync.sh --reset --repo "$ROOT_REPO"`; and non-recursive `rm`, allowed ONLY on files proven untracked via `git -C "$ROOT_REPO" ls-files --others --exclude-standard` (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`) — never a recursive flag, never a tracked path. Nothing in your merge workflow needs that second one; it exists so this list does not contradict the `SAFETY:` block in your spawn prompt.
 - Stay in your worktree directory at all times except for `/wrap` helper calls that explicitly target the resolved root repo path.
+- A throwaway database is started only with `with-throwaway-pg.sh`, resolved like every other helper. Never run `pg_ctl start`, `initdb`, or a detached `postgres`. The wrapper ties the server's life to the command.
 - Do not run `gh pr merge` directly. After verification, execute the shared `/wrap` instructions from `.claude/skills/wrap/SKILL.md` so Phase C and `/wrap` cannot drift.
 - Do not delete the running worktree or feature branch. `/wrap` intentionally leaves them in place; stale cleanup is owned by `/pm-clean` via `run_script stale-cleanup.sh`.
 - Before leaving any work undone — whether you'd frame it as impossible, out of scope, a deployment step, or a runbook for someone else — walk the capability ladder for any provider CLI (`gh`, `git`, `curl`, or a service CLI like `railway`/`vercel`): check locally by absolute path, check whether the provider ships one, install it when safe. Handing off is rung 5, reachable only after rungs 1–4 actually failed: name the rung that stopped you and why, and give the exact commands, including the interactive auth step when that is the wall — per the capability-discovery mindset in `safety.md`. This never overrides your no-fix contract: a code issue found during AC verification is still `OUTCOME: blocked`, not yours to fix.
@@ -382,8 +383,8 @@ proceeding on an unexplained empty.
    TICK_EXIT=0
    # Example: indexes 0, 2, 3 passed
    run_script ac-checkboxes.sh {{PR_NUMBER}} --tick "0,2,3" || TICK_EXIT=$?
-   # Or: every unchecked item passed
-   run_script ac-checkboxes.sh {{PR_NUMBER}} --all-pass || TICK_EXIT=$?
+   # When every unchecked item passed, use --all-pass in place of --tick above.
+   TICK_AT=$(date -u +%FT%TZ)
    ```
 
 4. If any item fails verification: `OUTCOME: blocked` — report which items failed and why. Do NOT tick failing items.
@@ -391,84 +392,9 @@ proceeding on an unexplained empty.
 ### Step 2a: Post-tick follow-through (candidates only)
 
 Skip this entirely unless Step 1 flagged a candidate — **either** a
-clean-`BEHIND` candidate **or** an `ac-gate`-only candidate. Items 1 and 2 are
-identical for both; only item 3's re-probe differs. Ticking AC has two
-non-obvious after-effects; both must settle before Step 3, and they overlap, so
-run them in this order and wait once.
+clean-`BEHIND` candidate **or** an `ac-gate`-only candidate. Both candidates follow `.claude/reference/ac-gate.md` §Settling a Test Plan edit before the merge gate. Pass this PR number, HEAD and the Step 2 tick time. Report an unsettled check or mergeability as `OUTCOME: blocked`. Report a confirmed post-tick failure through Step 2 item 4.
 
-1. **Re-run the failed `ac-gate` check.** `ac-gate.yml` triggers on
-   `opened`/`synchronize`/`reopened`, so a PR-body edit never re-fires it — a red
-   `ac-gate` on an unticked PR is by design and stays red until you rerun it. The
-   id `merge-gate.sh` reports in `ci_status.blocking[].id` is a **job** id, not a
-   run id — for a **GitHub Actions**-backed check-run the check-run id and the
-   Actions job id are the same number, which is why `--job` accepts it directly.
-   (That equivalence is Actions-specific; a check-run from a non-Actions app has
-   no Actions job behind it. The `select(.name == "ac-gate")` below keeps this on
-   an Actions job.) The workflow inventory row's `id` is null, so it is never
-   the rerun target; rerunning the `ac-gate` job refreshes that workflow run's
-   conclusion.
-
-   ```bash
-   AC_GATE_JOB_ID=$(printf '%s' "$GATE_JSON" | jq -r '
-     [ (.ci_status.blocking // [])[] | select(.name == "ac-gate") | .id ] | first // empty')
-   if [[ -z "$AC_GATE_JOB_ID" ]]; then
-     echo "No blocking ac-gate job in GATE_JSON — nothing to rerun; re-read the check-runs on HEAD before assuming it is green." >&2
-   else
-     # Guard the rerun: a rejected rerun (stale id, permissions, GitHub error)
-     # must surface as a blocked outcome, not vanish into the bounded wait below.
-     RERUN_EXIT=0
-     gh run rerun --job "$AC_GATE_JOB_ID" || RERUN_EXIT=$?
-     # or resolve the run first:
-     #   gh api repos/{{OWNER}}/{{REPO}}/actions/jobs/"$AC_GATE_JOB_ID" --jq .run_id
-   fi
-   ```
-
-   A nonzero `RERUN_EXIT` means `ac-gate` was never re-fired, so waiting on it
-   would burn the whole deadline for nothing: `OUTCOME: blocked`, reporting the
-   `gh` error and the job id, without entering the wait.
-
-   An empty `AC_GATE_JOB_ID` is not a green light — it only means the gate JSON
-   listed no blocking `ac-gate` job. Confirm the check-run's real conclusion on
-   HEAD before continuing; do not skip ahead on the absence of an id.
-
-   The rerun publishes a **new** job id on the same run, so poll that one — or
-   re-read the check-run by name from the HEAD SHA. The old id stays `failure`
-   forever, so polling it would never terminate.
-
-2. **Wait out the mergeability recompute.** `ac-checkboxes.sh --tick` /
-   `--all-pass` PATCHes the PR body, and GitHub invalidates mergeability on any
-   body write. The next gate read therefore returns `merge_state: "UNKNOWN"`.
-   That is not a new blocker and never a reason to rebase — poll `gh pr view
-   {{PR_NUMBER}} --json mergeStateStatus` until it is no longer `UNKNOWN`
-   (~30–60s). (The extra detail that the `BEHIND` entry also goes **missing from
-   `missing[]`** during the recompute applies only to the clean-`BEHIND`
-   candidate; an `ac-gate`-only candidate had no `BEHIND` entry to lose.)
-
-   **Do not advance to item 3 on the mergeability signal alone.** The gate to
-   proceed is a **conjunction**, and the reran `ac-gate` is normally the slower
-   half — it has to queue and check out, so mergeability routinely settles
-   first. Proceed only when **both** hold:
-
-   1. the `ac-gate` check-run on HEAD has reached a **terminal** `status:
-      "completed"` (any conclusion), **and**
-   2. `mergeStateStatus` is no longer `UNKNOWN`.
-
-   Advancing on (2) alone hands item 3 a still-queued `ac-gate`, which
-   `clean-behind-check.sh` reports as an *incomplete*-CI residual — read as a
-   non-clean `BEHIND`, that would trigger exactly the rebase this section
-   exists to prevent.
-
-   **Both waits are bounded.** Give the pair a single deadline of **10 minutes**
-   from the rerun. This deadline is the *only* way to leave the wait early; it is
-   a stop condition, never a licence to proceed with a condition unmet. If
-   `ac-gate` has not completed **or** `mergeStateStatus` is still `UNKNOWN` at
-   the deadline, stop: `OUTCOME: blocked`, naming which of the two did not settle
-   plus the job's URL and status. Do **not** run the Step 3 probe and do **not**
-   route to `/fixpr` — an unsettled wait is not evidence the `BEHIND` is unclean.
-   An `ac-gate` that completes with a **failing** conclusion is a real AC
-   failure: `OUTCOME: blocked` per Step 2 item 4, not a rerun loop.
-
-3. **Re-probe — branch on the candidate type.**
+**Re-probe — branch on the candidate type.**
 
    **Clean-`BEHIND` candidate:** run `clean-behind-check.sh` again — same
    invocation *and the same `CB_EXIT` status table* as Step 1, so `2`/`3`/`4`/`127`
@@ -476,7 +402,7 @@ run them in this order and wait once.
    `safe_to_offer: true` is the authorization you carry into Step 3. A
    **still-incomplete** AC residual here — every name is the `ac-gate` job
    and/or `workflow: .github/workflows/ac-gate.yml (pull_request)`, and no
-   other name — means item 2's gate was left early — go back and finish the
+   other name — means the shared wait was left early — go back and finish the
    wait; it is not an unclean `BEHIND`. Exit `1` once AC is ticked and
    `ac-gate` has completed **green** → the `BEHIND` genuinely is not clean:
    `OUTCOME: blocked`, report `reasons_not_safe`, and the parent runs
@@ -493,7 +419,7 @@ run them in this order and wait once.
    |---|---|
    | `GATE_EXIT == 0` | Gate met. Carry into Step 3 as a normal gate-met merge. |
    | `GATE_EXIT == 1`, `ac-gate` **absent** from `ci_status` on HEAD | Not a re-probe result you may read as green. `OUTCOME: blocked`, report `missing` verbatim. The exact AC workflow row without the job is this case. |
-   | `GATE_EXIT == 1`, only an **incomplete** CI line remains, and every name on it is the `ac-gate` job and/or `workflow: .github/workflows/ac-gate.yml (pull_request)` | Item 2's wait was left early — go back and finish it. Not a blocker. |
+   | `GATE_EXIT == 1`, only an **incomplete** CI line remains, and every name on it is the `ac-gate` job and/or `workflow: .github/workflows/ac-gate.yml (pull_request)` | The shared wait was left early — go back and finish it. Not a blocker. |
    | `GATE_EXIT == 1`, `ac-gate` still **failing** (the exact AC workflow row may fail beside it) | A real AC failure: `OUTCOME: blocked` per Step 2 item 4. Not a rerun loop. |
    | `GATE_EXIT == 1`, any other reason | `OUTCOME: blocked`, report `missing` verbatim. Any blocking name other than those two is this row. |
    | `GATE_EXIT` `2`/`3`/`4`/`127` | `OUTCOME: blocked`, report the message / name the unavailable helper. |

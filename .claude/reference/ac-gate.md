@@ -4,6 +4,15 @@ CI gate that reads a PR body and blocks merge when unchecked acceptance-criteria
 boxes remain unresolved. The agent-side check (`cr-merge-gate.md` Step 2) is the
 primary path; this workflow is the CI backstop that catches skipped or rushed reads.
 
+## Settling a Test Plan edit before the merge gate
+
+A Test Plan tick changes the PR body. GitHub recomputes mergeability after that edit, and the edit itself does not trigger the AC workflow. Use the PR number, current HEAD SHA and UTC time captured immediately after the tick command returns. If the plan was already ticked, use the PR's `updatedAt` as the conservative tick boundary. When the tick time or job start time cannot be established, treat a failure as potentially pre-tick and allow at most the same single rerun. If HEAD changes, restart verification on the new HEAD.
+
+1. Start a ten-minute deadline. Inspect the current `ac-gate` Actions check-run on HEAD. An absent `ci_status.blocking[].id` only means the gate listed no blocking job. If its actual state cannot be read, report the missing evidence and stop.
+2. If the check is queued or running, wait for its terminal conclusion. A green result counts even for a job started before the tick. A failing job started after the tick is a real AC failure. Report it to the caller. A completed failing job started at or before the tick may have read the previous body. Rerun that job once with `gh run rerun --job "$AC_GATE_JOB_ID"`. Use the Actions job ID for the `ac-gate` check on HEAD, excluding workflow summary rows. A rejected rerun blocks immediately. Report its error and job ID.
+3. Restart the deadline after a successful rerun. Poll the **new** job ID on the same run, or refresh by name and HEAD. A second failure returns to AC verification. Wait until the check is completed and green **and** `gh pr view "$PR_NUM" --json mergeStateStatus` is no longer `UNKNOWN`. A temporary disappearance of `BEHIND` during the recompute has no bearing on whether a rebase is necessary.
+4. At the deadline, report whichever condition remains unsettled, with the job URL and status. Stop before re-probing, rebasing or merging. Otherwise return to the caller's candidate-specific probe.
+
 ## Workflow triggers
 
 The `ac-gate` workflow runs on PR open, head update, reopen, and body/title

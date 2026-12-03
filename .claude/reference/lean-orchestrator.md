@@ -91,7 +91,7 @@ Handed off: 0, 1, 2, 3, 4, 5.1, 6
 
 ## Before and after
 
-The baseline is `orchestrator-cost-baseline-2026-11.md` (two Fable `/pm` sessions: parent share 27.6% and 54.7% of observed tokens, 22 and 23 changed-nothing parent turns). The acceptance criterion needs two later premium-model `/pm` sessions of at least five pipelines, re-measured with `orchestrator-cost-report.sh`. That cannot be run from the isolated worktree that implemented this change, so no after-numbers are recorded and none are invented. They are measured after merge, tracked on the follow-up issue linked from the PR, and added to the baseline file whichever way they come out.
+The [before-and-after measurements](orchestrator-cost-baseline-2026-11.md#after-change-measurement-issue-2435) cover two Fable `/pm` sessions on each side. The after sessions had 0 and 67 changed-nothing turns, with observed parent token shares of 29.7% and 31.3%. Complete shares are unknown. The report does not price individual lookup-versus-launch decisions, so the direct-work floor stays the same.
 
 ## Rationale
 

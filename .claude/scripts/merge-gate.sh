@@ -66,7 +66,8 @@
 #   that commit. Delegated to review-substance.sh, which reports (in order of
 #   decisiveness) temporal inversion — an APPROVED timestamped before that same
 #   reviewer's own "is running the review" marker; a capability-failure notice
-#   ("no PR Review subscription", rate limit, "couldn't run") with no later work;
+#   ("no PR Review subscription", commit-author license refusal, rate limit,
+#   "couldn't run") with no later work;
 #   self-report mismatch — the reviewer's own status comment naming a different
 #   SHA; a pre-run approval (issue #1365) — the reviewer's own machine-readable
 #   run record for HEAD shows the approval landed before that analysis started,
@@ -1800,14 +1801,21 @@ case "$REVIEWER_DISPATCH" in
     # CodeAnt supplemental gate (#367 / CodeRabbit review): only when CodeAnt left
     # artifacts on this SHA — require APPROVED or successful CodeAnt check-run, and
     # treat CHANGES_REQUESTED as blocking only if it is newer than the latest clean signal.
-    CODEANT_INLINE_ON_HEAD=$(echo "$PR_COMMENTS_JSON" | jq --arg sha "$HEAD_SHA" '
-      [.[]? | select(.user.login == "codeant-ai[bot]" and ((.commit_id // .original_commit_id // "") == $sha))] | length')
-    CODEANT_CONVO_ON_HEAD=$(echo "$ISSUE_COMMENTS_JSON" | jq -r --arg sha "$HEAD_SHA" '
+    # A capability-failure notice often names HEAD — the subscription text cites
+    # the commit, and the author-license refusal embeds it in a git-show line —
+    # but that notice is not a review of the SHA (issue #2680).
+    CODEANT_NOTICE_RE='does not have a pr review subscription|no pr review subscription|assigned ai code review license'
+    CODEANT_INLINE_ON_HEAD=$(echo "$PR_COMMENTS_JSON" | jq --arg sha "$HEAD_SHA" --arg re "$CODEANT_NOTICE_RE" '
+      [.[]?
+        | select(.user.login == "codeant-ai[bot]" and ((.commit_id // .original_commit_id // "") == $sha))
+        | select((.body // "") | test($re; "i") | not)] | length')
+    CODEANT_CONVO_ON_HEAD=$(echo "$ISSUE_COMMENTS_JSON" | jq -r --arg sha "$HEAD_SHA" --arg re "$CODEANT_NOTICE_RE" '
       def short: $sha[0:7];
       [.[]?
         | select(.user.login == "codeant-ai[bot]")
         | .body // ""
-        | select((contains($sha)) or (contains(short)))]
+        | select((contains($sha)) or (contains(short)))
+        | select(test($re; "i") | not)]
       | length')
     CODEANT_CHECK_PRESENT=false
     if echo "$CHECK_RUNS_JSON" | jq -e '

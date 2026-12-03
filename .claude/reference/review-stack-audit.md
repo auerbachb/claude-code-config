@@ -185,21 +185,16 @@ than probabilistic. Nothing that moves month to month — the window, a count, a
 date — may enter the key, and there is a test asserting the marker survives a
 moved window.
 
-Compare the **fully-substituted** marker by string equality, never the
-`<!-- review-stack-audit:` prefix. The retired harness-redundancy audit hit this on its first live
-run: its own tracking issue documented the convention, so it contained the
-template text, and a prefix match read that as an existing filing for every
-artifact. This document and `SKILL.md` both contain such text.
+The exact compare (fully-substituted marker, never the prefix — the retired
+harness-redundancy audit's first live run showed why, and this document holds
+the template text too), the saturated-lookup
+rule and the Layer 2 recall pass live with their code in
+`../skills/review-stack-audit/SKILL.md` Step 6 (Layer 1, Layer 2).
 
-**Layer 2, `issue-dedup.sh`, is recall.** The marker cannot find an issue a human
-filed by hand about the same drift. AC2 names the helper explicitly, and it is
-strictly additive. Its exit ≥ 2 is a *degraded* lookup, never "no duplicate" —
-it blocks the filing exactly like a saturated search, because a duplicate filed
-on an unverified lookup is worse than a filing deferred.
-
-A saturated `gh issue list` (exactly `DEDUP_LIMIT` rows) is likewise a failed
-lookup, not a clean one: the page was truncated and the issue you needed may be
-the one that was cut.
+**Layer 2, `issue-dedup.sh`, is recall** — strictly additive, and named by AC2.
+Its degraded exit and a saturated `DEDUP_LIMIT` page both block the filing
+because a duplicate filed on an unverified lookup is worse than a filing
+deferred.
 
 ## Cadence without a durable scheduler
 

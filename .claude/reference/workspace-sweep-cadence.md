@@ -84,6 +84,8 @@ Later clean runs do not overwrite failure evidence. These captures
 and the append-only log have no automatic expiry; manual maintenance is separate.
 Reason metadata is retained in the run log. The underlying cleanup retains its own safety gates on every invocation.
 
+Before the scratch pass, the sweep runs `dev-server-sweep.sh --stop`. That stops a Postgres process only when its data directory is a Claude scratchpad or agent-worktree test database, it has no clients, and its owning session is gone. A failure, including a missing helper, is recorded on the run and is not an actionable sweep error, so it cannot block a merge. It is never recorded as a successful stop. The scratch skip ignores a cwd of an ownerless stray only after that process is gone. A server the sweep classified as eligible that is still alive keeps the directory (`live_process`). The daily installer treats `dev-server-sweep.sh` as part of the stable bundle, so a skills-worktree copy without it is not selected.
+
 ## Installation
 
 `install-workspace-sweep.sh --dry-run` validates tools and prints escaped plist

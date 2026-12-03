@@ -33,7 +33,7 @@ After setup, Claude Code will automatically:
 - **Orchestrate multi-agent work** — Decomposes large tasks into phases (fix, review, merge) with health monitoring, handoff files, and heartbeat enforcement.
 - **Manage your project** — 40 slash commands for backlog prioritization, OKR-aware ranking, daily standups, PR-fleet monitoring, and cross-thread orchestration.
 
-Review ownership is sticky once a fallback tier takes over:
+A paid reviewer runs only on an owner grant. Once that reviewer is the one on the PR, stay with it:
 
 | Reviewer | Tier | Role |
 |----------|------|------|
@@ -58,7 +58,7 @@ Review ownership is sticky once a fallback tier takes over:
 | CodeAnt | Install the GitHub App on your repos | Supplemental AI code review on PRs |
 | [CodeAnt CLI](https://docs.codeant.ai/cli/setup.md) | `npm install -g codeant-cli` (Node.js required); auth via `codeant login` | Local pre-push reviews |
 
-**Optional:** [Greptile](https://greptile.com) — AI code reviewer used as a fallback when CodeRabbit and BugBot are unavailable. Install the GitHub App and configure via the [Greptile dashboard](https://app.greptile.com).
+**Optional:** [Greptile](https://greptile.com) — paid AI code reviewer. It runs when the owner approves a review. Install the GitHub App and configure via the [Greptile dashboard](https://app.greptile.com).
 
 > **Account identity:** during setup, Claude must explicitly ask which email/account to use for git identity and for each CLI tool it authenticates (GitHub CLI, CodeRabbit, CodeAnt today — the checklist is extensible) — never assume one. See [SETUP.md — Account identity](SETUP.md#account-identity--ask-never-assume) for the checklist and where each credential is stored.
 
@@ -227,6 +227,7 @@ Long-form material is split so **rules + `CLAUDE.md` stay token-efficient** (see
 | [README.md](README.md) (this file) | New users, operators | No |
 | [SETUP.md](SETUP.md) | Installers, LLM-guided setup | No |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Anyone debugging symlinks, hooks, worktrees | No |
+| [Claude Code and Codex port plan](docs/codex-port/README.md) | Maintainers planning separate provider configurations and skill ports | No |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contributors | No |
 | [CLAUDE.md](CLAUDE.md) | Every Claude Code session (global symlink) | **Yes** (with project `CLAUDE.md` taking precedence when present) |
 | [.claude/rules/](.claude/rules/) | Session workflows | **Yes** — each `*.md` alongside `CLAUDE.md` |
@@ -261,16 +262,16 @@ Claude Code loads project-level `CLAUDE.md` first, then falls back to `~/.claude
 Without worktrees, all Claude Code sessions share a single working directory. If two agents work on the same repo, they overwrite each other's edits. Worktrees give each agent its own isolated directory and branch. See [ARCHITECTURE.md §Skills Worktree](ARCHITECTURE.md#skills-worktree) for the full rationale.
 
 **What's the difference between local and GitHub reviews?**
-Local reviews run the CodeRabbit CLI in your terminal — instant, no PR noise, no quota cost. GitHub reviews happen after PR creation. CodeRabbit is the primary merge-gate reviewer, BugBot and Greptile are fallbacks, and CodeAnt adds a supplemental PR review signal.
+Local reviews run the CodeRabbit CLI in your terminal — instant, no PR noise, no quota cost. GitHub reviews happen after PR creation. The agent asks one free reviewer, CodeAnt or CodeRabbit, once per HEAD after the named checks are green. BugBot and Greptile run only on an owner grant. The request rule is [`.claude/reference/review-request-timing.md`](.claude/reference/review-request-timing.md).
 
 **Does this work with CodeRabbit's free tier?**
 Yes. Rate limits in the config are tuned for Pro. Free tier limits are lower — you may want to increase polling timeouts.
 
 **What happens when CodeRabbit is slow or down?**
-Local review times out after 2 minutes. GitHub review polling follows the sticky chain: CodeRabbit first, BugBot after CodeRabbit rate-limit/timeout, Greptile after BugBot timeout, then self-review only if all reviewers are unavailable. A self-review reduces risk but does not satisfy the merge gate.
+Local review times out after 2 minutes. On GitHub the same one-request rule applies. If no free reviewer has a verdict on the current HEAD when the no-review window ends (default 10 minutes) and every other hard stop passes, the merge is logged as unreviewed. Paid review still needs an owner grant. A self-review does not satisfy the merge gate. The window and the log are in [`.claude/reference/no-review-override.md`](.claude/reference/no-review-override.md).
 
 **Can I use this without CodeRabbit / BugBot / Greptile?**
-Yes. The config auto-detects reviewer availability. If CodeRabbit is unavailable, Claude uses the next available reviewer tier: BugBot first, then Greptile if needed. Greptile remains optional. The PR workflow, branch naming, acceptance criteria, and squash-merge flow work regardless.
+Yes. The PR workflow, branch naming, acceptance criteria, and squash-merge flow work without them. With no free reviewer available, the no-review override is what can still meet the gate after its window. BugBot and Greptile stay on an owner grant.
 
 **What is `pm-config.md`?**
 A per-repo config bootstrapped by `/pm`. Stores team roster, OKRs, and infrastructure detection. Only needed for PM skills — the review workflow works without it.

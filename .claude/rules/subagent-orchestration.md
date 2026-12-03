@@ -1,19 +1,18 @@
 # Subagent Context
 
-> **Always:** Spawn subagents via custom agent definitions in `.claude/agents/` (see "How to Spawn Subagents" below). Use `mode: "bypassPermissions"` on every Agent tool call. Set `model` explicitly at every call site per the Model Selection policy (see below). Use phase decomposition (A/B/C). Timestamp every message (see `monitor-mode.md`). Write handoff files on phase completion (see `handoff-files.md`). Print Structured Exit Report before every subagent exit (see `phase-protocols.md`). Arm the silence ceiling in the same step as the spawn (`scheduling-reliability.md`).
+> **Always:** Spawn subagents via custom agent definitions in `.claude/agents/` (see "How to Spawn Subagents" below). Permission mode is inherited or set in frontmatter. Set `model` explicitly at every call site per Model Selection below. Use phase decomposition (A/B/C). Write handoff files on phase completion (see `handoff-files.md`). Print Structured Exit Report before every subagent exit (see `phase-protocols.md`). Arm the silence ceiling in the same step as the spawn (`scheduling-reliability.md`).
 > **Ask first:** Respawning a crashed/no-handoff subagent — tell the user what happened first; exhaustion with valid handoff auto-respawns ("Always do"). A subagent killed by an account usage limit is neither: it parks and wakes, unasked (`subagent-thread-limit-park.md`).
-> **Never:** Summarize rules for subagents. Spawn subagents without `mode: "bypassPermissions"`. Spawn without an explicit `model` parameter. Fire-and-forget subagents.
+> **Never:** Summarize rules for subagents. Spawn without an explicit `model` parameter. Fire-and-forget subagents.
 
 ## How to Spawn Subagents
 
 Use `.claude/agents/` definitions. Custom `subagent_type` agents automatically inherit the project CLAUDE.md hierarchy + `.claude/rules/*.md` — no manual rule injection needed. Every Agent call must include:
-1. `mode: "bypassPermissions"`.
-2. `subagent_type`: `phase-a-fixer`, `phase-b-reviewer`, `phase-c-merger`, `pm-worker`, or `researcher`. **Precondition:** resolution requires the `name:` frontmatter field and a session started (or restarted) after the file exists — see `.claude/agents/README.md`.
-3. Explicit `model` (see "Model Selection").
-4. Runtime context: PR/issue/branch, repo, handoff path, HEAD SHA, reviewer, optional pre-fetched findings.
-5. The verbatim `SAFETY:` block from `safety.md` — kept as a deliberate safety-critical restatement even though it is inherited.
-6. The verbatim `MINDSET:` block from `safety.md` — same rationale (try CLI/browser before handoff — see "Capability Discovery") — and `QUESTIONS:` from `human-queue.md`.
-7. Same step, but not part of the call: arm the silence ceiling (`scheduling-reliability.md`).
+1. `subagent_type`: `phase-a-fixer`, `phase-b-reviewer`, `phase-c-merger`, `pm-worker`, or `researcher`. **Precondition:** resolution requires the `name:` frontmatter field and a session started (or restarted) after the file exists — see `.claude/agents/README.md`.
+2. Explicit `model` (see "Model Selection").
+3. Runtime context: PR/issue/branch, repo, handoff path, HEAD SHA, reviewer, optional pre-fetched findings.
+4. The verbatim `SAFETY:` block from `safety.md` — kept as a deliberate safety-critical restatement even though it is inherited.
+5. The verbatim `MINDSET:` block from `safety.md` — same rationale (try CLI/browser before handoff — see "Capability Discovery") — and `QUESTIONS:` from `human-queue.md`.
+6. Same step, but not part of the call: arm the silence ceiling (`scheduling-reliability.md`).
 
 See `.claude/agents/README.md` for the full placeholder reference and spawning examples.
 
@@ -38,19 +37,15 @@ retry after one unsatisfactory attempt, with a reason; the table's thresholds
 force reconsideration. Preserve discoveries, local checks, batched changed pushes,
 independent review and merge gates. Store actual cost or unknown; routine retries stay silent.
 
-**Effort is not settable on a spawn** — subagents inherit the parent's effort level; never write an effort instruction into a spawn prompt. **Set model at spawn, never mid-session** — session-scoped caches make tier switches costly (`token-efficiency-audit-2026-07.md` §FU-4).
+**`effort` is per-launch for non-fork agents (≥2.1.292) and is not routed** — prompts never set it; with none set, session effort applies only on the parent's model (`agent-launch-mode-effort-check-2026-12.md`). **Set model at spawn, never mid-session** (`token-efficiency-audit-2026-07.md` §FU-4).
 
 ## Phase Transition Autonomy (Quick Reference)
 
-**Always do:** park + arm the wake on a limit-killed subagent (never ask); local CR review; commit/push after clean local review; create PR after push; enter `--poll-interval` GitHub polling; fix valid reviewer findings; follow the escalation gate's verdict; launch Phase B after Phase A; launch Phase C after `merge_ready` (auto — no merge-approval pause); verify AC after merge gate; respawn exhaustion with valid handoff.
-
-**Ask first only:** respawning a crashed/no-handoff subagent.
+**Always do:** follow `cr-local-review.md` and `cr-github-review.md` through review, push, PR creation, polling and fixes. Follow `phase-protocols.md` for A/B/C transitions, merge readiness, acceptance checks and limit-parked or exhausted agents. The crash exception is in Ask first above. Keep review procedures in their owning rules.
 
 ## Token/Turn Exhaustion Protocol (MANDATORY)
 
-Near token exhaustion: write the handoff per `handoff-files.md` and exit; parent auto-launches a replacement.
-
-**NEVER:** ask "should I continue?", die without handoff state, or try to finish "just one more thing."
+Follow `handoff-files.md` §Token Exhaustion Handoff. The parent auto-launches a replacement on a valid handoff.
 
 ## Task Decomposition
 
@@ -60,11 +55,7 @@ Give each subagent one phase with explicit exit criteria. **A/B/C decomposition:
 
 **Orchestration:**
 
-- **Transitions:** parent launches Phase A (parallel across PRs allowed); A complete → cleanup per `phase-protocols.md`, then B; B `merge_ready` → launch C within 60s (C verifies gate + AC before `/wrap`).
+- **Transitions:** the parent may launch Phase A in parallel across PRs. For cleanup, successor deadlines and verification, follow `phase-protocols.md`.
 - **Ceiling:** the run mode's width from `active-work-cap.sh --width` (default and speed 15 unless configured; cheap `CHEAP_MODE_WIDTH`, default `PIPELINE_CEILING`, may be lower) CR-polled PRs, never over the repo-wide `active_work_cap` (`min()` governs, never raises — `active-work-cap.md`); past CR's hourly cap expect `no_reviewer`. Refill when below — `CLAUDE.md` "KEEP THE PIPELINE FULL".
 - **Scope:** counts only PRs you authored (`@me`); a collaborator's or bot's PRs never enter it (contention is context, never a gate).
 - **Overflow:** past-ceiling work **queues inline, never becomes a thread chip** (slots: `.claude/skills/subagent/SKILL.md` Step 7).
-
-## Subagent Review Protocol
-
-Review protocol lives in its canonical sources — `cr-local-review.md`, `cr-github-review.md`, `cr-merge-gate.md`, `bugbot.md`, `greptile.md`. Do NOT duplicate them.

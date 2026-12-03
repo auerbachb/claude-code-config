@@ -279,18 +279,27 @@ def classify(turn):
     return primary, matches
 
 
-def cheap_read_share(input_tokens, cache_read_tokens):
-    """Share of input-side reads that were cache hits, or unknown when a side was not measured."""
+def cheap_read_share(input_tokens, cache_read_tokens, partial=False):
+    """Share of input-side reads that were cache hits.
+
+    Unknown when either side was not measured or the denominator is zero.
+    A partial observation keeps the ratio but labels it a subtotal and does not
+    flag a floor breach: the two sides may come from different messages.
+    """
+    flagged = False
     if input_tokens is None or cache_read_tokens is None:
         value, label = None, "unknown"
     else:
         denom = input_tokens + cache_read_tokens
         if denom == 0:
             value, label = None, "unknown"
+        elif partial:
+            value, label = round(100.0 * cache_read_tokens / denom, 1), "known_subtotal"
         else:
-            value, label = round(100.0 * cache_read_tokens / denom, 1), "known"
-    return {"value": value, "floor_pct": CHEAP_READ_FLOOR_PCT,
-            "flagged": value is not None and value < CHEAP_READ_FLOOR_PCT, "label": label}
+            value = round(100.0 * cache_read_tokens / denom, 1)
+            label = "known"
+            flagged = value < CHEAP_READ_FLOOR_PCT
+    return {"value": value, "floor_pct": CHEAP_READ_FLOOR_PCT, "flagged": flagged, "label": label}
 
 
 def sum_usage(entries):
@@ -472,12 +481,18 @@ def build_report(args):
                 partial = class_obs[c][f] < class_msgs[c]
                 fields[f] = {"value": vals[f], "label": "known_subtotal" if partial else base}
         sum_partial = any(fields[f]["label"] != base for f in FIELDS)
+        # Coverage is the two parent fields against this class's own messages.
+        # A missing worker log is a report limitation and must not demote a
+        # class whose input and cache-read were both observed on every message.
+        input_short = class_obs[c]["input_tokens"] < class_msgs[c]
+        read_short = class_obs[c]["cache_read_input_tokens"] < class_msgs[c]
         drivers.append({"class": c, "turns": class_counts[c],
                         "sum": {"value": s, "label": ("unknown" if s is None else
                                                        ("known_subtotal" if sum_partial else base))},
                         "fields": fields,
                         "cheap_read_share": cheap_read_share(
-                            fields["input_tokens"]["value"], fields["cache_read_input_tokens"]["value"])})
+                            fields["input_tokens"]["value"], fields["cache_read_input_tokens"]["value"],
+                            partial=input_short or read_short)})
     drivers.sort(key=lambda d: -(d["sum"]["value"] or -1))
 
     by_model = defaultdict(list)
@@ -539,13 +554,17 @@ def render_markdown(report):
     lines.append("## Drivers")
     floor = report.get("cheap_read_floor_pct", CHEAP_READ_FLOOR_PCT)
     lines.append(f"Cheap-read share is cache-read tokens divided by cache-read plus uncached input tokens. "
-                 f"Floor: {floor}%. A class under the floor is flagged. Unknown is not a flag.")
+                 f"Floor: {floor}%. A fully observed class under the floor is flagged. "
+                 f"A subtotal is that ratio when input and cache-read were not both measured on every message, "
+                 f"and it is not a flag. Unknown is not a flag.")
     for d in report["drivers"]:
         s = d["sum"]["value"] if d["sum"]["value"] is not None else "unknown"
         cr = d["fields"]["cache_read_input_tokens"]["value"]
         share = d.get("cheap_read_share") or {}
         if share.get("value") is None:
             share_txt = f"cheap-read share unknown (floor {floor}%)"
+        elif share.get("label") == "known_subtotal":
+            share_txt = f"cheap-read share {share['value']}% subtotal (floor {floor}%)"
         else:
             flag = " — below floor" if share.get("flagged") else ""
             share_txt = f"cheap-read share {share['value']}% (floor {floor}%){flag}"

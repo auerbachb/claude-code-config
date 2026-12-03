@@ -13,6 +13,8 @@
 #               one stderr line — never "no tasks"; the stub is called with
 #               `list --all-repos --json`; the three-path resolution order; a
 #               dead store does not hide the list (the mirror is attempted);
+#               an unset, empty, or invalid-schema URL warns once and does
+#               not start psql; a failed read has no second warning;
 #               no connection when the database URL is unset; validation
 #               (exit 4); --help; an ht- id is accepted by mine and refused
 #               by answer (done-with-proof stays on GitHub)
@@ -155,6 +157,7 @@ for SH in $SHELLS; do
   check_contains "[$SH] list: the second reason" "$OUT" "why a person: needs your API key · from: PR #12 · since 2026-11-18"
   check_absent "[$SH] list: a done task is left out" "$OUT" "ht-0000cccc"
   check "[$SH] list: six lines" "$(hq_t_lines "$OUT")" "6"
+  check "[$SH] list: one warning" "$(hq_t_lines "$ERR")" "1"
   if [ -e "$PSQL_RAN" ]; then ok "[$SH] list: the mirror tried the store"
   else bad "[$SH] list: the mirror tried the store (psql was not run)"; fi
 
@@ -164,6 +167,8 @@ for SH in $SHELLS; do
     "$(printf '%s' "$OUT" | jq -c '[.readable, .reason, .count, .repos, [.tasks[].id], (.tasks[0] | keys)]')" \
     '[true,null,2,1,["ht-0000bbbb","ht-0000aaaa"],["created_at","done_at","id","proof","repo","source","state","what","why"]]'
   check "[$SH] --json: one line" "$(hq_t_lines "$OUT")" "1"
+  check "[$SH] --json: one warning" "$(hq_t_lines "$ERR")" "1"
+  check_contains "[$SH] --json: the dead store is named" "$ERR" "the desk copy was not updated"
 
   run "$SH" "$H_SW" "$CWD_EMPTY" one tasks
   check "[$SH] one task: singular" "$(printf '%s\n' "$OUT" | sed -n 1p)" "1 open human task in 1 repo"
@@ -183,6 +188,7 @@ for SH in $SHELLS; do
     check "[$SH] $mode: nothing on stdout" "$OUT" ""
     check "[$SH] $mode: one stderr line" "$(hq_t_lines "$ERR")" "1"
     check_contains "[$SH] $mode: says the list could not be read" "$ERR" "the task list could not be read"
+    check_absent "[$SH] $mode: no mirror warning beside the read failure" "$ERR" "the desk copy was not updated"
     check_absent "[$SH] $mode: never no tasks" "$OUT$ERR" "No open human tasks"
     run "$SH" "$H_SW" "$CWD_EMPTY" "$mode" tasks --json
     check "[$SH] $mode --json: exit 1, readable false" \
@@ -212,6 +218,8 @@ for SH in $SHELLS; do
   (cd "$CWD_LOCAL" && env -u HOME -u HUMAN_QUEUE_DATABASE_URL STUB_MODE=one \
      "$SH" "$HQ_T_CLI" tasks >"$TMP/out" 2>"$TMP/err" </dev/null) || RC=$?
   check "[$SH] HOME unset: only .claude/scripts" "$RC:$(sed -n 1p "$TMP/out")" "0:1 open human task in 1 repo"
+  check "[$SH] HOME unset: the missing URL is one warning" "$(hq_t_lines "$(cat "$TMP/err")")" "1"
+  check_contains "[$SH] HOME unset: the warning names the copy" "$(cat "$TMP/err")" "the desk copy was not updated"
 
   printf '== tasks: validation and help\n'
   run "$SH" "$H_SW" "$CWD_EMPTY" two tasks today
@@ -224,6 +232,8 @@ for SH in $SHELLS; do
   check "[$SH] --help: exit 0" "$RC" "0"
   check_contains "[$SH] --help: names its source" "$OUT" "owner-task.sh list --all-repos --json"
   check_contains "[$SH] --help: never no tasks" "$OUT" 'That is never "no tasks".'
+  check_contains "[$SH] --help: an unset or unusable store still warns" "$OUT" \
+    "one stderr line says the desk copy was not updated"
   run "$SH" "$H_SW" "$CWD_EMPTY" two --help
   check_contains "[$SH] human-queue.sh --help lists tasks" "$OUT" "  tasks "
   run "$SH" "$H_SW" "$CWD_EMPTY" two checkin --help
@@ -252,6 +262,47 @@ for SH in $SHELLS; do
   check_contains "[$SH] a non-hex task id: invalid" "$ERR" "invalid item id"
   check "[$SH] a non-hex task id: the list is not read" "$(stub_calls)" ""
   fast "[$SH] a non-hex task id"
+
+  printf '== tasks: mirror warnings\n'
+  mirror_case() {
+    local label="$1"
+    shift
+    rm -f "$STUB_LOG" "$PSQL_RAN"
+    RC=0
+    # Options in "$@" (such as -u) have to precede env's assignments.
+    (cd "$CWD_EMPTY" && env "$@" HOME="$H_SW" STUB_MODE=two HUMAN_QUEUE_PSQL="$NEVER_PSQL" \
+       "$SH" "$HQ_T_CLI" tasks >"$TMP/out" 2>"$TMP/err" </dev/null) || RC=$?
+    OUT=$(cat "$TMP/out")
+    ERR=$(cat "$TMP/err")
+    check "[$SH] $label: exit 0" "$RC" "0"
+    check "[$SH] $label: the list is printed" "$(printf '%s\n' "$OUT" | sed -n 1p)" "2 open human tasks in 1 repo"
+    check "[$SH] $label: one warning" "$(hq_t_lines "$ERR")" "1"
+    check_contains "[$SH] $label: names the copy" "$ERR" "the desk copy was not updated"
+  }
+  mirror_case "unset URL" -u HUMAN_QUEUE_DATABASE_URL
+  fast "[$SH] unset URL does not start psql"
+  mirror_case "empty URL" HUMAN_QUEUE_DATABASE_URL=
+  fast "[$SH] empty URL does not start psql"
+  mirror_case "invalid schema" HUMAN_QUEUE_DATABASE_URL="$BLACKHOLE_URL" HUMAN_QUEUE_SCHEMA=Bad-Name
+  fast "[$SH] invalid schema does not start psql"
+  check_contains "[$SH] invalid schema: names HUMAN_QUEUE_SCHEMA" "$ERR" "HUMAN_QUEUE_SCHEMA"
+  rm -f "$PSQL_RAN"
+  RC=0
+  (cd "$CWD_EMPTY" && env HOME="$H_SW" STUB_MODE=two HUMAN_QUEUE_PSQL="$NEVER_PSQL" \
+     HUMAN_QUEUE_DATABASE_URL="$BLACKHOLE_URL" HUMAN_QUEUE_SCHEMA=Bad-Name \
+     "$SH" "$HQ_T_CLI" tasks --json >"$TMP/out" 2>"$TMP/err" </dev/null) || RC=$?
+  check "[$SH] invalid schema --json: exit 0, readable, one warning" \
+    "$RC:$(jq -c '.readable' "$TMP/out"):$(hq_t_lines "$(cat "$TMP/err")")" "0:true:1"
+  fast "[$SH] invalid schema --json does not start psql"
+  rm -f "$PSQL_RAN"
+  RC=0
+  (cd "$CWD_EMPTY" && env HOME="$H_SW" HUMAN_QUEUE_PSQL="$NEVER_PSQL" \
+     HUMAN_QUEUE_DATABASE_URL="$BLACKHOLE_URL" HUMAN_QUEUE_SCHEMA=Bad-Name \
+     "$SH" "$HQ_T_CLI" list >"$TMP/out" 2>"$TMP/err" </dev/null) || RC=$?
+  check "[$SH] strict schema: list still exits 4" "$RC" "4"
+  check "[$SH] strict schema: one line" "$(hq_t_lines "$(cat "$TMP/err")")" "1"
+  check_contains "[$SH] strict schema: names the variable" "$(cat "$TMP/err")" "HUMAN_QUEUE_SCHEMA"
+  fast "[$SH] strict schema does not start psql"
 done
 
 # ------------------------------------------------- checkin get --tasks (stub psql)
@@ -289,6 +340,7 @@ for SH in $SHELLS; do
   check "[$SH] text: exit 0, the count follows the Decisions and Reviews" "$RC:$OUT" \
     "0:no check-in today · 9 Reviews read today · last measured day 2026-11-18: 7.0 Reviews an hour · 3 open Decisions · 19 unreviewed Reviews · 2 open tasks"
   check "[$SH] text: one owner-task.sh read" "$(stub_calls)" "[list][--all-repos][--json]"
+  check "[$SH] text: check-in does not warn about the task copy" "$ERR" ""
   check_contains "[$SH] text: the counts' SQL is sent" "$(cat "$PSQL_LOG")" "CASE WHEN :'hq_counts' = '1' THEN"
   cget "$SH" "$H_SW" one --tasks
   check "[$SH] text: one task, singular" "${OUT##* · }" "1 open task"
@@ -379,6 +431,11 @@ for SH in $BLOCK_SHELLS; do
             "$SH" "$TMP/block.sh" 2>&1)
     check "[$SH] block ($mode): exit=$want_rc" "$(printf '%s\n' "$OUT" | tail -1)" "exit=$want_rc"
     check_contains "[$SH] block ($mode): output" "$OUT" "$needle"
+    if [ "$mode" = fail ]; then
+      check_absent "[$SH] block (fail): no mirror warning" "$OUT" "the desk copy was not updated"
+    else
+      check_contains "[$SH] block ($mode): the missing URL is a warning" "$OUT" "the desk copy was not updated"
+    fi
   done
 done
 ROUTER=$(cat "$SKILL_DIR/SKILL.md")

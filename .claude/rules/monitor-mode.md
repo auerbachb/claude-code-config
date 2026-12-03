@@ -33,17 +33,13 @@ Respawn permissions: crash asks, exhaustion auto, limit-parked neither — it pa
 
 ## Liveness
 
-Liveness and output rules: `scheduling-reliability.md` §Mandatory Pre-Exit Checklist. Parent freshness is not child progress. The ceiling tick independently checks exact-session Agent artifacts; `CHILD STALL SUSPECT` requests investigation, never proves a crash or authorizes stop/respawn. Missing evidence remains `CHILD PROGRESS UNKNOWN`. Coverage/limits: `bgwork-ceiling.md`. Drain-time closing message: `final-wrapup-format.md`.
-
-## File-Write Status
-
-Record writes and verification in artifacts. File counts alone never trigger human-facing updates (`decision-only-output.md`).
+Liveness and output rules: `scheduling-reliability.md` §Mandatory Pre-Exit Checklist. Parent freshness is not child progress. The ceiling tick independently checks exact-session Agent artifacts; `CHILD STALL SUSPECT` requests investigation, never proves a crash or authorizes stop/respawn. Missing evidence remains `CHILD PROGRESS UNKNOWN`. Coverage/limits: `bgwork-ceiling.md`. Record writes and verification in artifacts (`decision-only-output.md`). Drain-time closing message: `final-wrapup-format.md`.
 
 ## Post-Compaction Recovery (MANDATORY)
 
 If a summary block references prior work you do not remember, recover before all other work:
 1. Rerun session-start checks.
-2. Read `session-state.json` + handoffs; reconcile each open PR on GitHub (all 3 endpoints per `cr-github-review.md`).
+2. Read `session-state.json` first, then the handoffs; reconcile each open PR on GitHub (all 3 endpoints per `cr-github-review.md`).
    Also re-read any usage-limit park; re-arm its wake only when it is an unexpired `rolling_window` one — a weekly cap never gets an in-session wake (`subagent-thread-limit-park.md` §6).
 3. Per polled PR: `polling-state-gate.sh <N> --verify-state` (optional `--root-repo`), then resume with `polling-state-gate.sh <N>` (shells `merge-gate.sh`).
 4. Reconcile state (PR, HEAD, reviewer, pending); verify stale agents and stalled transitions; launch as needed.
@@ -56,7 +52,3 @@ If `monitoring_active=true` or passive mode with non-empty `prs`/`active_agents`
 - No workers left → `monitoring_active=false`.
 - `/pm`-owned monitoring is always passive — never restart a Monitor or scheduler on `/pm`'s behalf; point fleet monitoring at `/pr-monitor-and-manage`.
 - Jobs in `polling_jobs[]` → recover per that skill's contract (`pm-monitoring-decision.md`); log drops in `polling_failures[]`.
-
-### Pre-Compaction Checkpointing (Preventive)
-
-Checkpoint `session-state.json` on phase transitions. After compaction read it first, then GitHub + `~/.claude/handoffs/`.

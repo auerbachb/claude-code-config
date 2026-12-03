@@ -19,9 +19,12 @@ kept on GitHub, one list per repo, by `.claude/scripts/owner-task.sh` (issue
   and source as context) and closes a desk task that is no longer open.
   Tags, a note, the personal priority, and a snooze are kept. `snooze`,
   `tag`, `note`, and `mine` take that `ht-` id and refresh the copy first.
-  With no database URL, or when the store cannot be reached, the list is
-  still printed (one stderr line says the copy was not updated) and
-  nothing is stored.
+  Migration `020_task_mirror_refresh.sql` numbers each refresh before the
+  GitHub read. Only a newer number changes the copy, so a task a newer
+  refresh closed stays closed. The copy waits at most a second for a
+  locked row. With no database URL, or when the store is unusable, the
+  list is still printed (one stderr line says the copy was not updated)
+  and nothing is stored.
 - **GitHub owns done-with-proof.** Marking a task done stays on the GitHub
   list (`owner-task.sh done ID --proof TEXT`, or `--by operator`). The desk
   never writes a proof and never calls `done`. Closing the desk copy only
@@ -44,6 +47,8 @@ kept on GitHub, one list per repo, by `.claude/scripts/owner-task.sh` (issue
 - **Tests.** `tests/tasks-offline.test.sh` stubs `owner-task.sh` under a
   throwaway `HOME`: the list, the empty case, each read failure, the
   resolution order, the check-in's counts and card line, the skill block,
-  and that a failed store does not hide the list. `tests/tasks.test.sh`
-  (needs the database) checks the task kind and id format, the copy, and
-  snooze, tag, and personal priority on an open task.
+  and that a failed, unset, empty, or invalid-schema store does not hide
+  the list and says so in one line. `tests/tasks.test.sh` (needs the
+  database) checks the task kind and id format, the copy, snooze, tag,
+  and personal priority on an open task, a locked row, and that an older
+  refresh cannot reopen a task a newer one closed.

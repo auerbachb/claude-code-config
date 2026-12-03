@@ -302,7 +302,6 @@ existing permission, cap, budget and review controls.
 ```text
 subagent_type: "phase-a-fixer"
 name: "pmm-fix-$N"
-mode: "bypassPermissions"
 model: ROUTED_MODEL  # actual alias from the persisted current-task decision
 isolation: "worktree"
 run_in_background: true

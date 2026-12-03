@@ -55,7 +55,7 @@
 #   dispatch in flight, pm day is neither parked nor paused; the contract is
 #   current (its tick_count equals the watcher's) with quiet_ok=true; the next
 #   streak keeps the stored effective cadence (base below widen_at, else
-#   max(15, 3 x base), 51-75 pulled back to 45), stays below freeze_at and, when counting, below
+#   max(15, 3 x base), 60-75 pulled back to 45), stays below freeze_at and, when counting, below
 #   max_blocker_ticks; the freshly computed input digest equals the recorded
 #   one; and the counter write wins its compare-and-set.
 #   Anything else exits 0 (emit): a changed digest, a threshold crossing, a
@@ -470,7 +470,7 @@ PRE=$(jq -r --arg kind "$KIND" --arg gen "$GENERATION" "$JQ_W"'
     (.digest_streak + 1) as $next
     | W.cadence_base_minutes as $base
     | ([15, 3 * $base, $base] | max) as $w0
-    | (if $w0 >= 51 and $w0 <= 75 then 45 else $w0 end) as $wide
+    | (if $w0 >= 60 and $w0 <= 75 then 45 else $w0 end) as $wide
     | (if $next >= W.quiet.widen_at then $wide else $base end) as $implied
     | if $implied != W.cadence_effective_minutes then "threshold-cadence"
       elif W.quiet.freeze_at != null and $next >= W.quiet.freeze_at then "threshold-freeze"

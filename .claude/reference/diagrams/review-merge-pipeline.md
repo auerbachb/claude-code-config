@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart LR
-  subgraph TODO["TODO — reviewer sticky chain"]
+  subgraph TODO["TODO — on-request review"]
     L["Local CR<br/>coderabbit review"]
     P["Push + PR"]
     B["BugBot fallback<br/>clean pass on current HEAD"]

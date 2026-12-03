@@ -27,9 +27,11 @@ if [ "$PMM_RC" -eq 3 ]; then PMM_EXPECTED=null; fi
 
 When it refuses, say it in one line and stop: `Day mode and /pr-monitor-and-manage are the same lane — run /pmm-stop first, then /pm day.` A **paused** fleet (`pmm_active` false with `.pmm.paused_at` set) is not dispatching and does **not** block: arm, and say in the same heartbeat that the paused fleet stays paused and day mode now owns the PRs.
 
-**(b) Read the day once for duplicate detection and park selection.**
-Keep this snapshot for the claim in (c). A change after this read invalidates
-the claim. Recovery can also run the same snapshot block without claiming.
+**(b) Read the shared `.day` once for park selection.**
+Copy that read to `PARK_SNAPSHOT` before a lane swaps `DAY_SNAPSHOT`. The
+claim in (c) expects `DAY_SNAPSHOT`: the lane record when `PM_DAY_LANE` is
+set, otherwise the same read. A change after the read invalidates the claim.
+Recovery can run the same snapshot block without claiming.
 
 <!-- test-anchor: pm-day-park-snapshot -->
 
@@ -83,6 +85,10 @@ read_day park_claim_token; PARK_CLAIM_TOKEN="$DAY_VALUE"; CLAIM_TOKEN_RC="$DAY_R
 read_day park_generation; PARK_GENERATION_RC="$DAY_RC"
 PARK_GENERATION=""; [ "$DAY_VALUE" = null ] || PARK_GENERATION="$DAY_VALUE"
 read_day limit_resume_generation; PARK_RESUME_GENERATION="$DAY_VALUE"; RESUME_GENERATION_RC="$DAY_RC"
+# Park route, retirement, and wake recovery keep this shared read. A lane
+# swap below may replace DAY_SNAPSHOT for the start route and the claim.
+PARK_SNAPSHOT="$DAY_SNAPSHOT"
+PARK_SNAPSHOT_RC=$DAY_SNAPSHOT_RC
 ```
 
 On an arming invocation, run the duplicate-day check before the park route
@@ -95,9 +101,9 @@ snapshot, malformed activity or cadence, or unavailable clock stops arming.
 <!-- test-anchor: pm-day-start-freshness -->
 
 ```bash
-# The snapshot above is the shared park on .day. A lane's own duplicate check
-# is its record: swap the snapshot the route reads, after the park fields
-# have already been copied out. A bad lane token is unreadable.
+# PARK_SNAPSHOT stays the shared .day park. This route and the claim read
+# DAY_SNAPSHOT: the lane record when PM_DAY_LANE is set, otherwise .day.
+# A bad lane token is unreadable.
 if [ -n "${PM_DAY_LANE:-}" ]; then
   if [[ "$PM_DAY_LANE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]]; then
     DAY_SNAPSHOT_RC=0
@@ -146,7 +152,7 @@ DAY_START_ROUTE=$(pm_day_start_route) || DAY_START_ROUTE=unreadable
 printf 'DAY_START_ROUTE=%s\n' "$DAY_START_ROUTE"
 ```
 
-When `PM_DAY_LANE` is set, that route reads the lane record, not `.day`. The park fields copied above stay the park route's input, and the claim expects the lane record this route just read. A second start of a lane that still holds is `live` or `reserved` here, so it does not claim over itself.
+When `PM_DAY_LANE` is set, `pm_day_start_route` and the claim read the lane record in `DAY_SNAPSHOT`, not `.day`. `PARK_SNAPSHOT` stays the shared park for the park route, retirement, and wake recovery. A second start of a lane that still holds is `live` or `reserved` here, so it does not claim over itself.
 For `live`, say a day loop is already running and name how to stop it
 (`say "stop"`). For `reserved`, say a day start still owns dispatch and
 start nothing. Its owner can release it. If the prior owner's session has
@@ -181,7 +187,7 @@ pm_day_park_route() {
   if [ "$PARK_CLAIM_TOKEN" != null ]; then echo manual:unfinished; return; fi
   if [ "$PARK_LIMIT_CAUSE" = preemptive ] && [ "$PARK_LIMIT_KIND" = rolling_window ]; then echo retire:preemptive; return; fi
   if [ "$PARK_LIMIT_KIND" = weekly ] &&
-      { [ "${PM_DAY_WEEKLY_RESUMED_SNAPSHOT:-}" != "$DAY_SNAPSHOT" ] || [ "$PARKED_UNTIL" = null ]; }; then
+      { [ "${PM_DAY_WEEKLY_RESUMED_SNAPSHOT:-}" != "$PARK_SNAPSHOT" ] || [ "$PARKED_UNTIL" = null ]; }; then
     echo manual:weekly
     return
   fi
@@ -223,8 +229,8 @@ printf 'PARK_ROUTE=%s\n' "$PARK_ROUTE"
 provider limit stands behind it. That path also activated the execution gate and
 left a per-PR record for each parked pipeline, so clearing the day park alone
 would leave the board stopped. Clear the park with `park-retire.sh --repo
-"$REPO_KEY" --snapshot "$DAY_SNAPSHOT" --state-helper "$SESSION_STATE_SH"` (that
-`DAY_SNAPSHOT` is the one `pm_day_park_route` classified; never pass a fresh
+"$REPO_KEY" --snapshot "$PARK_SNAPSHOT" --state-helper "$SESSION_STATE_SH"` (that
+`PARK_SNAPSHOT` is the one `pm_day_park_route` classified; never pass a fresh
 read, which could be a replacement park). Exit 7: the slot changed since
 classification, so leave that park, read a fresh snapshot and route it again. On
 exit 0 route to `/go-on` and stop this invocation: it lifts the execution gate and
@@ -233,7 +239,7 @@ exit stop and report it. Do not continue as `normal`.
 
 Only `normal` continues to the day claim and Steps 1 and 2. For either
 `recover:*` route, use 2D.5's **Recover the captured wake** with the same
-`DAY_SNAPSHOT`, then stop this invocation without running Steps 1 and 2.
+`PARK_SNAPSHOT` and `PARK_SNAPSHOT_RC`, then stop this invocation without running Steps 1 and 2.
 Promise automatic resume only after the wake is published. For
 `manual:weekly`, retain the park, arm nothing, and name `/end-resume`.
 For other `manual:*` routes, retain the park, arm nothing, and name the
@@ -262,8 +268,9 @@ pm_day_claim_start() {
     *) return 4 ;;
   esac
   case "$PMM_EXPECTED" in false|null) ;; *) return 4 ;; esac
-  # Same path rule as the park snapshot. Recompute it here so a claim that
-  # did not run the snapshot still reserves the lane it was asked for.
+  # DAY_SNAPSHOT is the lane record when PM_DAY_LANE is set, otherwise .day.
+  # Recompute the path here so a claim that did not run the snapshot still
+  # reserves the lane it was asked for.
   DAY_STATE_PATH=".repos[\"$REPO_KEY\"].day"
   if [ -n "${PM_DAY_LANE:-}" ]; then
     [[ "$PM_DAY_LANE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || return 4
@@ -325,10 +332,17 @@ pm_day_claim_start() {
     if [ -n "$_c" ] && [ -x "$_c" ]; then lane_sh="$_c"; break; fi
   done
   [ -n "$lane_sh" ] || return 4
+  # An exact resume proof of this shared park lets an expired weekly deadline
+  # through. Any other weekly park still stands.
+  weekly_resumed=false
+  if [ -n "${PM_DAY_WEEKLY_RESUMED_SNAPSHOT:-}" ] && [ "$PM_DAY_WEEKLY_RESUMED_SNAPSHOT" = "$repo_day_json" ]; then
+    weekly_resumed=true
+  fi
   conflict_json=$(jq -cn --argjson now "$now_epoch" --arg self "$self_lane" \
     --argjson paths "$paths_json" --argjson labels "$labels_json" \
     --argjson day "$repo_day_json" --argjson lanes "$lanes_json" \
-    '{now:$now, self:$self, paths:$paths, labels:$labels, day:$day, lanes:$lanes}') || return 4
+    --argjson weekly "$weekly_resumed" \
+    '{now:$now, self:$self, paths:$paths, labels:$labels, day:$day, lanes:$lanes, weekly_resumed:$weekly}') || return 4
   conflict_rc=0
   conflict_out=$(printf '%s\n' "$conflict_json" | "$lane_sh" conflict) || conflict_rc=$?
   case "$conflict_rc" in
@@ -390,7 +404,7 @@ both arm only when `pm-day-lane.sh conflict` prints `ok`: both path-only and
 disjoint, or both label-only and disjoint. A path-only lane and a label-only
 lane are not provably disjoint, so the second start is exit 8. A live or
 unpublished unscoped day owns every PR, and a lane refuses while the shared
-`.day` park still stands (`conflict parked repo`). The usage-limit park stays
+`.day` park still stands (`conflict parked repo`), except an expired weekly park whose exact resume snapshot is that live record. The usage-limit park stays
 on that shared object; lane records do not grow a second park.
 
 **One owner per PR.** Before a launch or a `/fixpr` / `/wrap` dispatch, run

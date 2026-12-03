@@ -4,7 +4,7 @@ description: End-of-session command — verify no unresolved findings, squash me
 argument-hint: "[URL | #N | N] [--verbose]"
 ---
 
-> **Human output:** Follow `.claude/reference/decision-only-output.md` over older heartbeat, timestamp, mandatory-table, startup/teardown, or report examples below. Routine checks, dispatches and automatic recovery stay silent; immediately surface owner-action blockers, safety events or exhausted recovery. Explicit status/verbose requests retain tables and reports. Preserve every machine footer, full diagnostic log, gate result and resumable state; use bounded JSON projections before targeted evidence recovery.
+> **Human output:** Apply `.claude/reference/decision-only-output.md` to the examples below.
 
 Wrap up the current PR and session. This is the "we're done here" command that handles final verification through merge, root-main sync, follow-up detection, a full-session sweep for loose ends, and lessons.
 
@@ -109,6 +109,7 @@ PAID_GRANT_SH=$(resolve_script paid-review-grant.sh || true)  # optional: owner-
 DIRTY_MAIN_GUARD_SH=$(resolve_script dirty-main-guard.sh || true)
 MAIN_SYNC_SH=$(resolve_script main-sync.sh || true)
 MERGE_TARGET_ROOT_SH=$(resolve_script merge-target-root.sh || true)
+BOUND_MAIN_SYNC_SH=$(resolve_script bound-main-sync.sh || true)
 HHG_STATE_SH=$(resolve_script hhg-state.sh || true)
 CYCLE_COUNT_SH=$(resolve_script cycle-count.sh || true)
 PR_AUTHORSHIP_SH=$(resolve_script pr-authorship.sh || true)
@@ -212,28 +213,25 @@ Proceed immediately to Phase 2 — do not ask.
 
 ### Bind the physical clone before merge work
 
-Use the absolute invocation/worktree path from this chat's workspace context, an explicit caller path, or a validated delegated handoff that matches this PR, repository, HEAD and holder. Set `WRAP_SOURCE_PATH` from that trusted context; never recover it from a later `pwd` or a shared per-repository/per-PR `.root_repo` hint. A remote identity cannot distinguish two clones of the same repository. Resolve `WRAP_PR_URL` from the identified PR's native `url` field, using that exact PR/repository rather than a later current-branch lookup.
+Use the absolute invocation/worktree path from this chat's workspace context, an explicit caller path, or a validated delegated handoff that matches this PR, repository, HEAD and holder. That path is `<WRAP_SOURCE_PATH>`; never recover it from a later `pwd` or a shared per-repository/per-PR `.root_repo` hint. A remote identity cannot distinguish two clones of the same repository. `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` are the identified PR's own repository and number (`CURRENT_REPO`, `PR_NUM`), never a later current-branch lookup.
+
+**The binding is one plain command with every value typed on it** (issue #2496). Each Bash tool call starts a fresh shell, so a variable set by an earlier call is empty here. A worktree-isolated agent is refused a multi-line block with `$(…)`, and a command whose text holds a `github` URL, so neither appears below. Replace each `<…>` with its literal value before running. `<BOUND_MAIN_SYNC_SH>` is the absolute path `resolve_script bound-main-sync.sh` prints: the first executable of `$HOME/.claude/skills-worktree/.claude/scripts/bound-main-sync.sh`, `$HOME/.claude/scripts/bound-main-sync.sh`, `.claude/scripts/bound-main-sync.sh`.
 
 <!-- test-anchor: wrap-merge-root-binding -->
 
 ```bash
-WRAP_BOUND_ROOT=""
-WRAP_BOUND_PR_URL="${WRAP_PR_URL:-}"
-WRAP_ROOT_BINDING_STATUS="failed: explicit clone binding unavailable"
-if [[ -n "$MERGE_TARGET_ROOT_SH" ]]; then
-  WRAP_BIND_RC=0
-  WRAP_BOUND_ROOT=$("$MERGE_TARGET_ROOT_SH" --repo-path "${WRAP_SOURCE_PATH:-}" \
-    --pr-url "${WRAP_BOUND_PR_URL:-}" 2>/dev/null) || WRAP_BIND_RC=$?
-  if [[ "$WRAP_BIND_RC" -eq 0 && -n "$WRAP_BOUND_ROOT" ]]; then
-    WRAP_ROOT_BINDING_STATUS="bound"
-  else
-    WRAP_BOUND_ROOT=""
-    WRAP_ROOT_BINDING_STATUS="failed: explicit clone binding invalid or unreadable (rc=$WRAP_BIND_RC)"
-  fi
-fi
+"<BOUND_MAIN_SYNC_SH>" --print-root --repo-path "<WRAP_SOURCE_PATH>" --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
 
-Carry `WRAP_BOUND_ROOT` and `WRAP_BOUND_PR_URL` unchanged across later tool calls and delegated `/fixpr` work; persist them in the validated run handoff when handing off this invocation. On resume without that binding, keep local mutations skipped. Never repopulate it from whatever clone the tool happens to enter. Binding failure does not undo or bypass the remote merge gate; it makes post-merge local cleanup/sync report a failure without mutating a guessed clone.
+It prints `WRAP_BOUND_ROOT=<physical root>` and `WRAP_ROOT_BINDING_STATUS=bound` (exit 0), or an empty `WRAP_BOUND_ROOT=` and `WRAP_ROOT_BINDING_STATUS=failed: …` (exit 1). It mutates nothing. When no `bound-main-sync.sh` resolves, do not run it; record this instead:
+
+<!-- test-anchor: wrap-merge-root-binding-unavailable -->
+
+```bash
+printf '%s\n' 'WRAP_BOUND_ROOT=' 'WRAP_ROOT_BINDING_STATUS=failed: explicit clone binding unavailable'
+```
+
+Record the printed `WRAP_BOUND_ROOT` value, empty or not, and carry it unchanged across later tool calls and delegated `/fixpr` work; persist it with `<WRAP_SOURCE_PATH>`, `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` in the validated run handoff when handing off this invocation. On resume without that binding, keep local mutations skipped. Never repopulate it from whatever clone the tool happens to enter. Binding failure does not undo or bypass the remote merge gate; it makes post-merge local cleanup/sync report a failure without mutating a guessed clone.
 
 ## Phase 2: Merge
 
@@ -258,49 +256,25 @@ fi
 
 **The silent default preserves required signals:** owner-action blockers, safety events and exhausted recovery surface immediately; a clean merge emits `merged PR #N`, then the close-hint line when one is due. Dispatch transitions and ordinary waits remain recorded and silent.
 
-After each action, append to **`WRAP_RECOVERY_AUDIT`**: cycle number, blocker summary, action taken, result. Then run the write below before continuing or exiting, including cap/blocker exits. It saves the complete current-run audit and last gate JSON under `.prs["<PR>"].wrap_sweep.recovery_audit`; Step 3.13's sibling-field writes preserve it. The explicit `CURRENT_REPO` from Step 1.1's repo-scoping guard overrides an inherited `CLAUDE_SESSION_REPO`; never fall back to that ambient variable for this write. Later status/verbose requests read the target repo's record rather than relying on a child shell's variables. A failed write stops recovery with an evidence-storage error, never a clean result.
+After each action, append to **`WRAP_RECOVERY_AUDIT`**: cycle number, blocker summary, action taken, result. Then run the write below before continuing or exiting, including cap/blocker exits. It saves the complete current-run audit and last gate JSON under `.prs["<PR>"].wrap_sweep.recovery_audit`; Step 3.13's sibling-field writes preserve it. The repository is the verified `CURRENT_REPO` from Step 1.1's repo-scoping guard, typed as `<PR_OWNER>` and `<PR_NAME>`; an inherited `CLAUDE_SESSION_REPO` never chooses it. Later status/verbose requests read the target repo's record rather than relying on a child shell's variables. A failed write stops recovery with an evidence-storage error, never a clean result.
+
+**Each step is one plain command with every value typed on it** (issue #2714, the treatment issue #2496 gave Step 2.5). Each Bash tool call starts a fresh shell, so a variable set by an earlier call is empty here; a worktree-isolated agent is refused a multi-line block with `$(…)` or an array, and a heredoc that writes one to a file. Replace each `<…>` with its literal value. `<WRAP_GATE_AUDIT_SH>` is the absolute path `resolve_script wrap-gate-audit.sh` prints: the first executable of `$HOME/.claude/skills-worktree/.claude/scripts/wrap-gate-audit.sh`, `$HOME/.claude/scripts/wrap-gate-audit.sh`, `.claude/scripts/wrap-gate-audit.sh`. When none resolves: `ERROR: wrap-gate-audit.sh not found (checked all three paths) — recovery capture unavailable; no gate accepted`, and stop. Shape catalog: `.claude/reference/worktree-isolation-command-shapes.md`.
 
 <!-- test-anchor: wrap-persist-recovery-audit -->
 ```bash
-[[ -n "${WRAP_AUDIT_STATE_SH:-}" ]] || { echo "ERROR: recovery audit storage unavailable" >&2; exit 1; }
-[[ -n "${CURRENT_REPO:-}" ]] || { echo "ERROR: verified PR repository unavailable; audit not saved" >&2; exit 1; }
-[[ -n "${RECOVERY_EVIDENCE_SH:-}" ]] || { echo "ERROR: raw recovery capture unavailable; no gate accepted" >&2; exit 1; }
-if [[ -z "${WRAP_GATE_CAPTURE:-}" ]]; then
-  WRAP_GATE_CAPTURE=$("$RECOVERY_EVIDENCE_SH" new --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM") || exit 1
-  printf '%s' "${GATE_JSON:-}" > "$WRAP_GATE_CAPTURE/stdout" || exit 1
-  printf '%s' "${GATE_STDERR:-}" > "$WRAP_GATE_CAPTURE/stderr" || exit 1
-fi
-"$RECOVERY_EVIDENCE_SH" check --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM" --directory "$WRAP_GATE_CAPTURE" || exit 1
-printf '%s' "${WRAP_RECOVERY_AUDIT:-}" > "$WRAP_GATE_CAPTURE/audit" || exit 1
-WRAP_AUDIT_JSON=$("$RECOVERY_EVIDENCE_SH" record --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM" \
-  --directory "$WRAP_GATE_CAPTURE" --exit-code "${GATE_RC:--1}") || exit 1
-GATE_CLASS=$(jq -r '.classification' <<<"$WRAP_AUDIT_JSON") || exit 1
-GATE_JSON=$(jq -c '.last_gate // empty' <<<"$WRAP_AUDIT_JSON") || exit 1
-WRAP_SAVE_ARGS=(--repo "$CURRENT_REPO" --set ".prs[\"$PR_NUM\"].wrap_sweep.recovery_audit=$WRAP_AUDIT_JSON")
-if [[ "$(jq -r '.failure' <<<"$WRAP_AUDIT_JSON")" == true ]]; then
-  WRAP_CAPTURE_ID=$(jq -r '.capture_id' <<<"$WRAP_AUDIT_JSON") || exit 1
-  WRAP_SAVE_ARGS+=(--set ".prs[\"$PR_NUM\"].wrap_sweep.recovery_failures[\"$WRAP_CAPTURE_ID\"]=$WRAP_AUDIT_JSON")
-fi
-"$WRAP_AUDIT_STATE_SH" "${WRAP_SAVE_ARGS[@]}" || {
-  echo "ERROR: recovery audit not saved; stopping; raw capture: $WRAP_GATE_CAPTURE" >&2
-  exit 1
-}
-case "$GATE_CLASS" in
-  valid_pass|valid_blocked|not_open) ;;
-  *) echo "ERROR: gate $GATE_CLASS; recovery stopped; evidence: $WRAP_GATE_CAPTURE" >&2; exit 1 ;;
-esac
+"<WRAP_GATE_AUDIT_SH>" persist --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>" --capture-id "<WRAP_GATE_CAPTURE_ID>" --exit-code "<GATE_RC>" --audit-line '<audit line 1>' --audit-line '<audit line 2>'
 ```
+
+`<WRAP_GATE_CAPTURE_ID>` and `<GATE_RC>` are the values the latest capture below printed. Pass the **complete** `WRAP_RECOVERY_AUDIT`, one `--audit-line` per line in order (none while it is still empty); single-quote each line, writing a `'` inside it as `'\''`. The helper runs `recovery-evidence.sh check`, writes the audit into the capture, runs `record`, then one `session-state.sh --repo <PR_OWNER>/<PR_NAME>` write of `recovery_audit` and, for a failure, `recovery_failures["<capture id>"]`. Only after that write succeeds does it print `GATE_CLASS=`, `GATE_JSON=` (the complete classified `last_gate`, compact) and `WRAP_GATE_CAPTURE=` (the raw capture directory). Record those values; a later block that reads `GATE_JSON` gets the printed value typed in. Exit `0` only for `valid_pass`, `valid_blocked` or `not_open`; any other class, and any check/record/storage fault, exits `1` with the raw capture named on stderr — recovery stops. A missing or foreign `--capture-id` exits non-zero and saves nothing.
 
 Capture every gate execution with this block, including the merge-ready shortcut. Then execute the audit block above **before any routing or early exit**. A malformed/empty/error result is recorded and stops recovery; it can never reach AC/merge merely because a prior `GATE_JSON` was valid. Full raw captures and failure indexes survive later clean snapshots; retrieval/lifecycle: `recovery-evidence.md`.
 
 <!-- test-anchor: wrap-capture-gate -->
 ```bash
-[[ -n "${CURRENT_REPO:-}" && -n "${RECOVERY_EVIDENCE_SH:-}" ]] || { echo "ERROR: verified recovery capture unavailable" >&2; exit 1; }
-WRAP_GATE_CAPTURE=$("$RECOVERY_EVIDENCE_SH" new --kind gate --repo "$CURRENT_REPO" --pr "$PR_NUM") || exit 1
-GATE_RC=0
-"$MERGE_GATE_SH" "$PR_NUM" --live > "$WRAP_GATE_CAPTURE/stdout" 2> "$WRAP_GATE_CAPTURE/stderr" || GATE_RC=$?
-GATE_JSON=""  # filled only from the newly classified record, never stale memory
+"<WRAP_GATE_AUDIT_SH>" capture --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
+
+It creates a fresh private capture (`recovery-evidence.sh new`), runs `merge-gate.sh <PR_NUMBER> --live` with stdout and stderr written into it, and prints `WRAP_GATE_CAPTURE_ID=` and `GATE_RC=` (exit `0`; exit `1` when no capture could be made). `GATE_JSON` is filled only from the persist step's newly classified record, never stale memory.
 
 **Merge-ready shortcut:** Use the capture and audit blocks once before the loop. Only `GATE_RC=0` **and** `GATE_CLASS=valid_pass`, with no pending findings or half-applied recovery, reaches Step 2.2. `GATE_JSON` is the complete parsed current verdict; Step 2.4 reads its merge state.
 
@@ -354,7 +328,7 @@ Check `WRAP_STOP` right after the block: `1` (exit 5) is a **genuine block** —
 
 **Loop exit:** gate exit `0` with no `WRAP_PHASE1_FINDINGS` → Step 2.2; gate exit `1` with `BEHIND` as the sole `missing[]` item and no `WRAP_PHASE1_FINDINGS` → Step 2.2, then the Step 2.4 clean-`BEHIND` path (issue #1425); gate exit `0` with `WRAP_PHASE1_FINDINGS` still pending → Branch B (findings unresolved despite clean gate). Iteration cap → stop with last `missing` + full `WRAP_RECOVERY_AUDIT`. Genuine block (human CR, `CONFLICTING`, rate-limit, hard `/fixpr` failure) → stop per branch above.
 
-**Re-entry from Step 2.4 (issue #1425).** Step 2.4's `BEHIND` fall-throughs rebase, which moves HEAD — invalidating the bot approval and restarting CI — so they must **return to this loop**, not merge and not end `/wrap`. Re-enter at the top of the next iteration against the **same** `i` counter and `WRAP_RECOVERY_MAX_ITERATIONS` cap, so a rebase/re-review cycle can never spin unbounded; on exhausting the cap, stop with the last `missing` and the audit. The re-entered loop re-runs the gate on the new SHA, waits out fresh CI and bot review via the branches above, and reaches Step 2.2 again — AC is re-verified on the new SHA before Step 2.4 retries the merge.
+**Re-entry from Step 2.4 (issue #1425).** Resume this loop after a rebase using [the same counter and cap](references/wrap-merge-gate-recovery.md#re-entry-from-step-24).
 
 ### Step 2.2: Verify acceptance criteria
 
@@ -370,24 +344,7 @@ commit messages and the title non-closing. The nine closing keywords, in any
 case, with an optional colon, count in those texts whether they use `#N`,
 `OWNER/REPO#N`, or an issue URL. See [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing).
 
-The ledger (`merge`, exit 10) and `admin-merge.sh` (`--auto-plain` and
-`--execute`, exit 9) block with `unverified-closing-reference` when a commit
-message, title, or body still closes an issue that is not a native closing
-link, or when that evidence cannot be read. Stop. Do not rebase and do not
-offer `/admin-merge`. Read stderr. When it names a reference, choose by
-scope. Partial, ambiguous, or foreign scope: rewrite that keyword to `Refs`
-in the field it names (`title`, `body`, or `commit <sha>`), including the PR
-title when that is the only place the keyword appears. Verified full scope:
-keep the closing keyword and make it a native link — put the same `Closes #N`
-in the PR body when that body only says `Refs`, then rerun after
-`closingIssuesReferences` lists the issue. Rewriting the commit to `Refs` in
-that case drops the close without a native link. Push when a
-commit changed, then re-enter the gate loop. Editing a commit leaves a title-only
-or body-only reference in place. When stderr says the guard is missing, a query
-failed, or the title or body changed after the check, there is no keyword to
-rewrite: surface that stderr, restore the guard or revalidate the current text,
-and rerun. The helpers do not rewrite a closing keyword. An executed merge
-passes the checked title and body as the squash commit message.
+Ledger exit `10` or admin-merge exit `9`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing).
 
 ```bash
 AC_VERIFIED_HEAD=$(printf '%s' "$GATE_JSON" | jq -er '.head_sha | select(type == "string" and test("^[0-9a-f]{40}$"))') || exit 4
@@ -443,7 +400,7 @@ MERGE_STATE=$(printf '%s' "$GATE_JSON" | jq -r '.merge_state // empty')
 
 `printf '%s'`, never `echo` — zsh's builtin corrupts the JSON payload (issue #574).
 
-- **`CLEAN`** (override not applied) → resolve the ledger helper, then run `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$AC_VERIFIED_HEAD"`. It clears unused override evidence and runs a head-pinned squash under the same lock. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Exit `10` means the closing-reference guard refused or could not read commit messages, the title, or the body (`unverified-closing-reference`). Stop. Do not rebase onto the base to clear this refusal, and do not offer `/admin-merge`. Read stderr. When it names a reference, choose by scope. Partial, ambiguous, or foreign scope: rewrite that keyword to `Refs` in the field it names (`title`, `body`, or `commit <sha>`), including the PR title when that is the only place the keyword appears. Verified full scope: keep the closing keyword and make it a native link — put the same `Closes #N` in the PR body when that body only says `Refs`, then rerun after `closingIssuesReferences` lists the issue. Rewriting the commit to `Refs` in that case drops the close without a native link. Push when a commit changed, then re-enter the gate. Editing a commit leaves a title-only or body-only reference in place. When stderr says the guard is missing, a query failed, or the title or body changed after the check, there is no keyword to rewrite: surface that stderr, restore the guard or revalidate the current text, and rerun. Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
+- **`CLEAN`** (override not applied) → resolve the ledger helper, then run `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$AC_VERIFIED_HEAD"`. It clears unused override evidence and runs a head-pinned squash under the same lock. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Ledger exit `10`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
 - **No-review override** (issue #1899) → after AC verification, run `wrap-capture-gate` and `wrap-persist-recovery-audit` again. Use the new full `GATE_JSON` only when the refreshed classification is `valid_pass`, the override still applies, and its refreshed `merge_state` still passes this same test (`CLEAN`, or `UNSTABLE` with nonempty `excluded_reviewer_checks`). Otherwise re-enter Step 2.1. An override on `BEHIND` never uses the admin path. Use /fixpr and return to Step 2.1 for the new HEAD.
 - **`BEHIND`** → the clean-`BEHIND` path below. A plain squash is **rejected** here by `required_status_checks.strict`.
 - **Anything else** → **not merge-ready** per `cr-merge-gate.md` Step 1d — stop with the state and the last `missing[]`. Never merge on an unenumerated state: `BLOCKED` and `UNSTABLE` add no `missing[]` entry, so a gate exit `0` does not by itself clear them.
@@ -490,9 +447,9 @@ Then run `"$CLEAN_BEHIND_SH" "$PR_NUM"` and branch on its exit code:
 | `1` (`safe_to_offer: false`) | Not clean — surface `reasons_not_safe`, then take the `/fixpr` non-clean `BEHIND` path (rebase + force-push, `fixpr/SKILL.md` Step 6) and **re-enter Step 2.1** (below). |
 | `2` / `3` / `4` | Tooling or usage failure — **stop** and surface stderr. Never merge on an indeterminate answer. |
 
-`admin-merge.sh`'s own exits after a clean probe: `8` → the shape needs a protection change, or an auto attempt already ran — **offer `/admin-merge <PR>`** and surface the printed command, never auto-run it. `1` → the clean-`BEHIND` state no longer held at merge time (main advanced) — take the `/fixpr` non-clean `BEHIND` path and **re-enter Step 2.1** (below). `9` → the closing-reference guard refused or could not read the merge text (`unverified-closing-reference`). Stop with that reason. Do not rebase onto the base to clear this refusal, and do not offer `/admin-merge`. Read stderr. When it names a reference, choose by scope. Partial, ambiguous, or foreign scope: rewrite that keyword to `Refs` in the field it names (`title`, `body`, or `commit <sha>`), including the PR title when that is the only place the keyword appears. Verified full scope: keep the closing keyword and make it a native link — put the same `Closes #N` in the PR body when that body only says `Refs`, then rerun after `closingIssuesReferences` lists the issue. Rewriting the commit to `Refs` in that case drops the close without a native link. Push when a commit changed, then rerun the gate. Editing a commit leaves a title-only or body-only reference in place. When stderr says the guard is missing, a query failed, or the title or body changed after the check, there is no keyword to rewrite: surface that stderr, restore the guard or revalidate the current text, and rerun. Any other exit → stop and surface stderr.
+`admin-merge.sh`'s own exits after a clean probe: `8` → the shape needs a protection change, or an auto attempt already ran — **offer `/admin-merge <PR>`** and surface the printed command, never auto-run it. `1` → recheck the gate and classify the refusal per [Re-entry from Step 2.4](references/wrap-merge-gate-recovery.md#re-entry-from-step-24). Stop on a hard blocker. Only rebase for verified branch sync. `9` → Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Any other exit → stop and surface stderr.
 
-**Both fall-throughs re-enter the Step 2.1 recovery loop — they never merge from here and never end `/wrap` (issue #1425).** The rebase moves HEAD, which invalidates the bot approval that satisfied the gate and restarts CI, so the post-rebase SHA is unreviewed by construction: merging it would bypass the gate, and stopping would abandon a PR that is one review round from mergeable. Re-entry runs against the **same** `i` counter and `WRAP_RECOVERY_MAX_ITERATIONS` cap, so rebase → re-review → `BEHIND`-again cannot spin unbounded; exhausting the cap stops with the last `missing` and the full `WRAP_RECOVERY_AUDIT`. Because re-entry passes back through Step 2.2, AC is re-verified against the rebased SHA before Step 2.4 runs again — which is what keeps the later `--ac-verified` attestation truthful on the retry.
+Both rebase fall-throughs **re-enter Step 2.1**. Follow [Re-entry from Step 2.4](references/wrap-merge-gate-recovery.md#re-entry-from-step-24) for the shared iteration cap and fresh AC verification.
 
 `--ac-verified` is justified because **Step 2.2 already ran unconditionally** — every Test Plan checkbox was verified against the source at this SHA on both paths. `clean-behind-check.sh` counts unchecked boxes as `reasons_not_safe`, so running it before Step 2.2 would report exit `1` for bookkeeping rather than for a real blocker.
 
@@ -577,62 +534,29 @@ Do NOT use `--delete-branch`. The current worktree is still checked out on the f
 
 ### Step 2.5: Sync the bound root repo main (aggressive reset)
 
-**Both helpers take `--repo "$ROOT_REPO"`; neither may be wrapped in a `cd`.** A worktree-isolated Phase C agent — the caller on the normal A/B/C merge path — is refused both `(cd "$ROOT_REPO" && …)` ("too complex to verify that it stays inside the worktree") and `git -C "$ROOT_REPO" …`. A plain script call is an allowed shape, so passing the path as a flag is what makes this step reachable at all; the earlier `cd` form made every Phase C merge take the degraded branch below and leave root `main` unsynced (issue #1411). Keep the two calls symmetric — do not reintroduce a `cd`. Full catalog of refused vs allowed shapes, and the wrapper for each recurring case: `.claude/reference/worktree-isolation-command-shapes.md` (issue #1470).
+**Step 2.5 is one plain call with every value typed on it, and the path it names is the worktree.** A worktree-isolated Phase C agent is refused `(cd "$ROOT_REPO" && …)` ("too complex to verify that it stays inside the worktree") and `git -C "$ROOT_REPO" …` (issue #1411). It is also refused a multi-line block with `$(…)` and any command whose text holds a `github` URL, so the root-main sync never ran (issue #2496). Each Bash tool call starts a fresh shell, so nothing from the binding call is still set: type the same `<BOUND_MAIN_SYNC_SH>`, `<WRAP_SOURCE_PATH>`, `<PR_OWNER>`, `<PR_NAME>` and `<PR_NUMBER>` used to bind, and `<WRAP_BOUND_ROOT>` as the value the binding printed (empty if it failed). `bound-main-sync.sh` re-checks the worktree path against the PR and resolves the physical root. It runs `dirty-main-guard.sh` and `main-sync.sh --reset` only when that root is non-empty and exactly `--bound-root`. A missing or different binding skips local mutation and reports `failed: bound clone unavailable or identity changed; local mutation skipped`. Full catalog: `.claude/reference/worktree-isolation-command-shapes.md` (issue #1470). The repo's model of that harness check is a test-only script; `/wrap` never runs it.
+
+**If no `bound-main-sync.sh` resolves, do not invoke it.** Print the same two stdout lines the helper prints, both valued `unavailable`, and continue. A failed sync does not stop `/wrap` after the merge, and a missing helper does not either: do not `exit`.
+
+<!-- test-anchor: wrap-bound-main-sync-unavailable -->
+
+```bash
+printf '%s\n' 'QUARANTINE_STATUS=unavailable' 'MAIN_SYNC_STATUS=unavailable'
+```
+
+Run that printf only in the missing-helper case. Otherwise run this one plain call instead, and do not also run the printf:
 
 <!-- test-anchor: wrap-bound-main-sync -->
 
 ```bash
-ROOT_REPO=""
-if [[ -n "$MERGE_TARGET_ROOT_SH" && -n "${WRAP_BOUND_ROOT:-}" && -n "${WRAP_BOUND_PR_URL:-}" ]]; then
-  ROOT_REPO=$("$MERGE_TARGET_ROOT_SH" --repo-path "$WRAP_BOUND_ROOT" \
-    --pr-url "$WRAP_BOUND_PR_URL" 2>/dev/null) || ROOT_REPO=""
-  [[ "$ROOT_REPO" == "$WRAP_BOUND_ROOT" ]] || ROOT_REPO=""
-fi
-MAIN_SYNC_STATUS=""
-QUARANTINE_STATUS=""
-QUARANTINE_OK=0
-if [ -z "$ROOT_REPO" ] || [ ! -d "$ROOT_REPO" ]; then
-  MAIN_SYNC_STATUS="failed: bound clone unavailable or identity changed; local mutation skipped"
-else
-  if [[ -n "$DIRTY_MAIN_GUARD_SH" ]] && "$DIRTY_MAIN_GUARD_SH" --check --repo "$ROOT_REPO" >/dev/null 2>&1; then
-    QUARANTINE_STATUS="clean"
-    QUARANTINE_OK=1
-  elif [[ -z "$DIRTY_MAIN_GUARD_SH" ]]; then
-    QUARANTINE_STATUS="DEGRADED: dirty-main-guard.sh not found (checked all three paths) — quarantine unavailable"
-  else
-    QUARANTINE_RC=0
-    QUARANTINE_STATUS=$("$DIRTY_MAIN_GUARD_SH" --quarantine --repo "$ROOT_REPO" 2>&1) || QUARANTINE_RC=$?
-    if [[ "$QUARANTINE_RC" -eq 0 ]]; then
-      QUARANTINE_OK=1
-    else
-      QUARANTINE_STATUS="failed(rc=$QUARANTINE_RC): $QUARANTINE_STATUS"
-    fi
-  fi
-  MAIN_SYNC_RC=0
-  if [[ "$QUARANTINE_OK" -ne 1 ]]; then
-    MAIN_SYNC_RC=1
-    MAIN_SYNC_STATUS="skipped: root quarantine did not complete; aggressive reset was not run"
-  elif [[ -z "$MAIN_SYNC_SH" ]]; then
-    MAIN_SYNC_RC=127
-    MAIN_SYNC_STATUS="ERROR: main-sync.sh not found (checked all three paths) — root main sync unavailable"
-  else
-    MAIN_SYNC_STATUS=$("$MAIN_SYNC_SH" --reset --repo "$ROOT_REPO" 2>&1) || MAIN_SYNC_RC=$?
-  fi
-  if [ "$MAIN_SYNC_RC" -ne 0 ] && ! [[ "$MAIN_SYNC_STATUS" == aborted:* || "$MAIN_SYNC_STATUS" == skipped:* ]]; then
-    MAIN_SYNC_STATUS="failed(rc=$MAIN_SYNC_RC): $MAIN_SYNC_STATUS"
-  fi
-fi
-if [ "$WRAP_VERBOSE" = "1" ]; then
-  echo "Main quarantine: $QUARANTINE_STATUS"
-  echo "Main sync: $MAIN_SYNC_STATUS"
-fi
+"<BOUND_MAIN_SYNC_SH>" --repo-path "<WRAP_SOURCE_PATH>" --bound-root "<WRAP_BOUND_ROOT>" --pr-owner "<PR_OWNER>" --pr-name "<PR_NAME>" --pr-number "<PR_NUMBER>"
 ```
 
-See `main-sync.sh --help` and `dirty-main-guard.sh --help` for full contracts.
+Either command prints `QUARANTINE_STATUS=` and `MAIN_SYNC_STATUS=` on stdout. See `bound-main-sync.sh --help`, `main-sync.sh --help`, and `dirty-main-guard.sh --help` for the full contracts.
 
 **If `MAIN_SYNC_STATUS` starts with `aborted:`**: surface the full status line in the final report so the user can run `git log origin/main..main` against the root repo and decide. The PR merge has already succeeded — main-sync failure does not un-merge anything.
 
-Store `MAIN_SYNC_STATUS` and `QUARANTINE_STATUS` for the final report.
+Store `MAIN_SYNC_STATUS` and `QUARANTINE_STATUS` from those lines for the final report.
 
 ## Phase 3: Follow-Up Detection and Full-Session Sweep
 

@@ -18,7 +18,16 @@ HOOK="$REPO_ROOT/.claude/hooks/pause-all-relay.sh"
 
 TMP_HOME="$(mktemp -d)"
 OUT="$(mktemp -d)"
-cleanup() { rm -rf "$TMP_HOME" "$OUT"; }
+cleanup() {
+  local rc=$?
+  rm -rf "$TMP_HOME" "$OUT"
+  # A death before any check (set -u, a killed command) used to exit 1 with
+  # only the "ok" lines already printed. Name it.
+  if [[ "$rc" -ne 0 && "${FAIL:-0}" -eq 0 ]]; then
+    printf 'FAIL: pause-all.test.sh exited %s without a named check (near %s)\n' \
+      "$rc" "${BASH_COMMAND:-unknown}" >&2
+  fi
+}
 trap cleanup EXIT
 export HOME="$TMP_HOME"
 export PAUSE_ALL_LIVE=1
@@ -32,14 +41,14 @@ check() {
   if [[ "$1" == true ]]; then
     PASS=$((PASS + 1)); echo "ok   — $2"
   else
-    FAIL=$((FAIL + 1)); echo "FAIL — $2" >&2
+    FAIL=$((FAIL + 1)); echo "FAIL: $2" >&2
   fi
 }
 check_eq() {
   if [[ "$2" == "$3" ]]; then
     PASS=$((PASS + 1)); echo "ok   — $1"
   else
-    FAIL=$((FAIL + 1)); printf 'FAIL — %s (expected %q, got %q)\n' "$1" "$2" "$3" >&2
+    FAIL=$((FAIL + 1)); printf 'FAIL: %s (expected %q, got %q)\n' "$1" "$2" "$3" >&2
   fi
 }
 
@@ -65,10 +74,10 @@ check "$(grep -q 'cr-merge-gate.md' "$PAUSE_SKILL" && echo true || echo false)" 
   "pause skill still binds the merge gate"
 check "$(grep -q 'authored by `@me`' "$PAUSE_SKILL" && echo true || echo false)" \
   "authorship rule is unchanged"
-check "$(grep -q 'plain /pause does not invoke pause-all.sh' "$PAUSE_SKILL" && echo true || echo false)" \
-  "plain /pause does not call the machine-wide script"
-check "$(grep -Fq 'if [[ "$PAUSE_ALL" == true ]]' "$PAUSE_SKILL" && echo true || echo false)" \
-  "dispatch runs only on the --all branch"
+check "$(grep -q -- '--this-thread does not invoke pause-all.sh' "$PAUSE_SKILL" && echo true || echo false)" \
+  "a this-thread pause does not call the script (issue #2707 made the repo the default)"
+check "$(grep -Fq 'if [[ "$PAUSE_SCOPE" == repo || "$PAUSE_SCOPE" == machine ]]' "$PAUSE_SKILL" && echo true || echo false)" \
+  "dispatch runs only for the repo and machine scopes"
 check "$(grep -q 'pause-all.sh --list' "$GO_ON" && echo true || echo false)" \
   "go-on names the machine-wide list"
 check "$(grep -q 'pause-all.sh --list' "$PAUSE_RESUME" && echo true || echo false)" \
@@ -462,6 +471,13 @@ PA_DIR="$HOME/.claude/pause-all"
 # Hold the order lock in another process, so both stages must wait on it: a
 # stage that ignored the lock would publish while it is held.
 (
+  # This subshell inherits the parent's EXIT trap, which deletes HOME. Under
+  # CI load the trap ran when the holder exited and removed pause-all while
+  # the two stages were still writing the order (issue #2678, runs
+  # 46745461886 and 46745610611: "both stages wrote an order once the lock
+  # was free" got 1 or 0, and the orders directory was already gone). Drop
+  # the inherited trap. state_lock_acquire installs its own release trap.
+  trap - EXIT
   # shellcheck source=/dev/null
   source "$REPO_ROOT/.claude/scripts/state-lock.sh"
   state_lock_acquire "$PA_DIR/current.json" || exit 1

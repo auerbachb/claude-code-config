@@ -130,4 +130,4 @@ that directly emitted a model event without this shell gate.
 
 Focused executable replay: `.claude/scripts/tests/pmm-pre-dispatch.test.sh`.
 
-Base cadence accepts 1..999999 whole minutes. Stable backoff keeps `max(15, 3 × base)`, then pulls a result of 51–75 minutes back to 45 so it stays inside the one-hour prompt cache. Effective scheduler cadence may still reach 2999997 minutes. The generated Monitor, collector freshness/schedule reads and completed-event replay accept that bounded effective range; larger or malformed persisted values remain invalid.
+Base cadence accepts 1..999999 whole minutes. Stable backoff keeps `max(15, 3 × base)`, then pulls a result of 60–75 minutes back to 45 so a widened shell sleep that is at or past the one-hour prompt cache stays inside it. 51–59 minutes stays as computed. Effective scheduler cadence may still reach 2999997 minutes. The generated Monitor, collector freshness/schedule reads and completed-event replay accept that bounded effective range; larger or malformed persisted values remain invalid.

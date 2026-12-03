@@ -146,6 +146,60 @@ def source_account(accounts, path, primary_email=None):
     return labels[0], source
 
 
+def resolve_current_account(accounts, home, configured=None):
+    """Account and profile directory for list and record.
+
+    A configured directory that is the desktop primary, and is not itself a
+    registered profile, falls back to the primary email in ~/.claude.json.
+    The returned profile is that directory, not the registry profile_dir.
+    """
+    primary = home / ".claude"
+    if configured is None:
+        configured = os.environ.get("CLAUDE_CONFIG_DIR") or str(primary)
+    try:
+        return source_account(accounts, configured)
+    except ValueError:
+        if physical_directory(configured) != primary:
+            raise
+        return source_account(accounts, configured, primary_account_email(home))
+
+
+def threads_profile(accounts, home, source):
+    """Profile directory whose stops `threads --source` may show.
+
+    Use the configured directory when it resolves to the requested label, then
+    the desktop primary when that path is different and resolves to the same
+    label. Otherwise use the registry profile. An unregistered label, or a
+    label with no usable directory, is an error.
+    """
+    if source not in accounts:
+        raise ValueError("the source account is not a registered Claude profile")
+    primary = home / ".claude"
+    configured = os.environ.get("CLAUDE_CONFIG_DIR") or str(primary)
+
+    def resolved(path):
+        try:
+            return resolve_current_account(accounts, home, path)
+        except (OSError, ValueError):
+            return None
+
+    found = resolved(configured)
+    if found is not None and found[0] == source:
+        return found[1]
+    try:
+        configured_is_primary = physical_directory(configured) == physical_directory(str(primary))
+    except (OSError, ValueError):
+        configured_is_primary = False
+    if not configured_is_primary:
+        found = resolved(str(primary))
+        if found is not None and found[0] == source:
+            return found[1]
+    profile = accounts[source][1]
+    if profile is None:
+        raise ValueError("the source account is not a registered Claude profile")
+    return profile
+
+
 def roster_path(home, write=False):
     # Never follow a custom symlink into a checkout or a consumer repository.
     path = home
@@ -309,13 +363,17 @@ def context_estimate(projects, session):
             usages_since_compact = 0
             compact_is_last = True
             continue
-        tokens = _usage_tokens(record)
-        if tokens is None:
+        # Sidechain and non-assistant records are not the live main-thread size.
+        if record.get("type") != "assistant" or record.get("isSidechain"):
             continue
+        # A newer main-thread assistant usage replaces the previous size, including
+        # None when a field is missing. Only a complete measurement counts toward
+        # the fresh-compaction window, and a later complete one restores a size.
+        tokens = _usage_tokens(record)
         last_tokens = tokens
-        if usages_since_compact is not None:
-            usages_since_compact += 1
         compact_is_last = False
+        if tokens is not None and usages_since_compact is not None:
+            usages_since_compact += 1
     if usages_since_compact is not None and compact_is_last:
         return None, True
     # A boundary followed by many measured turns is old news, not a fresh compaction.
@@ -348,10 +406,24 @@ def _resume_order(entry):
     return (0, tokens, 0 if compacted else 1, entry["session_id"])
 
 
-def format_move_notice(entries):
-    """One notification sentence. Display only; it never decides a launch."""
+def format_move_notice(entries, park_lookup="read", unreadable_records=0):
+    """One notification sentence. Display only; it never decides a launch.
+
+    Token counts are context a move may need to rebuild. A rebuild can be a
+    cache write, so the sentence does not price them at the base input rate.
+    """
+    lookup_ok = park_lookup == "read"
+    unreadable = unreadable_records if isinstance(unreadable_records, int) and unreadable_records > 0 else 0
+    incomplete = (not lookup_ok) or bool(unreadable)
     if not entries:
-        return " No stopped threads are recorded, so a move has no transcript to re-read at full price."
+        if not incomplete:
+            return " No stopped threads are recorded, so a move has no transcript context to rebuild."
+        missing = []
+        if not lookup_ok:
+            missing.append("the park lookup is unavailable")
+        if unreadable:
+            missing.append("checkpoint records are unreadable")
+        return " The stopped-thread roster is unknown: " + " and ".join(missing) + "."
     parts = []
     known = []
     for entry in entries:
@@ -359,13 +431,21 @@ def format_move_notice(entries):
         if isinstance(entry.get("context_tokens"), int):
             known.append(entry["context_tokens"])
     sentence = " Stopped threads, small or just compacted first: " + "; ".join(parts) + "."
-    if len(known) == len(entries):
-        sentence += " Re-reading them on the new account is " + context_label(sum(known), False) + " at full price."
+    if incomplete:
+        missing = []
+        if not lookup_ok:
+            missing.append("the park lookup is unavailable")
+        if unreadable:
+            missing.append("checkpoint records are unreadable")
+        sentence += " The roster is incomplete: " + " and ".join(missing) + "."
+    if known and (incomplete or len(known) != len(entries)):
+        sentence += " Rebuilding the measured context shown is " + context_label(sum(known), False) + "."
+        if len(known) != len(entries):
+            sentence += " The rest are unmeasured."
     elif known:
-        sentence += (" Re-reading the measured ones on the new account is "
-                     + context_label(sum(known), False) + " at full price; the rest are unmeasured.")
+        sentence += " Rebuilding that context on the new account is " + context_label(sum(known), False) + "."
     else:
-        sentence += " Their sizes are unmeasured, so the re-read is not priced."
+        sentence += " Their sizes are unmeasured, so the context to rebuild is not sized."
     return sentence
 
 
@@ -518,22 +598,13 @@ def main():
         root = roster_path(home, write=args.action == "record")
         accounts = registered_accounts(metadata(setup))
         if args.action == "threads":
-            profile = accounts.get(args.source, (None, None))[1] if args.source in accounts else None
-            if profile is None:
-                raise ValueError("the source account is not a registered Claude profile")
+            profile = threads_profile(accounts, home, args.source)
             parked, park_lookup = read_park_records(setup.with_name("session-state.sh"))
             value = list_records(root, {args.source: accounts[args.source]}, args.source, profile,
                                  parked, park_lookup)
-            print(format_move_notice(value["entries"]))
+            print(format_move_notice(value["entries"], value["park_lookup"], value["unreadable_records"]))
             return 0
-        primary = home / ".claude"
-        configured = os.environ.get("CLAUDE_CONFIG_DIR") or str(primary)
-        try:
-            source, profile = source_account(accounts, configured)
-        except ValueError:
-            if physical_directory(configured) != primary:
-                raise
-            source, profile = source_account(accounts, configured, primary_account_email(home))
+        source, profile = resolve_current_account(accounts, home)
         if args.action == "record":
             record(root, source, profile, args.session, args.cwd, args.summary, args.kind, args.handoff)
         if args.action == "list" and args.target is not None:

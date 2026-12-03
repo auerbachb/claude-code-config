@@ -249,14 +249,15 @@ if [[ "$TRIGGER_MODE" == "legacy" ]]; then
   # the time Step 3b executes a usage-limit refusal can be sitting on the very
   # commit we just created (observed on PR #1203 — refusal, CI nudge, second
   # refusal, all within seven seconds). One shared check answers it; it fails
-  # open, so an unreadable or unattributable state still posts. The review tier
+  # open, so an unreadable or unattributable state is no skip (the owner-approval
+  # check at the end of the chain still decides, #1897). The review tier
   # (#1728) is asked first and the account daily cap (#1812) LAST, so the tier
   # and refused-HEAD skips keep their precedence.
   BUGBOT_CAP_JSON=""
   bugbot_cap_over() {   # exit 0 only on a validated `over`
     local rate rc=0
     if [[ -z "$REVIEW_DAILY_CAP_SH" ]]; then
-      echo "[REVIEWERS] DEGRADED: review-daily-cap.sh not found (checked all three paths) — BugBot daily cap unknown, posting"
+      echo "[REVIEWERS] DEGRADED: review-daily-cap.sh not found (checked all three paths) — BugBot daily cap unknown, no cap skip (the owner-approval check still decides)"
       return 1
     fi
     rate=$("$REVIEW_DAILY_CAP_SH" bugbot --rate 2>/dev/null) || rate=0
@@ -266,7 +267,7 @@ if [[ "$TRIGGER_MODE" == "legacy" ]]; then
       return 0
     fi
     [[ "$(jq -r '.status // ""' <<<"$BUGBOT_CAP_JSON" 2>/dev/null)" == "ok" ]] \
-      || echo "[REVIEWERS] BugBot daily cap unknown (rc=$rc) — posting; the vendor cap stays the hard stop"
+      || echo "[REVIEWERS] BugBot daily cap unknown (rc=$rc) — no cap skip (the owner-approval check still decides; the vendor cap stays the hard stop)"
     return 1
   }
   if [[ -n "$BUGBOT_TIER_SH" ]] && TIER_RESULT=$("$BUGBOT_TIER_SH" "$PR_NUMBER" --repo "$REPO_FULL" --why 2>/dev/null); then

@@ -23,39 +23,47 @@
 #
 # OUTPUT (stdout, one JSON line; exit 0 whenever a decision was made)
 #   {enabled, window_seconds, eligible, applied, reason,
-#    pending_reason, head_anchor_ts, anchor_source, elapsed_seconds,
-#    eligible_at, verdicts_on_head: [{reviewer, kind}],
+#    pending_reason, head_anchor_ts, anchor_source, request_ts, push_anchor_ts,
+#    elapsed_seconds, eligible_at, verdicts_on_head: [{reviewer, kind}],
 #    missing_reviewers: [{reviewer, reason}], waived_reasons: [..],
 #    excluded_reviewer_checks: [{name, app, status}], skip_reason (issue #2256: set only
 #    when a recorded request skip applies the override at once)}
 #   `applied` true = the caller drops `review_blockers` from missing[] and
 #   re-reads CI without the non-completed reviewer checks. `pending_reason`
 #   is set while the window is still running — the caller adds it to missing[].
-#   Exit 2 = usage error, 4 = unusable payload. The caller treats any non-zero
-#   exit or unparseable output as "not applied" (fail closed: nothing waived).
+#   A missing reviewer's reason is the first that holds of review_in_progress
+#   (a non-completed run of its app), capability_failure, discounted_approval,
+#   no_head_signal.
+#   Exit 2 = usage error, 4 = unusable payload or a verdict inventory that
+#   failed to evaluate. The caller treats any non-zero exit or unparseable
+#   output as "not applied" (fail closed: nothing waived).
 #
 # WHAT COUNTS AS A VERDICT ON HEAD (any one disables the override, so the
 # normal reviewer path decides — an adverse bot verdict is never waived):
-#   - a non-PENDING review by a reviewer bot with commit_id == HEAD, except an
-#     APPROVED that is hollow (merge-gate's review-substance verdict) or whose
+#   - a review by a reviewer bot with commit_id == HEAD, neither PENDING nor
+#     DISMISSED, except an APPROVED that is hollow (merge-gate's review-substance verdict) or whose
 #     submitted_at predates the HEAD commit (force-push retarget), and except a
 #     COMMENTED review whose body is empty once HTML comments are stripped (issue #2268: an
 #     empty-body COMMENTED review is an acknowledgement, not a verdict).
 #     Discounting an approval only removes a positive signal; CHANGES_REQUESTED
 #     and COMMENTED reviews with a body on HEAD always count.
-#   - an inline comment by a reviewer bot anchored to HEAD, except a reply in an
-#     existing thread (`in_reply_to_id` set, issue #2268: a fix acknowledgement).
-#     A new top-level inline finding still counts.
+#   - an inline comment by a reviewer bot anchored to HEAD — its commit_id
+#     names HEAD, and so does its original_commit_id when present (PR #2329:
+#     a finding GitHub retargeted from an older commit does not count) — except
+#     a reply in an existing thread (`in_reply_to_id` set, issue #2268: a fix
+#     acknowledgement). A new top-level inline finding still counts.
 #   - a Greptile summary naming HEAD as its last reviewed commit
 #   - a `done` row of CodeAnt's run record that names HEAD
 #   - a COMPLETED reviewer-app check-run (exact app slug) with conclusion
 #     success / failure / action_required / neutral — unless the run is a
 #     refusal, not a review (issue #1939): its own output.title matches the
-#     capability-failure classifier (usage limit, couldn't run, rate limit,
-#     review limit reached), or that bot's capability-failure notice was last
-#     written at or after the run's started_at — or up to NOTICE_SKEW_SECONDS
-#     (60) before it when the notice names HEAD. A notice naming another commit
-#     never counts. Either way the bot is reported as capability_failure.
+#     capability-failure classifier (usage limit, couldn't run / could not run,
+#     rate limit, no PR Review subscription, review limit reached, assigned AI
+#     Code Review license), or that bot's capability-failure notice was last
+#     written after the run's started_at second — or up to NOTICE_SKEW_SECONDS
+#     (60) before it, that second included, when the notice names HEAD. A
+#     notice naming another commit never counts. Either way the bot is
+#     reported as capability_failure.
 #     A notice's time is the later of created_at and updated_at — CodeRabbit
 #     posts "Review limit reached" a second BEFORE its neutral run starts and
 #     rewrites that same comment in place on later pushes.
@@ -66,22 +74,33 @@
 #   GitHub records no event for an ordinary push, and a committer date can be
 #   days older than the push. The anchor is the LATEST of: the HEAD committer
 #   date, the PR's created_at, the newest ready_for_review / reopened /
-#   head_ref_force_pushed timeline event, the earliest pull_request-event
-#   workflow run for HEAD on the PR's head ref (required — check-runs can
-#   predate the PR adopting a SHA), and the EARLIEST started_at of the raw
-#   HEAD check-runs. A draft PR, an unreadable PR, timeline or run list, no
-#   such pull_request run, a malformed
-#   timestamp, or no HEAD check-run
-#   timestamp makes the override INELIGIBLE (reason given) — the gate is then
-#   exactly what it was before this helper existed. "Now" is the real clock;
-#   there is deliberately no environment or flag override for it.
+#   head_ref_force_pushed timeline event, the earliest pull_request or
+#   pull_request_target workflow run for HEAD on the PR's own head repo and
+#   ref (required — check-runs can predate the PR adopting a SHA), and the
+#   EARLIEST started_at of the raw HEAD check-runs (retired Graphite runs
+#   excluded). A payload without owner/repo/pr, a draft PR, an unreadable PR,
+#   head repo/ref, timeline or run list, no such workflow run, a malformed
+#   timestamp, or no HEAD check-run timestamp makes the override INELIGIBLE
+#   (reason given) — the gate is then exactly what it was before this helper
+#   existed. "Now" is the real clock; there is deliberately no environment or
+#   flag override for it.
 #
 # REVIEW-REQUEST ANCHOR (issue #2194): when the PR author has requested a review
 # on HEAD (a whole line `@codeant-ai review` / `@coderabbitai [full ]review`
 # posted at or after the push anchor above), the window runs from the FIRST such
 # request instead (anchor_source "review_request", request_ts set). Later requests
-# never move it. Fail closed on an unreadable comment list, an unknown author, or
-# a malformed request timestamp.
+# never move it. The comment list is read fresh from the API here, not taken from
+# the payload (issue #2246), and a Greptile summary or CodeAnt run record naming
+# HEAD in that fresh read ends the run as verdict_on_head. Fail closed on an
+# unreadable comment list, an unknown author, or a malformed request timestamp.
+#
+# RECORDED REQUEST SKIP (issue #2256): after the anchors above are read, if
+# review-availability.sh check-skip says a request skip recorded for HEAD still
+# holds, the override applies at once (reason and skip_reason = the skip's
+# reason; the timing fields stay null). No skip is used when
+# review-availability.sh is missing, when its record or observe step failed
+# earlier in this run, or when check-skip fails or its answer is unreadable;
+# the window path below then decides as usual.
 #
 # Mechanism and rationale: .claude/reference/no-review-override.md
 
@@ -118,7 +137,7 @@ JQ_DEFS='
           else (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z")) as $s
           | if ($s | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
             then ($s | fromdateiso8601) else null end end;
-  def failure_notice: test("usage limit|couldn.t run|could not run|rate limit|no PR Review subscription|review limit reached"; "i");
+  def failure_notice: test("usage limit|couldn.t run|could not run|rate limit|no PR Review subscription|review limit reached|assigned AI Code Review license"; "i");
   def issue_comment_verdicts($h):
     [ .[]?
         | select((.user.login // "") == "greptile-apps[bot]")
@@ -300,9 +319,10 @@ TIMELINE_JSON=$(printf '%s' "$TIMELINE_RAW" | jq -cs 'if length > 0 and all(.[];
 
 # When this PR adopted HEAD. Check-runs on a SHA can predate the PR adopting
 # it (an ordinary push of a SHA already built on another branch records no
-# timeline event), so the EARLIEST pull_request-event workflow run for HEAD on
-# this PR's own head repo/ref is required — those runs are created only once
-# the PR points at HEAD. None (no pull_request workflow, unreadable runs) →
+# timeline event), so the EARLIEST pull_request or pull_request_target workflow
+# run for HEAD on this PR's own head repo/ref is required — those runs are
+# created only once the PR points at HEAD. None (neither kind of workflow,
+# unreadable runs) →
 # ineligible: the anchor is never earlier than the PR's own adoption of HEAD.
 HEAD_REPO=$(printf '%s' "$PULL_JSON" | jq -r '.head.repo.full_name // ""')
 HEAD_REF=$(printf '%s' "$PULL_JSON" | jq -r '.head.ref // ""')
