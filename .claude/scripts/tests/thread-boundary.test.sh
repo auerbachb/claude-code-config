@@ -295,4 +295,23 @@ run note-merge --session "$sid" --issue 23 >/dev/null
 jq -e '.last_merged_issue == 23' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
   || fail "dead reclaim gate was not recovered"
 
+# Multiple successors of an interrupted lock holder must share a single
+# transaction. Only one consumes the advisory and the resulting JSON is valid.
+sid="stale-contention"
+run note-merge --session "$sid" --issue 10 >/dev/null
+lockdir="$THREAD_BOUNDARY_DIR/.lock-$sid"
+mkdir -p "$lockdir" "$lockdir.reclaim"
+printf '%s\n' 999999 >"$lockdir/pid"
+printf '%s\n' 999999 >"$lockdir.reclaim/pid"
+pids=()
+for i in 1 2 3 4 5 6; do
+  "$SCRIPT" advise --session "$sid" --issue 11 >"$TMP/contender-$i" &
+  pids+=("$!")
+done
+for child in "${pids[@]}"; do wait "$child" || fail "contending writer failed"; done
+notices=$(cat "$TMP"/contender-* | wc -l | tr -d ' ')
+[[ "$notices" == 1 ]] || fail "expected one advisory under stale-lock contention, found $notices"
+jq -e '.advisory_emitted == true and .last_merged_issue == 10' "$THREAD_BOUNDARY_DIR/$sid.json" >/dev/null \
+  || fail "contending writers did not preserve valid state"
+
 printf '%s\n' "ok   — thread-boundary.sh"

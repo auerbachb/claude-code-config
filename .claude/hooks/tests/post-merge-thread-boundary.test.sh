@@ -49,6 +49,10 @@ if [[ -n "${GH_CALLS:-}" ]]; then
   printf 'cwd=%s selector=%s repo=%s\n' "$PWD" "$selector" "$repo" >> "$GH_CALLS"
 fi
 case "$selector" in
+  https://github.com/other/repo/pull/7)
+    printf '%s\n' '{"state":"MERGED","number":7,"headRefName":"issue-70-url","closingIssuesReferences":[{"number":70}]}'
+    exit 0
+    ;;
   77)
     printf '{"state":"%s","number":77,"headRefName":"issue-2700-notcwd","closingIssuesReferences":[{"number":2700}]}\n' "${GH_PR_77_STATE:-MERGED}"
     exit 0
@@ -249,6 +253,28 @@ export GH_IMPLICIT_JSON='{"state":"MERGED","number":55,"headRefName":"issue-5555
 merge_case implicit-merged "gh pr merge --squash" 5555 55
 grep -F "selector= repo=" "$GH_CALLS" >/dev/null || fail "implicit lookup invented a selector: $(cat "$GH_CALLS")"
 merge_case implicit-delete "gh pr merge --squash --delete-branch" "" ""
+merge_case cluster-sd 'gh pr merge -sd' "" ""
+merge_case cluster-ds 'gh pr merge -ds' "" ""
+merge_case cluster-target 'gh pr merge -ds 77' 2700 77
 unset GH_IMPLICIT_JSON
+
+merge_case absolute '/opt/homebrew/bin/gh pr merge 77' 2700 77
+merge_case conditional 'if gh pr merge 77; then true; fi' 2700 77
+merge_case timeout 'timeout 60 gh pr merge 77' 2700 77
+merge_case scoped-prefix 'GH_REPO=other/repo gh pr merge --squash 77' 2700 77
+grep -F 'repo=other/repo' "$GH_CALLS" >/dev/null || fail "literal repository prefix was ignored"
+merge_case quoted-command 'printf "%s" "gh pr merge 77"' "" ""
+merge_case changed-project 'cd other && gh pr merge 77' "" ""
+
+# The conservative shell fallback must handle a one-digit URL without
+# accepting a URL hidden in a different command. Exercise the installed hook.
+no_python="$TMP/no-python"
+mkdir "$no_python"
+for tool in bash jq git cat dirname basename date awk sed mkdir chmod sort mv rm readlink head; do
+  ln -s "$(command -v "$tool")" "$no_python/$tool"
+done
+ln -s "$BIN/gh" "$no_python/gh"
+PATH="$no_python" merge_case fallback-url 'gh pr merge https://github.com/other/repo/pull/7' 70 7
+PATH="$no_python" merge_case fallback-text 'echo gh pr merge https://github.com/other/repo/pull/7' "" ""
 
 printf '%s\n' "ok   — post-merge thread boundary"

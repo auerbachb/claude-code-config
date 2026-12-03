@@ -226,31 +226,34 @@ lock_is_stale() {
   return 1
 }
 
-# Remove a stale lock only while this process holds the reclaim directory.
-# Two waiters used to both pass lock_is_stale and then rm -rf, so the later
-# rm deleted the lock the earlier waiter had just taken. A dead gate is
-# removed and taken. A live gate is left alone.
-reclaim_stale() {
-  local lock="$1" gate="${lock}.reclaim" start
-  if [[ -d "$gate" ]]; then
-    if ! lock_is_stale "$gate"; then
-      return 1
-    fi
-    rm -rf "$gate" 2>/dev/null || true
-    [[ -d "$gate" ]] && return 1
-  fi
-  mkdir "$gate" 2>/dev/null || return 1
-  start=$(proc_start_epoch "$$" || true)
-  if _is_identity "$start"; then
-    printf '%s\n%s\n' "$$" "$start" >"$gate/pid" 2>/dev/null || true
+# A permanent kernel-lock inode serializes new writers, including the stale
+# directory check/removal. The kernel releases ownership on exit or crash.
+# FD 9 was opened by this shell, so the helper locks the same open file
+# description and the parent keeps it until after its EXIT trap.
+take_kernel_lock() {
+  if command -v flock >/dev/null 2>&1; then
+    flock -x -w 7 9
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -e 'open(my $fd, ">&", 9) or exit 1; alarm 7; flock($fd, LOCK_EX) or exit 1'
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import fcntl, signal; signal.alarm(7); fcntl.flock(9, fcntl.LOCK_EX)'
   else
-    printf '%s\n' "$$" >"$gate/pid" 2>/dev/null || true
+    return 125
+  fi
+}
+
+# While holding the kernel lock, honor an existing live legacy reclaimer.
+# The public mkdir/pid remains visible to older, already-running callers.
+reclaim_stale() {
+  local lock="$1" gate="${1}.reclaim"
+  [[ "$KERNEL_LOCKED" -eq 1 ]] || return 1
+  if [[ -d "$gate" ]]; then
+    lock_is_stale "$gate" || return 1
+    rm -rf "$gate" 2>/dev/null || return 1
   fi
   if lock_is_stale "$lock"; then
-    rm -rf "$lock" 2>/dev/null || true
+    rm -rf "$lock" 2>/dev/null || return 1
   fi
-  rm -rf "$gate" 2>/dev/null || true
-  return 0
 }
 
 # Read-modify-write under a mkdir lock. Prints the file path on stdout.
@@ -260,8 +263,6 @@ acquire() {
   # before any return so a parent trap cannot run in this subshell.
   trap - EXIT
   local root="$1" sid="$2" lock i start
-  mkdir -p "$root" 2>/dev/null || return 1
-  chmod 700 "$root" 2>/dev/null || true
   lock="$root/.lock-$sid"
   # The start time does not depend on the lock. Computing it before mkdir
   # keeps the gap between the winning mkdir and the pid write to one printf.
@@ -282,11 +283,9 @@ acquire() {
     fi
     sleep 0.05
   done
-  if _is_identity "$start"; then
-    printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || true
-  else
-    printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
-  fi
+  # Publish ownership before using the session state. A failed pid write
+  # leaves a recoverable empty directory and never starts an unowned write.
+  printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || return 1
   printf '%s\n' "$root/$sid.json"
 }
 
@@ -400,6 +399,18 @@ esac
 require_jq || exit 0
 
 ROOT="$(state_root)" || exit 0
+mkdir -p "$ROOT" 2>/dev/null || exit 0
+chmod 700 "$ROOT" 2>/dev/null || true
+umask 077
+exec 9>>"$ROOT/.txn-$SESSION" || exit 0
+KERNEL_LOCKED=0
+if take_kernel_lock; then
+  KERNEL_LOCKED=1
+else
+  # A minimal shell without a kernel-lock frontend can still acquire a
+  # fresh mkdir lock. It cannot reclaim an existing owner's directory.
+  [[ "$?" -eq 125 ]] || exit 0
+fi
 PATH_OUT="$(acquire "$ROOT" "$SESSION")" || exit 0
 trap 'release_lock "$ROOT" "$SESSION"' EXIT
 

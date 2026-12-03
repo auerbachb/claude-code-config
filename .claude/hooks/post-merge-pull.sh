@@ -34,74 +34,71 @@ input=$(cat)
 command=$(echo "$input" | jq -r '.tool_input.command')
 exit_code=$(echo "$input" | jq -r '.tool_response.exitCode // 1' 2>/dev/null)
 
-# Issue #2605 — remember a verified merge for the one-time close hint and the
-# fresh-thread advisory. Stdout is discarded: this hook's only stdout is the
-# warning JSON below, and a second object would make that warning unreadable.
-record_merged_issue() {
-  local boundary="" candidate script_dir session issue pr sid
-  local parsed="" parse_status="skip" kind="" selector="" expect="" repo_arg=""
-  local delete_branch=0 line="" target="" pr_json="" merged_state="" got="" branch_ref=""
-  local -a view_args
-  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  for candidate in \
-    "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/thread-boundary.sh}" \
-    "${HOME:+$HOME/.claude/scripts/thread-boundary.sh}" \
-    "$script_dir/../scripts/thread-boundary.sh"; do
-    [[ -n "$candidate" && -x "$candidate" ]] || continue
-    boundary="$candidate"
-    break
-  done
-  [[ -n "$boundary" ]] || return 0
-  # Same precedence as fresh-thread-nudge.sh: the payload session wins, so a
-  # merge and the later advisory read the same state file.
-  session=""
-  sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)
-  if [[ -n "$sid" && "$sid" != "null" ]]; then
-    session="$sid"
-  else
-    session="${CLAUDE_SESSION_ID:-}"
-  fi
-  [[ -n "$session" ]] || return 0
-  issue=""
-  pr=""
-  # The PR selector is the first positional after flags, wherever it sits.
-  # `gh pr merge --squash 77` and `-R owner/repo 77` are the same merge as
-  # `gh pr merge 77`. A number that belongs to a flag (--match-head-commit,
-  # --body, --repo) is not a selector. With no selector, the cwd branch's
-  # pull request is used, and only after GitHub says it is MERGED — the
-  # branch name alone is not a merge. --delete-branch can switch HEAD before
-  # this hook runs, so that implicit path records nothing.
-  if command -v python3 >/dev/null 2>&1; then
-    parsed=$(python3 - "$command" 2>/dev/null <<'PY'
-import re, shlex, sys
+parse_merge_command() {
+  python3 - "$1" <<'PY'
+import os, re, shlex, sys
 
-command = sys.argv[1] if len(sys.argv) > 1 else ""
-try:
-    tokens = shlex.split(command, posix=True)
-except ValueError:
+def skip():
     sys.stdout.write("status=skip\n")
     raise SystemExit(0)
 
-separators = {"&&", "||", ";", "|", "&"}
+# Keep quoted/escaped shell punctuation inside its word. Split only on real
+# command boundaries; shlex then decodes each command's ordinary arguments.
+# Unrecognized shell syntax is deliberately outside this advisory hook.
+command = sys.argv[1]
+segment_re = re.compile(r"""(?:'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\.|[^;&|'"\\\n])+|[;&|\n]+""")
+parts = segment_re.findall(command)
+if "".join(parts) != command or chr(36) + "(" in command or chr(96) in command:
+    skip()
+found = []
+scope_changed = False
+for part in parts:
+    if re.fullmatch(r"[;&|\n]+", part):
+        continue
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        skip()
+    if not words:
+        continue
+    if words[0] in ("if", "then"):
+        words = words[1:]
+    prefix_repo = ""
+    while words:
+        word = words[0]
+        if word in ("command", "env"):
+            words = words[1:]
+        elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", word):
+            key, value = word.split("=", 1)
+            if key == "GH_REPO":
+                if not re.fullmatch(r"(?:[\w.-]+/)?[\w.-]+/[\w.-]+", value):
+                    skip()
+                prefix_repo = value
+            elif key in ("GH_HOST", "GH_CONFIG_DIR"):
+                skip()
+            words = words[1:]
+        elif (word in ("timeout", "gtimeout") and len(words) > 1
+              and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", words[1])):
+            words = words[2:]
+        else:
+            break
+    if not words:
+        scope_changed = True
+        continue
+    if words[0] in ("cd", "pushd", "popd", "export", "source", "."):
+        scope_changed = True
+    executable = words[0]
+    if (executable == "gh" or (os.path.isabs(executable) and os.path.basename(executable) == "gh")) and words[1:3] == ["pr", "merge"]:
+        if scope_changed:
+            skip()
+        found.append((words[3:], prefix_repo))
+if len(found) != 1:
+    skip()
+tokens, repo = found[0]
 redirect_re = re.compile(r"^[0-9]*[<>]")
 
 def is_stop(tok):
-    return tok in separators or redirect_re.match(tok) is not None
-
-start = None
-for i, tok in enumerate(tokens):
-    if (
-        tok == "gh"
-        and i + 2 < len(tokens)
-        and tokens[i + 1] == "pr"
-        and tokens[i + 2] == "merge"
-        and (i == 0 or tokens[i - 1] in separators)
-    ):
-        start = i + 3
-        break
-if start is None:
-    sys.stdout.write("status=skip\n")
-    raise SystemExit(0)
+    return redirect_re.match(tok) is not None
 
 TAKES = {
     "--repo": "repo",
@@ -126,17 +123,14 @@ BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 REPO_RE = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 def unsafe(tok):
-    # chr(96) is the backtick character. A literal one in this heredoc sits
-    # inside $(...) and bash 3.2 parses it as command substitution.
     return ("$" in tok) or (chr(96) in tok) or ("\n" in tok)
 
-repo = ""
 delete_branch = False
 selector = ""
 kind = ""
 seen = False
 ambiguous = False
-j = start
+j = 0
 
 def take_selector(tok):
     global selector, kind, seen, ambiguous
@@ -171,15 +165,26 @@ while j < len(tokens):
             j += 1
         break
     if tok.startswith("-") and tok != "-":
+        name = tok
+        attached = None
         if tok.startswith("--"):
-            name, eq, val = tok.partition("=")
-            attached = val if eq else None
+            if "=" in tok:
+                name, attached = tok.split("=", 1)
         else:
-            name = tok[:2]
-            rest = tok[2:]
-            if rest.startswith("="):
-                rest = rest[1:]
-            attached = rest if rest else None
+            # In a pflag cluster each boolean consumes one letter. An option
+            # taking a value consumes the entire suffix, or the next word.
+            for index, letter in enumerate(tok[1:], 1):
+                name = "-" + letter
+                if name in TAKES:
+                    attached = tok[index + 1:].lstrip("=") or None
+                    break
+                if name not in BOOLS:
+                    ambiguous = True
+                    break
+                if name == "-d":
+                    delete_branch = True
+            if ambiguous:
+                break
         if name in ("--delete-branch", "-d"):
             delete_branch = True
         if name in TAKES:
@@ -225,7 +230,47 @@ sys.stdout.write(
     % (kind, selector, expect, repo, "1" if delete_branch else "0")
 )
 PY
-    ) || parsed="status=skip"
+}
+
+# Issue #2605 — remember a verified merge for the one-time close hint and the
+# fresh-thread advisory. Stdout is discarded: this hook's only stdout is the
+# warning JSON below, and a second object would make that warning unreadable.
+record_merged_issue() {
+  local boundary="" candidate script_dir session issue pr sid
+  local parsed="" parse_status="skip" kind="" selector="" expect="" repo_arg=""
+  local delete_branch=0 line="" target="" pr_json="" merged_state="" got="" branch_ref=""
+  local -a view_args
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for candidate in \
+    "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/thread-boundary.sh}" \
+    "${HOME:+$HOME/.claude/scripts/thread-boundary.sh}" \
+    "$script_dir/../scripts/thread-boundary.sh"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    boundary="$candidate"
+    break
+  done
+  [[ -n "$boundary" ]] || return 0
+  # Same precedence as fresh-thread-nudge.sh: the payload session wins, so a
+  # merge and the later advisory read the same state file.
+  session=""
+  sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)
+  if [[ -n "$sid" && "$sid" != "null" ]]; then
+    session="$sid"
+  else
+    session="${CLAUDE_SESSION_ID:-}"
+  fi
+  [[ -n "$session" ]] || return 0
+  issue=""
+  pr=""
+  # The PR selector is the first positional after flags, wherever it sits.
+  # `gh pr merge --squash 77` and `-R owner/repo 77` are the same merge as
+  # `gh pr merge 77`. A number that belongs to a flag (--match-head-commit,
+  # --body, --repo) is not a selector. With no selector, the cwd branch's
+  # pull request is used, and only after GitHub says it is MERGED — the
+  # branch name alone is not a merge. --delete-branch can switch HEAD before
+  # this hook runs, so that implicit path records nothing.
+  if command -v python3 >/dev/null 2>&1; then
+    parsed=$(parse_merge_command "$command" 2>/dev/null) || parsed="status=skip"
     while IFS= read -r line || [[ -n "$line" ]]; do
       case "$line" in
         status=*) parse_status="${line#status=}" ;;
@@ -236,18 +281,19 @@ PY
         delete_branch=*) delete_branch="${line#delete_branch=}" ;;
       esac
     done <<<"$parsed"
-  elif [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([1-9][0-9]*) ]]; then
-    # No Python: only the historical "number immediately after merge" form.
-    # Anything else is skipped rather than guessed from the cwd branch.
-    parse_status="ok"
-    kind="number"
-    selector="${BASH_REMATCH[1]}"
-    expect="$selector"
-  elif [[ "$command" =~ https://[^[:space:]]+/pull/([1-9][0-9]+) ]]; then
-    parse_status="ok"
-    kind="url"
-    expect="${BASH_REMATCH[1]}"
-    selector="${BASH_REMATCH[0]}"
+  else
+    # Without Python, recognize only a complete simple invocation. An
+    # unrelated URL inside an argument or a second command is not a selector.
+    local simple='^[[:space:]]*([^[:space:];|&]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([^[:space:]]+)([[:space:]]+--(squash|merge|rebase|delete-branch|auto|admin))*[[:space:]]*$'
+    local pr_url='^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/([1-9][0-9]*)(/files)?$'
+    if [[ "$command" =~ $simple ]]; then
+      selector="${BASH_REMATCH[2]}"
+      if [[ "$selector" =~ ^[1-9][0-9]*$ ]]; then
+        parse_status="ok"; kind="number"; expect="$selector"
+      elif [[ "$selector" =~ $pr_url ]]; then
+        parse_status="ok"; kind="url"; expect="${BASH_REMATCH[1]}"
+      fi
+    fi
   fi
   [[ "$parse_status" == "ok" ]] || return 0
   if [[ "$kind" == "implicit" && "$delete_branch" == "1" ]]; then
