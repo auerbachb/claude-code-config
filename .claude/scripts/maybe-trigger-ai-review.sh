@@ -3,7 +3,9 @@
 # catalog: review-escalation — Post supplemental AI reviewer triggers when complexity and CR-round gates pass
 #
 # When gates pass, posts separate PR comments (never batched):
-#   1) @codeant-ai review
+#   1) @codeant-ai review — or @coderabbitai review when this HEAD's first
+#      request is a legacy after-ci one and review-availability.sh picks
+#      CodeRabbit (issue #2257). The tiered path always asks CodeAnt.
 #   2) @cursor review — NEVER autonomously (issue #1897): BugBot is a paid
 #      review and needs the owner's explicit approval in chat, so this step
 #      ends in a `bugbot_skipped: {"reason":"approval_required"}` skip unless
@@ -18,13 +20,15 @@
 #
 # Review-tier suppression (issue #1728): the `@cursor review` nudge is also
 # SKIPPED when the PR's review tier excludes BugBot (gate ci-only or
-# ci+codeant-one-round). --json reports it as `bugbot_skipped`. Fails open.
+# ci+codeant-one-round, or REVIEW_ESCALATION=off on any gate). --json reports
+# it as `bugbot_skipped` (reason `review_tier` or `escalation_off`). Fails open.
 #
 # Account daily cap (issue #1812): the `@cursor review` nudge is also SKIPPED when
 # review-daily-cap.sh says today's (ET) BugBot spend across every registered repo,
 # plus one review, would pass the account's daily cap. The tier and refused-HEAD
 # skips are checked first and still win. Only a validated `over` skips: an
-# `unknown` tally or a missing helper posts, with a stderr line. --json reports
+# `unknown` tally or a missing helper is no cap skip (a stderr line says so),
+# and the step falls through to the owner-approval check in step 2 above. --json reports
 # the skip as `bugbot_skipped: {"reason":"daily_cap","gate":null,"tally":{...}}`
 # and the tally itself as `bugbot_daily_cap` whenever the cap was consulted.
 #
@@ -40,6 +44,18 @@
 # {kind, reason}) and `deferred`; status is `triggered` when something posted,
 # else `skipped` with reason `tier_deferred` or `tier_excluded`.
 #
+# Review request (issues #2195, #2256, #2257): the step-1 request waits for
+# this HEAD's required checks under the tier's REVIEW_REQUEST setting
+# (review-request-gate.sh decides). The first request for a HEAD is claimed on
+# that HEAD by compare-and-set before it posts (a failed post gives the claim
+# back); under after-ci the legacy cadence then posts no second request for
+# that HEAD. In the legacy path the first request for a HEAD may post while
+# the complexity cadence is not yet due. When review-availability.sh says no
+# free reviewer can answer inside the no-review-override window (and that
+# override is on), the request is skipped, and the skip is recorded for the
+# HEAD on a path that would otherwise have posted. A held request reports
+# `review_request_<reason>`.
+#
 # Config: `.claude/pm-config.md` section **Complexity triggers** (see template in repo).
 # Env vars COMPLEXITY_THRESHOLD_SCORE, COMPLEXITY_FIRST_CR_ROUND, COMPLEXITY_CADENCE_ROUNDS
 # override file values when set.
@@ -47,7 +63,8 @@
 # Usage:
 #   maybe-trigger-ai-review.sh <pr_number> [--dry-run] [--json]
 #
-# Exit: 0 skipped/dry-run/success; 2 usage; 3 PR; 4 error (incl. session-state missing); 5 gh post failed after persistence; 70 --help extraction empty
+# Exit: 0 skipped/dry-run/success; 2 usage; 3 PR; 4 error (incl. session-state missing); 5 gh post failed after persistence; 70 --help extraction empty.
+# A non-zero exit from cycle-count.sh or complexity-score.sh is passed through unchanged.
 
 set -euo pipefail
 printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(basename "$0")" "${*//$'\n'/ }" 2>/dev/null >> "$HOME/.claude/script-usage.log" || true
@@ -261,7 +278,8 @@ fi
 # When the agent asks (issue #2195). The tier's REVIEW_REQUEST setting and this
 # HEAD's checks decide the CodeAnt request; review-request-gate.sh owns the
 # rules. A held request is not a skip of the tick: a tiered run defers the
-# CodeAnt step, a legacy run skips before any state write. The first request
+# CodeAnt step, a legacy run skips before any trigger-step write (the
+# review_request_seen_* clock below may already be written). The first request
 # for a HEAD (REQ_FIRST=1) may post in the legacy path even while the complexity
 # cadence (#362) is below its gate; a tiered run keeps the complexity skip. Once
 # a HEAD is recorded, this block asks nothing more for it.
@@ -643,7 +661,7 @@ if [[ "$REQ_FIRST" == 1 && -n "$SKIP_REASON" ]]; then
   exit 0
 fi
 
-# Legacy: a held request ends the tick before any state write, so the next tick
+# Legacy: a held request ends the tick before any trigger-step write, so the next tick
 # asks again (issue #2195). The tiered path defers its CodeAnt step below.
 if [[ "$TRIGGER_MODE" == "legacy" ]]; then settle_pending_skip; fi
 if [[ "$TRIGGER_MODE" == "legacy" && -n "$REQ_BLOCK" ]]; then
@@ -868,11 +886,13 @@ fi
 
 # Review-tier suppression (issue #1728). BugBot is invited only on the `full`
 # gate and on `legacy` (no `## Review policy`); a ci-only or ci+codeant-one-round
-# PR never needs it, so its nudge is skipped while CodeAnt still
-# posts. The shared helper owns the excluded-gate list.
+# PR never needs it, and REVIEW_ESCALATION=off rules it out on any gate
+# (issue #1807; reported as `escalation_off` since #1816), so its nudge is skipped while CodeAnt
+# still posts. The shared helper owns the excluded-gate list.
 #
 # FAILS OPEN like the refusal guard below: a missing helper, an unresolvable
-# tier, or any exit but 0 posts the nudge — `legacy` behaviour is to post.
+# tier, or any exit but 0 is no tier skip, so the cursor step goes on to the
+# refused-HEAD, daily-cap and owner-approval checks (issue #1897).
 # Asked once, here, so a dry run reports the same answer a real run acts on.
 BUGBOT_TIER_GATE=""
 BUGBOT_TIER_REASON="review_tier"
@@ -897,7 +917,8 @@ fi
 # refused-HEAD guard below, so both earlier skips keep their precedence.
 #
 # FAILS OPEN: a missing helper, an `unknown` tally, an unexpected exit, or
-# output that is not the helper's JSON all post. Only a validated `over` skips.
+# output that is not the helper's JSON is no cap skip; the cursor step then
+# ends at the owner-approval check. Only a validated `over` skips here.
 BUGBOT_CAP_JSON="null"
 BUGBOT_CAP_STATUS=""
 bugbot_daily_cap() {
@@ -953,15 +974,16 @@ APPROVAL_SKIP_JSON='{"reason":"approval_required","gate":null}'
 # new HEAD and starts clean, so this suppresses repetition, never the tool.
 #
 # FAILS OPEN in every uncertain case (unreadable comments, missing HEAD
-# timestamp, malformed JSON): post the nudge. bugbot.md calls a duplicate
+# timestamp, malformed JSON): no refusal skip, so the daily-cap and
+# owner-approval checks still decide the step. bugbot.md calls a duplicate
 # `@cursor review` harmless, whereas a wrongly-suppressed nudge costs a whole
 # review — the same cost asymmetry escalate-review.sh applies to this tool
 # (issue #956). Returns 0 ONLY on a positively-identified refusal.
 # Declining refusal suppression never bypasses tier, cap or paid approval.
 #
-# Timestamps are ordered with norm_ts() from lib/ts-normalizer.sh — the one
-# canonical bash form of the #836/#885 rule — rather than a new jq mirror, so
-# this file adds no second definition to keep in step.
+# The helper orders timestamps with norm_ts() from lib/ts-normalizer.sh — the
+# one canonical bash form of the #836/#885 rule — so this file holds no
+# timestamp logic of its own and adds no second definition to keep in step.
 bugbot_refused_head() {
   # Delegates to the shared implementation so this file and /fixpr Step 3b ask
   # one question with one answer (CodeRabbit review, PR #1203). A missing helper
