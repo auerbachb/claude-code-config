@@ -30,7 +30,7 @@ gh issue edit N --add-label in-progress --add-assignee @me
 gh api repos/{owner}/{repo}/issues/N/comments -f body="🔒 Claimed by \`$ME\` for active work. Held by <agent> on device <nickname>. It will be released when this issue's PR merges or when the issue closes; it becomes stale if not renewed within 4h.
 
 <!-- claude-claim: {\"holder\":\"$HOLDER\",\"login\":\"$ME\",\"since\":\"$NOW\",\"provider\":\"<agent>\",\"device\":\"<nickname>\"} -->"
-gh api --paginate repos/{owner}/{repo}/issues/N/comments --jq '.[] | [.id, .created_at, .body] | @tsv'   # re-read every page: an earlier live claim by a different holder (equal times: the lower comment id wins)? Delete your own comment (keep its id from the POST) and STOP. Unreadable? Same. GitHub has no atomic election, so this re-read is required. When issue-claim.sh is available, its --check verdict is authoritative.
+gh api --paginate repos/{owner}/{repo}/issues/N/comments --jq '.[] | [.id, .created_at, .body] | @tsv'   # re-read every page. Proceed only if yours is the sole live holder. If any other live holder is visible, earlier or later, or the read fails, delete your own comment by its POST id and STOP. Concurrent fallback writers may both withdraw. The helper reads the newest marker (highest id on a timestamp tie).
 # Release: delete every claim comment you posted for this holder (a refreshed claim leaves two), then:
 gh issue edit N --remove-label in-progress --remove-assignee @me
 ```
