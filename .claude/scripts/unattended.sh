@@ -18,8 +18,12 @@
 #   unattended.sh on [--for <N>h|<N>m | --until-epoch <E> | --open-ended]   (default --for 12h)
 #                                                --open-ended: no window end (until `off`); issue #2293
 #   unattended.sh off [--cwd DIR | --repo KEY]   switch off, then print the digest (nothing is marked)
-#   unattended.sh status                         one line: `active until ...` or `inactive`
-#   unattended.sh is-active                      exit 0 away handling applies, 1 not (no output). A window
+#   unattended.sh status                         one line: `active until ...` or `inactive`; `unknown (...)`
+#                                                and exit 21 when the away state could not be read
+#   unattended.sh is-active                      exit 0 away handling applies, 1 not (no output), 21 unknown:
+#                                                the state could not be evaluated (no jq, no decision library,
+#                                                an unreadable or corrupt state file; one stderr line). A
+#                                                caller that gates a menu opens one only on exit 1 (issue #2706). A window
 #                                                that ran out stays active until the operator speaks
 #                                                (presence.sh return) or `off`; an at-computer presence
 #                                                window that ran out counts too (issue #2294)
@@ -88,7 +92,8 @@
 #   current directory), or --repo.
 #
 # EXIT CODES
-#   0 ok; 1 is-active/window-ended false, or a write failed or an id was refused; 2 usage error.
+#   0 ok; 1 is-active/window-ended false, or a write failed or an id was refused; 2 usage error;
+#   21 is-active/status could not evaluate the away state (unknown: never read it as inactive).
 #
 # Bash 3.2 compatible (macOS /bin/bash).
 set -uo pipefail
@@ -131,19 +136,52 @@ read_flag() {
 # the newer of the unattended flag and the presence declaration governs; when neither is clearly newer
 # the answer is away; an away window that ran out stays away handling until the operator speaks
 # (presence.sh return) or `off`; an at-computer window that ran out counts too.
-decide_local() { # prints yes|no
-  [ -f "$STATE_FILE" ] || { printf 'no\n'; return 0; }
-  "$JQ" -L "$LIB_DIR" -r --argjson n "$(now)" 'include "presence-decision";
-    (.presence | if type == "object" then . else {} end) as $p
-    | (.unattended | if type == "object" then . else {} end) as $u
-    | if decide($p; $u; $n).away then "yes" else "no" end' "$STATE_FILE" 2>/dev/null || printf 'no\n'
+#
+# Unknown (issue #2706): a state that cannot be evaluated is exit 21, never 1 ("not away"). Only a
+# CONFIRMED absent state file is inactive without evaluation. presence.sh's 0/1 pass through; any
+# other status from it is unknown (no fall-through to the local decision). The local decision is the
+# same strict predicate presence.sh uses (lib/presence-decision.jq `strict_away`).
+# A missing state path is CONFIRMED absent only when the deepest existing ancestor is a searchable
+# directory: below a non-searchable one (HOME itself, say) every test reads "missing" (issue #2706).
+absence_blocked_by() { # prints the blocking directory and returns 0, or returns 1 when absence is confirmed
+  local d
+  d=$(dirname "$STATE_FILE")
+  while [ ! -e "$d" ] && [ ! -L "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do d=$(dirname "$d"); done
+  if [ -d "$d" ] && [ -x "$d" ]; then return 1; fi
+  printf '%s\n' "$d"
+}
+UNKNOWN_RC=21
+unknown() { printf 'unattended.sh: away state unknown: %s\n' "$1" >&2; return "$UNKNOWN_RC"; }
+decide_local() { # exit 0 away, 1 not, 21 unknown
+  local out rc=0
+  [ -n "$JQ" ] || { unknown "jq not found"; return; }
+  [ -f "$LIB_DIR/presence-decision.jq" ] && [ -r "$LIB_DIR/presence-decision.jq" ] ||
+    { unknown "decision library $LIB_DIR/presence-decision.jq is missing"; return; }
+  [ -f "$STATE_FILE" ] || { unknown "$STATE_FILE is not a regular file"; return; }
+  [ -r "$STATE_FILE" ] || { unknown "$STATE_FILE is not readable"; return; }
+  out=$("$JQ" -L "$LIB_DIR" -s -r --argjson n "$(now)" 'include "presence-decision"; strict_away($n)' \
+    "$STATE_FILE" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || { unknown "$STATE_FILE could not be evaluated (jq exit $rc)"; return; }
+  case "$out" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) unknown "the decision printed no single Boolean" ;;
+  esac
 }
 is_active() {
-  [ -f "$STATE_FILE" ] || return 1
+  local rc dir
+  if [ ! -e "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
+    if dir=$(absence_blocked_by); then unknown "$dir cannot be searched"; return; fi
+    return 1
+  fi
   if [ -x "$PRESENCE_SH" ]; then
-    "$PRESENCE_SH" is-away >/dev/null 2>&1
+    rc=0; "$PRESENCE_SH" is-away >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0|1) return "$rc" ;;
+      *) unknown "presence.sh is-away exited $rc" ;;
+    esac
   else
-    [ "$(decide_local)" = yes ]
+    decide_local
   fi
 }
 
@@ -324,8 +362,14 @@ cmd_off() {
 }
 
 cmd_status() {
-  local u
-  if is_active; then
+  local u rc=0
+  is_active || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    # Issue #2706: never print `inactive` for a state that could not be read.
+    printf 'unknown (the away state could not be read: open no menu)\n'
+    return "$UNKNOWN_RC"
+  fi
+  if [ "$rc" -eq 0 ]; then
     # The governing window's own end is the deadline to show (an at-computer window that lapsed has
     # its presence end, not whatever the unattended flag last recorded).
     if [ -x "$PRESENCE_SH" ]; then
@@ -739,7 +783,8 @@ cmd_list() {
 [ $# -gt 0 ] || { usage; exit 2; }
 sub="$1"; shift
 case "$sub" in -h|--help|help) usage; exit 0 ;; esac
-need_jq
+# is-active and status answer "unknown" (21) without jq themselves (issue #2706), never exit 1.
+case "$sub" in is-active|status) ;; *) need_jq ;; esac
 
 # Global --cwd / --repo, accepted anywhere after the subcommand.
 args=()
