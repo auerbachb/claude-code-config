@@ -18,9 +18,7 @@ Then display a short list of the top 3–5 backlog issues (unassigned / up for p
 
 **Operator order first (1B.4 item 7).** Every eligible override row leads, marked `Operator order (desk) #k`, before filling the remaining display rows from the ranking. The context line carries `PRIORITY_STATUS` (1B.1a); a `Parked (desk):` line names each parked issue with its return date, and a `Not eligible (desk):` line names each ordered issue that was excluded, with its reason. The full ranking below opens with an `## Operator order (desk)` section above the tiers. Formats: `pm-output-templates.md`.
 
-**Full ranking (on request only).** When the user asked to rank the backlog rather than "what's next" — "rank the backlog", "priority list", "full ranking" — replace the top 3-5 list with the tiered view. "Full" means **every tier is covered**, not that every issue is listed: name the issues that earn a decision in each tier and summarize the rest. Omit any tier with no issues. See `.claude/reference/pm-output-templates.md` §Full Ranking / Tiered View for the block format.
-
-Summarize rather than enumerate once a tier stops informing a decision — most often the Low tier: "68 additional issues are Low-priority relative to this goal". The tier still appears with its heading; it just carries a count instead of 68 bullets.
+**Full ranking (on request only).** When the user asked to rank the backlog rather than "what's next" — "rank the backlog", "priority list", "full ranking" — replace the top 3-5 list with the tiered view. Follow `.claude/reference/pm-output-templates.md` §Full Ranking / Tiered View for tier coverage and presentation.
 
 <!-- pm-routing:begin -->
 Resolve `shared:ownership` when the initial selection reaches its read-only ownership sweep. Reuse that procedure for the required launch recheck.
