@@ -62,9 +62,18 @@ lapse_key() {
 # detected below rather than recorded as already reported).
 PRE_LAPSE_KEY=$(lapse_key)
 CHECK_RC=0
-"$CEILING_SH" --check --session "$SESSION_ID" || CHECK_RC=$?
+ADVISORY=$("$CEILING_SH" --check --session "$SESSION_ID") || CHECK_RC=$?
+# Preserve the hook's existing output (empty or {}) when there is no advisory.
+emit_advisory() {
+  if [[ -n "$ADVISORY" ]]; then
+    jq -cn --arg message "$ADVISORY" '{hookSpecificOutput: {hookEventName: "Stop", additionalContext: $message}}'
+  elif [[ -n "${1:-}" ]]; then
+    echo '{}'
+  fi
+}
 if (( CHECK_RC == 0 )); then
   rm -f "$BLOCKS_FILE" 2>/dev/null || true
+  emit_advisory
   exit 0
 fi
 
@@ -79,12 +88,12 @@ if (( CHECK_RC == 3 )); then
   LAPSE_KEY="$PRE_LAPSE_KEY"
   if [[ "$(lapse_key)" != "$LAPSE_KEY" ]]; then
     # A tick or re-arm landed after the stale check: the watch is alive again.
-    echo '{}'
+    emit_advisory empty
     exit 0
   fi
   LAPSE_FILE="${MARKER_DIR}/claude-bgceiling-lapsenotice-${SAFE_ID}"
   if [[ -f "$LAPSE_FILE" && "$(cat "$LAPSE_FILE" 2>/dev/null)" == "$LAPSE_KEY" ]]; then
-    echo '{}'
+    emit_advisory empty
     exit 0
   fi
   AGE=$("$CEILING_SH" --status --session "$SESSION_ID" 2>/dev/null | jq -r '.tick_age_s // empty' 2>/dev/null)
@@ -96,9 +105,9 @@ if (( CHECK_RC == 3 )); then
   # non-error "Stop hook feedback", and already used by dirty-main-warn.sh.
   # Not decision:block. Build the output first; record the lapse as reported
   # only once there is a notice to emit.
-  OUT=$(jq -cn --arg message "$NOTICE" '{hookSpecificOutput: {hookEventName: "Stop", additionalContext: $message}}' 2>/dev/null)
+  OUT=$(jq -cn --arg message "$NOTICE${ADVISORY:+$'\n'$ADVISORY}" '{hookSpecificOutput: {hookEventName: "Stop", additionalContext: $message}}' 2>/dev/null)
   if [[ -z "$OUT" ]] || ! printf '%s' "$LAPSE_KEY" > "$LAPSE_FILE" 2>/dev/null; then
-    echo '{}'
+    emit_advisory empty
     exit 0
   fi
   printf '%s\n' "$OUT"
@@ -122,7 +131,7 @@ if (( blocks >= MAX_BLOCKS )); then
   mkdir -p "$log_dir" 2>/dev/null || true
   printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$SAFE_ID" "guard-stood-down" "blocks=${blocks}" \
     >> "$log_dir/bgwork-ceiling.log" 2>/dev/null || true
-  echo '{}'
+  emit_advisory empty
   exit 0
 fi
 
@@ -133,7 +142,7 @@ if ! printf '%s' "$blocks" > "$BLOCKS_FILE" 2>/dev/null; then
   # failure is reported, never swallowed into a silent pass.)
   printf 'bgwork-ceiling-guard: cannot write %s — refusing to block unbounded; background work is UNGUARDED for session %s.\n' \
     "$BLOCKS_FILE" "$SAFE_ID" >&2
-  echo '{}'
+  emit_advisory empty
   exit 0
 fi
 
@@ -142,5 +151,5 @@ REASON="Do not end this turn yet. Background work is in flight and this thread h
 printf 'bgwork-ceiling-guard: blocking turn end (%s/%s) — background work in flight with no ceiling armed for session %s.\n' \
   "$blocks" "$MAX_BLOCKS" "$SAFE_ID" >&2
 
-jq -n --arg reason "$REASON" '{decision: "block", reason: $reason}'
+jq -n --arg reason "$REASON${ADVISORY:+$'\n'$ADVISORY}" '{decision: "block", reason: $reason}'
 exit 0
