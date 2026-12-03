@@ -1,6 +1,6 @@
 # No-review override reference hotspot decision
 
-Issue #2493. KEEP `.claude/reference/no-review-override.md` as one file. Three statements that no longer matched `no-review-override.sh` were corrected in place. No section moved and no heading changed.
+Issue #2493. KEEP `.claude/reference/no-review-override.md` as one file. Four statements that no longer matched `no-review-override.sh` were corrected in place. No section moved and no heading changed.
 
 The test suite for the same feature had its own KEEP decision: `merge-gate-no-review-override-test-hotspot-decision.md` (Issue #1958). The two decisions were made separately.
 
