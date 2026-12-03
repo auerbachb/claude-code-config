@@ -48,10 +48,10 @@ Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses
 **Do not infer “behind base” from `mergeStateStatus: "BLOCKED"` alone.** Read **`mergeStateStatus` and `mergeable`** explicitly (`gh pr view <N> --json mergeStateStatus,mergeable,reviewDecision` — same as `merge-gate.sh`).
 
 - **`CLEAN`** — OK for merge once Steps 1–1c and 1b pass.
-- **`BEHIND`** — Run `.claude/scripts/clean-behind-check.sh <N>`:
-  - Exit 0 → do **Step 2 first**, then **auto-merge via `admin-merge.sh <N> --auto-plain --ac-verified`** (no user turn; report evidence after).
+- **`BEHIND`** — Verify and check each Test Plan item against this HEAD (Step 2), then run `.claude/scripts/clean-behind-check.sh <N>`:
+  - Exit 0 → **auto-merge via `admin-merge.sh <N> --auto-plain --ac-verified`** (no user turn; report evidence after).
   - Exit 8 from `admin-merge.sh` (protection change or repeat) → **offer `/admin-merge`**, never auto-run.
-  - Any other failure → rebase via `/fixpr` (`fixpr/SKILL.md`), **force-push only** after `dirty-main-guard.sh --check`. `churn.advisory` is context only.
+  - Other failures → read the reported blocker. Resolve review, CI or AC failures and rerun. For a verified branch-sync conflict, rebase via `/fixpr` (`fixpr/SKILL.md`), **force-push only** after `dirty-main-guard.sh --check`. `churn.advisory` is context only.
 - **`BLOCKED`** — Use `reviewDecision`, CI, threads — not a substitute for **`BEHIND`**.
 - **`UNSTABLE` / `DIRTY` / `UNKNOWN`** — Not merge-ready; wait, rebase, or resolve per `fixpr` / Step 1b.
 
@@ -59,7 +59,7 @@ Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses
 
 ## Step 2 — Verify every Test Plan checkbox (MANDATORY — do NOT skip)
 
-> After Steps 1b–1d pass, verify AC before merge.
+> Verify AC before merge and before the clean-BEHIND check in Step 1d.
 >
 > 1. Fetch the PR body via `gh pr view N --json body`
 > 2. Parse **every** checkbox in the **Test plan** section

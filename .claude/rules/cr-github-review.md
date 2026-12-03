@@ -73,7 +73,7 @@ Limit explicit full-review requests to two per PR per hour and surface the secon
 
 ### CI Health Check (MANDATORY — every poll cycle)
 
-**Check ALL check-runs:** `repos/{owner}/{repo}/commits/{SHA}/check-runs?per_page=100` (full command: `.claude/reference/cr-polling-commands.md`). Any blocking conclusion (`failure`, `timed_out`, `action_required`, `startup_failure`, `stale`) → **invoke `/fixpr` immediately** (`cancelled`/`neutral`/`skipped` are non-blocking). CI failures block merge independently of CR.
+**Check ALL check-runs:** `repos/{owner}/{repo}/commits/{SHA}/check-runs?per_page=100` (full command: `.claude/reference/cr-polling-commands.md`). Any blocking conclusion (`failure`, `timed_out`, `action_required`, `startup_failure`, `stale`) → **invoke `/fixpr` immediately**. A cancelled required context also invokes `/fixpr`, whose helper can retry a sole cancelled required Actions job. Optional cancellations, `neutral` and `skipped` are non-blocking. CI failures block merge independently of CR.
 
 ### Timeout & Fallback — Free Review, Then No Reviewer
 
