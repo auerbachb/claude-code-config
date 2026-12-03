@@ -485,7 +485,10 @@ scope_targets() {
   lineage="$(lineage_rows)" || return 1
   SCOPE_REPO=""
   if [[ "$SCOPE" == repo ]]; then
-    SCOPE_REPO="$(jq -r --arg s "$SESSION_ID" '[.[] | select(.session_id == $s) | .repo][0] // ""' <<<"$targets")"
+    # The caller's own --repo names its repo; the registry is the fallback.
+    SCOPE_REPO="$(printf '%s' "$REPO_OPT" | tr '[:upper:]' '[:lower:]')"
+    valid_repo "$SCOPE_REPO" ||
+      SCOPE_REPO="$(jq -r --arg s "$SESSION_ID" '[.[] | select(.session_id == $s) | .repo][0] // ""' <<<"$targets")"
     valid_repo "$SCOPE_REPO" || return 3
   fi
   inv_host="$HOST_SESSION"
@@ -1072,6 +1075,8 @@ confirm_one() {
   if jq -e '.confirmed == true' <<<"$receipt" >/dev/null; then
     return 0
   fi
+  # A session that already resumed has nothing left to confirm.
+  jq -e '.resumed == true' <<<"$receipt" >/dev/null && return 4
   [[ "$(jq -r '.status' "$CURRENT")" == "open" ]] || return 4
   jq -e '.applied == true and .reason == "stops_unconfirmed"' <<<"$receipt" >/dev/null || return 4
   repo="$(jq -r '.repo' <<<"$receipt")"
@@ -1183,8 +1188,8 @@ do_list() {
   done
   # One row per session: its newest generation.
   rows="$(jq -c --arg repo "$(printf '%s' "$REPO_OPT" | tr '[:upper:]' '[:lower:]')" '
-    group_by(.session_id) | map(max_by(.created_at)) | map(del(.created_at))
-    | (if $repo == "" then . else map(select(.repo == $repo)) end)
+(if $repo == "" then . else map(select(.repo == $repo)) end)
+    | group_by([.repo, .session_id]) | map(max_by(.created_at)) | map(del(.created_at))
     | sort_by(.repo, .thread, .session_id)' <<<"$rows")"
   if [[ "$JSON" == 1 ]]; then
     printf '%s\n' "$rows"

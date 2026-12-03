@@ -171,7 +171,7 @@ A pause reaches one of three scopes (Issue #2707). Mechanism: `.claude/reference
 
 | Scope | Flag | Reaches |
 |---|---|---|
-| `repo` (default) | `--repo` | this thread, every thread it started (all the way down), and every other active thread in the same repo |
+| `repo` (default) | `--repo` | this thread, every thread it started that works in this repo (all the way down), and every other active thread in the same repo. A sub-thread working in another repo is named in the report, not paused |
 | `thread` | `--this-thread` | this thread only |
 | `machine` | `--all` | every active thread on this computer, in every repo |
 
@@ -187,7 +187,7 @@ A pause reaches one of three scopes (Issue #2707). Mechanism: `.claude/reference
    - *How long a runway?* (only when no window was given) **15 minutes (Recommended)** · **5 minutes** · **Stop now** · **30 minutes**
 
    Close this session's own launch gate **before** the menu opens (the Step 1 `execution-pause.sh --activate` call): every answer includes it, so an unanswered menu still stops this thread from launching anything. The time the menu sits open is not runway: set `T_START=$(date +%s)` again when the answer arrives, then parse.
-5. **No question tool, the menu was captured or denied, or the thread is unattended** (`human-queue.md`): `PAUSE_SCOPE=repo`, with the default runway. Never wait on a menu nobody can answer.
+5. **No question tool, the menu was captured or denied, or the thread is unattended** (`human-queue.md`): `PAUSE_SCOPE=repo`, with the window the message gave (`/pause 0` stays an immediate stop) or the default runway when it gave none. Never wait on a menu nobody can answer.
 
 Set `PAUSE_ALL=true` when the scope is `machine`.
 
