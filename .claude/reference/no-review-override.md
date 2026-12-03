@@ -32,7 +32,7 @@ Any one disables the override, and the normal reviewer path decides (so an adver
 - a top-level inline comment (not a reply) by a reviewer bot whose `commit_id` **and** `original_commit_id` both name HEAD (`commit_id` stands in when `original_commit_id` is absent), so a finding GitHub retargeted from an older commit does not count;
 - a Greptile summary naming HEAD as its last reviewed commit;
 - a `done` row of CodeAnt's run record that names HEAD;
-- a completed reviewer-app check-run with conclusion `success`, `failure`, `action_required`, or `neutral` — unless the run is a refusal, which is not a review (Issue #1939). One classifier (usage limit, couldn't run, rate limit, review limit reached, no subscription) decides it two ways:
+- a completed reviewer-app check-run with conclusion `success`, `failure`, `action_required`, or `neutral` — unless the run is a refusal, which is not a review (Issue #1939). One classifier (usage limit, couldn't run, rate limit, review limit reached, no subscription, no author license) decides it two ways:
   - **Title:** the run's own `output.title` matches (CodeRabbit titles a rate-limited run "Review rate limited").
   - **Notice:** that bot has a matching comment written strictly after the run's `started_at` second (timestamps compare at whole seconds, so a same-second notice that does not name HEAD never counts), or up to **60 seconds** before it, that same second included, when the notice names HEAD. CodeRabbit posts "Review limit reached" about a second *before* its neutral run starts.
   - **Notice time** is the later of `created_at` and `updated_at`, since CodeRabbit rewrites the same summary comment in place on later pushes.
@@ -53,7 +53,7 @@ GitHub records no event for an ordinary push, and a committer date can be days o
 - the **earliest** `created_at` of a `pull_request`/`pull_request_target` workflow run for HEAD on the PR's own head repo and ref — **required**: those runs exist only once this PR points at HEAD, whereas check-runs on a SHA can predate the PR adopting it (an ordinary push of a SHA already built on another branch leaves no timeline event);
 - the **earliest** `started_at` of the raw (undeduped) HEAD check-runs, excluding the retired Graphite app.
 
-The latest lower bound never understates the push time, so the window can expire late, never early. Ineligible (override off for this evaluation, gate exactly as before): a draft PR, unreadable PR metadata, timeline, or workflow-run list, no such `pull_request` run (so a repo without a `pull_request` workflow never takes the override), a malformed timestamp, no HEAD check-run start time. "Now" is the real clock — deliberately no flag or environment override, so ambient state cannot expire a merge-authorizing window. The anchor is reported as `head_anchor_ts` + `anchor_source`, never as an exact push time.
+The latest lower bound never understates the push time, so the window can expire late, never early. Ineligible (override off for this evaluation, gate exactly as before): a payload without owner, repo or PR number, a draft PR, unreadable PR metadata, head repo or ref, timeline, or workflow-run list, no such `pull_request` run (so a repo without a `pull_request` workflow never takes the override), a malformed timestamp, no HEAD check-run start time. "Now" is the real clock — deliberately no flag or environment override, so ambient state cannot expire a merge-authorizing window. The anchor is reported as `head_anchor_ts` + `anchor_source`, never as an exact push time.
 
 ## Review-request anchor (issue #2194)
 
@@ -91,6 +91,7 @@ In the base branch's `.claude/pm-config.md` `## Review policy` section, inside a
 {"enabled": true, "window_seconds": 600, "eligible": true, "applied": true,
  "reason": "window_elapsed", "pending_reason": "",
  "head_anchor_ts": "…Z", "anchor_source": "earliest_head_check_start",
+ "request_ts": null, "push_anchor_ts": "…Z",
  "elapsed_seconds": 660, "eligible_at": "…Z",
  "verdicts_on_head": [], "missing_reviewers": [{"reviewer": "coderabbitai[bot]", "reason": "no_head_signal"}],
  "waived_reasons": ["need 1 explicit CodeRabbit or CodeAnt APPROVED review …"],
