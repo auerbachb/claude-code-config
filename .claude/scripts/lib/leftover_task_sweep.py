@@ -28,6 +28,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -74,6 +75,11 @@ def task_file_allowed(path, session):
     """The output file must be <...>/claude-<uid>/.../<session>/tasks/<id>.output."""
     parts = Path(path).parts
     if len(parts) < 4 or parts[-2] != "tasks" or parts[-3] != session:
+        return False
+    # A symlinked tasks directory or session directory must still resolve
+    # to this session's tasks directory.
+    real = Path(os.path.realpath(path)).parts
+    if len(real) < 4 or real[-2] != "tasks" or real[-3] != session or real[-1] != parts[-1]:
         return False
     override = os.environ.get("LEFTOVER_TASK_SWEEP_TASK_ROOT")
     if override:
@@ -197,10 +203,27 @@ def finished(meta_path):
     return isinstance(doc, dict) and doc.get("finished") is True
 
 
+def plain_file(path):
+    """A regular file that is not a symlink and has one link.
+
+    A symlinked or hard-linked output file could name a file other processes
+    share (a log), and every holder of that file would look like the task.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
 def lsof_holders(files):
-    """{output_file: set(pid)} for the files some process still holds open."""
+    """{output_file: set(pid)} for the files some process holds open for writing.
+
+    The task's shell and what it ran write the file. A reader (a tail, a
+    Monitor, an editor) holds it read-only and is never a holder here.
+    """
     holders = {}
-    existing = [path for path in files if os.path.isfile(path)]
+    existing = [path for path in files if plain_file(path)]
     if not existing:
         return holders
     lsof = os.environ.get("LEFTOVER_TASK_SWEEP_LSOF")
@@ -212,7 +235,7 @@ def lsof_holders(files):
     if not lsof:
         raise Unreadable("lsof_missing")
     try:
-        proc = subprocess.run([lsof, "-w", "-F", "pn", "--"] + existing,
+        proc = subprocess.run([lsof, "-w", "-F", "pan", "--"] + existing,
                               capture_output=True, text=True, timeout=6, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Unreadable("lsof_failed") from exc
@@ -227,10 +250,18 @@ def lsof_holders(files):
         wanted[path] = path
         wanted.setdefault(os.path.realpath(path), path)
     pid = None
+    access = ""
     for line in proc.stdout.splitlines():
         if line.startswith("p") and line[1:].isdigit():
             pid = int(line[1:])
+            access = ""
+        elif line.startswith("f"):
+            access = ""
+        elif line.startswith("a"):
+            access = line[1:].strip()
         elif line.startswith("n") and pid is not None:
+            if access not in ("w", "u"):
+                continue
             name = wanted.get(os.path.normpath(line[1:]))
             if name is not None:
                 holders.setdefault(name, set()).add(pid)

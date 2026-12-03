@@ -71,7 +71,8 @@ with open(path, "w", encoding="utf-8") as handle:
 PY
 }
 
-# Stub lsof: STUB_LSOF_MAP holds "<file> <pid>" lines; STUB_LSOF_FAIL=1 fails.
+# Stub lsof: STUB_LSOF_MAP holds "<file> <pid> [mode]" lines (mode w by
+# default, r for a reader); STUB_LSOF_FAIL=1 fails.
 cat >"$TMP/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
 if [[ -n ${STUB_LSOF_FAIL:-} ]]; then echo "lsof: stub failure" >&2; exit 1; fi
@@ -79,9 +80,9 @@ while [[ $# -gt 0 && $1 != -- ]]; do shift; done
 shift
 found=1
 for f in "$@"; do
-  while read -r file pid; do
+  while read -r file pid mode; do
     if [[ $file == "$f" ]] && kill -0 "$pid" 2>/dev/null; then
-      printf 'p%s\nf1\nn%s\n' "$pid" "$f"; found=0
+      printf 'p%s\nf1\na%s\nn%s\n' "$pid" "${mode:-w}" "$f"; found=0
     fi
   done <"$STUB_LSOF_MAP"
 done
@@ -90,7 +91,7 @@ EOF
 chmod +x "$TMP/bin/lsof"
 export STUB_LSOF_MAP="$TMP/lsof-map"
 : >"$STUB_LSOF_MAP"
-map() { printf '%s %s\n' "$1" "$2" >>"$STUB_LSOF_MAP"; }
+map() { printf '%s %s %s\n' "$1" "$2" "${3:-w}" >>"$STUB_LSOF_MAP"; }
 STUB="$TMP/bin/lsof"
 
 # ---- 1. a subagent's own background task is stopped; nothing else is --------------
@@ -143,6 +144,21 @@ out=$(LEFTOVER_TASK_SWEEP_LSOF=$STUB /bin/bash "$SWEEP" --stop --agent-transcrip
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] and d["tasks"]==[], d' "$out" \
   || fail "an ancestor holding the file was listed or stopped: $out"
 ok "an ancestor holding the output file is never signalled"
+
+# ---- 3b. a reader of the file, a symlinked or hard-linked file are never signalled --
+F_RD=$(task_file "$SESS" breader1); : >"$F_RD"
+sleep 300 <"$F_RD" & P_RD=$!; printf '%s\n' "$P_RD" >>"$PIDS"; map "$F_RD" "$P_RD" r
+SHARED="$TMP/shared.log"; P_SH=$(start_holder "$SHARED")
+F_LN=$(task_file "$SESS" blink001); ln -s "$SHARED" "$F_LN"; map "$F_LN" "$P_SH"
+F_HL=$(task_file "$SESS" bhard001); ln "$SHARED" "$F_HL"; map "$F_HL" "$P_SH"
+AGENT_RD="$SDIR/subagents/agent-a4545454.jsonl"
+write_transcript "$AGENT_RD" "bg:breader1:$F_RD" "bg:blink001:$F_LN" "bg:bhard001:$F_HL"
+out=$(LEFTOVER_TASK_SWEEP_LSOF=$STUB /bin/bash "$SWEEP" --stop --agent-transcript "$AGENT_RD" --json); rc=$?
+sleep 0.3
+[[ $rc -eq 0 ]] || fail "reader/link case exited $rc: $out"
+alive "$P_RD" || fail "a process only reading the output file was stopped"
+alive "$P_SH" || fail "a holder of a symlinked or hard-linked output file was stopped"
+ok "a reader of the output file and a linked output file are never signalled"
 
 # ---- 4. --session-dir: the session's own transcript; --finished-only -------------
 F_MAIN=$(task_file "$SESS" bmain001); P_MAIN=$(start_holder "$F_MAIN"); map "$F_MAIN" "$P_MAIN"
@@ -207,6 +223,8 @@ else
   sleep 0.3
   C_R=$(pgrep -P "$P_R" 2>/dev/null | head -n 1)
   [[ -n $C_R ]] && printf '%s\n' "$C_R" >>"$PIDS"
+  tail -f "$F_R" >/dev/null 2>&1 & P_T=$!; printf '%s\n' "$P_T" >>"$PIDS"
+  sleep 0.2
   AGENT_R="$SDIR/subagents/agent-a9999999.jsonl"
   write_transcript "$AGENT_R" "bg:breal001:$F_R"
   out=$(/bin/bash "$SWEEP" --stop --agent-transcript "$AGENT_R" --json); rc=$?
@@ -214,7 +232,8 @@ else
   [[ $rc -eq 0 ]] || fail "real lsof sweep exited $rc: $out"
   alive "$P_R" && fail "real lsof: the background shell is still running"
   [[ -n $C_R ]] && alive "$C_R" && fail "real lsof: the shell's child is still running"
-  ok "real lsof: the background shell and its child are stopped"
+  alive "$P_T" || fail "real lsof: a tail reading the output file was stopped"
+  ok "real lsof: the background shell and its child are stopped; a tail reading it is not"
 fi
 
 if [[ $FAIL -ne 0 ]]; then

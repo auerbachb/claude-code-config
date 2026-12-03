@@ -458,7 +458,7 @@ while [[ $# -gt 0 && $1 != -- ]]; do shift; done; shift
 rc=1
 for f in "$@"; do
   while read -r file pid; do
-    if [[ "$file" == "$f" ]]; then printf 'p%s\nn%s\n' "$pid" "$f"; rc=0; fi
+    if [[ "$file" == "$f" ]]; then printf 'p%s\nf1\naw\nn%s\n' "$pid" "$f"; rc=0; fi
   done < "$STUB_LSOF_MAP"
 done
 exit $rc

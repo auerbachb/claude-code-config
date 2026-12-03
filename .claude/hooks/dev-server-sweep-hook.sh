@@ -98,11 +98,13 @@ if len(servers) > 5:
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
 ' 2>/dev/null || printf '%s\n' '{}')
 elif [[ -n $SESSION ]]; then
+  # The database sweep runs first so a slow leftover sweep cannot use up the
+  # hook's timeout before it.
+  /bin/bash "$SWEEP" --stop --json --session "$SESSION" >/dev/null 2>&1 || true
   if [[ -n $TASK_TARGET && -f $LEFTOVER ]]; then
     case $EVENT in
       SubagentStop) /bin/bash "$LEFTOVER" --stop --json --agent-transcript "$TASK_TARGET" >/dev/null 2>&1 || true ;;
       SessionEnd) /bin/bash "$LEFTOVER" --stop --json --session-dir "$TASK_TARGET" >/dev/null 2>&1 || true ;;
     esac
   fi
-  /bin/bash "$SWEEP" --stop --json --session "$SESSION" >/dev/null 2>&1 || true
 fi
