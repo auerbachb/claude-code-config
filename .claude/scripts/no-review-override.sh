@@ -79,7 +79,7 @@
 #   ref (required — check-runs can predate the PR adopting a SHA), and the
 #   EARLIEST started_at of the raw HEAD check-runs (retired Graphite runs
 #   excluded). A payload without owner/repo/pr, a draft PR, an unreadable PR,
-#   head repo/ref, timeline or run list, no such pull_request run, a malformed
+#   head repo/ref, timeline or run list, no such workflow run, a malformed
 #   timestamp, or no HEAD check-run timestamp makes the override INELIGIBLE
 #   (reason given) — the gate is then exactly what it was before this helper
 #   existed. "Now" is the real clock; there is deliberately no environment or
@@ -319,9 +319,10 @@ TIMELINE_JSON=$(printf '%s' "$TIMELINE_RAW" | jq -cs 'if length > 0 and all(.[];
 
 # When this PR adopted HEAD. Check-runs on a SHA can predate the PR adopting
 # it (an ordinary push of a SHA already built on another branch records no
-# timeline event), so the EARLIEST pull_request-event workflow run for HEAD on
-# this PR's own head repo/ref is required — those runs are created only once
-# the PR points at HEAD. None (no pull_request workflow, unreadable runs) →
+# timeline event), so the EARLIEST pull_request or pull_request_target workflow
+# run for HEAD on this PR's own head repo/ref is required — those runs are
+# created only once the PR points at HEAD. None (neither kind of workflow,
+# unreadable runs) →
 # ineligible: the anchor is never earlier than the PR's own adoption of HEAD.
 HEAD_REPO=$(printf '%s' "$PULL_JSON" | jq -r '.head.repo.full_name // ""')
 HEAD_REF=$(printf '%s' "$PULL_JSON" | jq -r '.head.ref // ""')

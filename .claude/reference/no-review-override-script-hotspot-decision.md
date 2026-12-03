@@ -42,7 +42,7 @@ The script runs top to bottom as stages. The figures are from `origin/main` at `
 | Recorded request skip | 391-408 | 18 / 200 | #2263 (created) |
 | Window decision | 410-425 | 16 / 148 | #2223 |
 
-The six PRs come from four separate concerns:
+The six PRs come from three separate concerns:
 
 - **What counts as a verdict on HEAD** (#1943, #2273, #2329): three fixes over a week, each closing a way a non-review could hold the waiver off or a stale finding could count. #1943 changed the refusal classification; #2273 and #2329 each changed one `select` in the inventory.
 - **The review-request anchor** (#2223, #2246): one feature and its same-day hardening. #2223 created the stage; #2246 made it read comments fresh and moved the Greptile and CodeAnt comment verdicts into `JQ_DEFS` so the inventory and the fresh read share one definition.
@@ -79,11 +79,12 @@ The comments were compared with the code on `origin/main` at `48d0a4c4`, and wit
 - **The fresh comment read.** The header did not mention #2246. It now says the request stage reads comments from the API, not from the payload, and that a Greptile or CodeAnt verdict on HEAD in that read ends the run as `verdict_on_head`.
 - **The recorded request skip.** The header mentioned #2256 only through the `skip_reason` field. It now has a short section: when the skip is checked, what it sets, and the cases where no skip is used (helper missing, a failed `record` or `observe`, a failed or unreadable `check-skip`).
 
-The reference document was checked the other way. Three statements were incomplete and were corrected in place:
+The reference document was checked the other way. Four statements were incomplete or wrong and were corrected in place:
 
 - Its classifier list did not include the author-license refusal from #2684.
 - Its gate-output example left out `request_ts` and `push_anchor_ts`.
 - Its ineligibility list missed a payload without owner, repo or PR number and an unreadable head repo or ref.
+- Its ineligibility list said a repo without a `pull_request` workflow never takes the override. A `pull_request_target` run also anchors the window, so only a repo with neither kind of workflow is excluded.
 
 One comment outside these two files was also wrong. `lib/cr-retry-window.jq` listed `no-review-override.sh` as a direct consumer. The script never loads that library; it reaches it only through `review-availability.sh`. The comment now says so.
 
