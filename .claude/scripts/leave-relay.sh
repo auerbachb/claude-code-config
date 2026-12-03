@@ -15,6 +15,7 @@
 #   leave-relay.sh prove   --repo OWNER/NAME --generation TOKEN
 #   leave-relay.sh ack     --repo OWNER/NAME --session ID --generation TOKEN
 #                          --task-id ID [--role declarer|relay]
+#   leave-relay.sh begin    --repo OWNER/NAME --session ID --generation TOKEN
 #   leave-relay.sh complete --repo OWNER/NAME --session ID --generation TOKEN
 #   leave-relay.sh drop    --repo OWNER/NAME --session ID
 #   leave-relay.sh --help | -h
@@ -67,7 +68,7 @@ fi
 CMD="${1:-}"
 shift || usage_error "missing command"
 case "$CMD" in
-  status|recover|notice|prove|ack|complete|drop) ;;
+  status|recover|notice|prove|ack|begin|complete|drop) ;;
   *) usage_error "unknown command: $CMD" ;;
 esac
 
@@ -120,7 +121,7 @@ case "$CMD" in
     ;;
 esac
 case "$CMD" in
-  prove|ack|complete)
+  prove|ack|begin|complete)
     [ -n "$GENERATION" ] || usage_error "--generation is required"
     safe_token "$GENERATION" || usage_error "--generation has an unsafe character"
     ;;
@@ -307,10 +308,10 @@ do_notice() {
   proof=$(proof_token)
   [ -n "$proof" ] && safe_token "$proof" || exit 0
   [ "$(declarer_present "$proof")" = yes ] || exit 0
-  if [ "$(my_field generation)" = "$proof" ] && [ -n "$(my_field task_id)" ]; then
+  if [ "$(my_field generation)" = "$proof" ] && { [ -n "$(my_field task_id)" ] || [ "$(my_field begun)" = true ] || [ "$(my_field completed)" = true ]; }; then
     exit 0
   fi
-  printf "Leave-time notice: run leave-relay.sh status --repo %s --session %s now. Follow /leave-by Step 8r: arm and ack this session's Monitor on arm; prove the current generation before /pause --this-thread on due. Stay quiet otherwise. Never arm, change or cancel a deadline from this notice.\n" "$REPO" "$SESSION"
+  printf "Leave-time notice: run leave-relay.sh status --repo %s --session %s now. Follow /leave-by Step 8r: arm and ack this session's Monitor on arm; run Step 8r's begin proof before /pause --this-thread on due. Stay quiet otherwise. Never arm, change or cancel a deadline from this notice.\n" "$REPO" "$SESSION"
 }
 
 do_prove() {
@@ -375,40 +376,56 @@ do_prove_quiet() {
   return 1
 }
 
-do_complete() {
-  local proof task role acked obj rc
-  rc=0
-  do_prove_quiet || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    exit "$rc"
-  fi
-  load_watches || { printf 'unreadable\n'; exit 4; }
-  proof=$(proof_token)
-  if [ "$(my_field generation)" != "$proof" ]; then
-    printf 'rejected\n'
-    exit 1
-  fi
-  task=$(my_field task_id)
-  role=$(my_field role)
-  acked=$(my_field acked_at)
-  [ -n "$role" ] || role="relay"
-  obj=$(jq -nc --arg g "$proof" --arg t "$task" --arg r "$role" --arg at "$acked" \
-    '{generation:$g, task_id:$t, role:$r, completed:true, acked_at:$at}') || {
-    printf 'unreadable\n'
-    exit 4
-  }
-  rc=0
-  "$SS" --set "$WATCH_PATH=$obj" >/dev/null 2>&1 || rc=$?
-  if [ "$rc" -eq 6 ]; then
+do_receipt() {
+  local prior obj epoch now_iso rc attempt proof result
+  # Verify the declaration and the prior session receipt under one write lock.
+  # Retry a concurrent declarer disarm or watcher update against its new state.
+  for attempt in 1 2; do
+    load_leave && load_watches || { printf 'unreadable\n'; exit 4; }
+    proof=$(proof_token)
+    prior=$(jq -c --arg s "$SESSION" '.[$s] // null' "$TMP/watches.json") || exit 4
+    if [ "$CMD" = begin ]; then
+      epoch=$(checkin_epoch)
+      if [ "$proof" != "$GENERATION" ] || [ -z "$epoch" ] || [ $((NOW + 120)) -lt "$epoch" ] ||
+         [ "$(declarer_present "$GENERATION")" != yes ]; then break; fi
+      if [ "$(my_field generation)" = "$GENERATION" ]; then
+        [ "$(my_field role)" != declarer ] || break
+        if [ "$(my_field completed)" = true ]; then printf 'done\n'; exit 0; fi
+        obj=$(jq -c '.begun = true' <<<"$prior") || exit 4
+      else
+        # Inline due: this session never armed a Monitor. Give the proof a
+        # receipt without inventing a runtime task ID.
+        now_iso=$(date -u +%FT%TZ) || exit 4
+        obj=$(jq -nc --arg g "$GENERATION" --arg at "$now_iso" \
+          '{generation:$g, role:"relay", task_id:null, begun:true, completed:false, acked_at:$at}') || exit 4
+      fi
+      result=proved
+    else
+      [ "$(my_field generation)" = "$GENERATION" ] || break
+      if [ "$proof" != "$GENERATION" ]; then
+        # Step 8.6 naturally retires the declaration after the declarer
+        # finishes. Step 9 cancellation clears the generation copy instead.
+        # Only complete an existing peer receipt; never authorise a new pause.
+        [ "$(my_field role)" = relay ] &&
+          { [ "$(my_field begun)" = true ] || [ -n "$(my_field task_id)" ]; } &&
+          jq -e --arg g "$GENERATION" '.active == false and .winddown_generation == null
+            and .declaration_generation == $g and .winddown_scheduled != false' \
+            "$TMP/leave.json" >/dev/null || break
+      fi
+      obj=$(jq -c '.completed = true' <<<"$prior") || exit 4
+      result=completed
+    fi
     rc=0
-    "$SS" --set "$WATCH_PATH=$obj" >/dev/null 2>&1 || rc=$?
-  fi
-  if [ "$rc" -ne 0 ]; then
-    printf 'unreadable\n'
-    exit 4
-  fi
-  printf 'completed\n'
-  exit 0
+    "$SS" --cas "$WATCH_PATH=$obj" --expect "$prior" \
+      --expect-at "$LEAVE_PATH" "$(jq -c . "$TMP/leave.json")" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) printf '%s\n' "$result"; exit 0 ;;
+      7) continue ;;
+      6) [ "$attempt" -lt 2 ] && continue ;;
+    esac
+    printf 'unreadable\n'; exit 4
+  done
+  printf 'rejected\n'; exit 1
 }
 
 do_drop() {
@@ -437,6 +454,6 @@ case "$CMD" in
   notice) do_notice ;;
   prove) do_prove ;;
   ack) do_ack ;;
-  complete) do_complete ;;
+  begin|complete) do_receipt ;;
   drop) do_drop ;;
 esac

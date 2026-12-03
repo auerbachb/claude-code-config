@@ -81,7 +81,10 @@ case "$EVENT" in
     scripts="${HERE%/hooks}/scripts"
     if [[ -s "$HOME/.claude/session-state.json" && -d "${CWD:-}" && -x "$scripts/leave-relay.sh" ]]; then
       repo=$(cd "$CWD" && unset CLAUDE_SESSION_REPO && CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/session-state.sh" --repo-key 2>/dev/null) || repo=""
-      CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/leave-relay.sh" notice --repo "$repo" --session "$SID" 2>/dev/null || true
+      owned=$("$scripts/background-task-registry.sh" --repo "$repo" --count --session "$SID" --live 2>/dev/null) || owned=""
+      if [[ "$owned" =~ ^[1-9][0-9]*$ ]]; then
+        CLAUDE_SCRIPT_USAGE_LOG=0 "$scripts/leave-relay.sh" notice --repo "$repo" --session "$SID" 2>/dev/null || true
+      fi
     fi
     exit 0 ;;
   SessionEnd) "$PA" --unregister --session "$SID" >/dev/null 2>&1 || true; exit 0 ;;

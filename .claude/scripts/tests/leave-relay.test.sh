@@ -101,6 +101,11 @@ jq -nc --arg cmd "$watch_cmd" --arg cwd "$TMP/checkout" \
   '{tool_name:"Monitor",session_id:"sess-b",cwd:$cwd,tool_input:{command:$cmd}}' |
   CLAUDE_SESSION_REPO="$OTHER" "$HOOKS/bgwork-ceiling-arm.sh" >/dev/null || fail "ceiling hook"
 tick_note=$(CLAUDE_SESSION_REPO="$OTHER" "$CEIL" --tick --session sess-b)
+idle_note=$(jq -nc --arg cwd "$TMP/checkout" \
+  '{hook_event_name:"SessionStart",session_id:"sess-c",cwd:$cwd}' | "$HOOKS/pause-all-relay.sh")
+[[ -z "$idle_note" ]] || fail "idle newcomer was told to wind down"
+"$ROOT/.claude/scripts/background-task-registry.sh" --repo "$REPO" --register \
+  --session sess-c --task-id existing-job --type bash || fail "seed restored session task"
 start_note=$(jq -nc --arg cwd "$TMP/checkout" \
   '{hook_event_name:"SessionStart",session_id:"sess-c",cwd:$cwd}' |
   CLAUDE_SESSION_REPO="$OTHER" "$HOOKS/pause-all-relay.sh")
@@ -148,6 +153,32 @@ fi
 # A third session, started after the declaration, sees the same token.
 run_out 0 "$REL" status --repo "$REPO" --session sess-c --now 100 || true
 expect_line "late session is told to arm" "arm $GEN $CHECKIN"
+
+# A newly active session may discover the record at check-in. It has no
+# Monitor to ack. It must not complete early, nor invent an ID on completion.
+run_out 1 "$REL" complete --repo "$REPO" --session inline --generation "$GEN" --now 100 || true
+expect_line "an unarmed session cannot finish early" "rejected"
+run_out 1 "$REL" begin --repo "$REPO" --session inline --generation "$GEN" --now 100 || true
+expect_line "an inline session cannot begin early" "rejected"
+run_out 0 "$REL" begin --repo "$REPO" --session inline --generation "$GEN" --now "$CHECKIN" || true
+expect_line "an inline due session proves and records its start" "proved"
+# The declarer naturally retires while the peer is inside its own /pause.
+"$SS" --set ".repos[\"$REPO\"].leave.active=false" --set ".repos[\"$REPO\"].leave.winddown_generation=null" || fail "retire declaration"
+run_out 1 "$REL" begin --repo "$REPO" --session stranger --generation "$GEN" --now "$CHECKIN" || true
+expect_line "retirement cannot authorize a new pause" "rejected"
+run_out 1 "$REL" complete --repo "$REPO" --session stranger --generation "$GEN" --now "$CHECKIN" || true
+expect_line "retirement cannot create a new receipt" "rejected"
+run_out 0 "$REL" complete --repo "$REPO" --session inline --generation "$GEN" --now "$CHECKIN" || true
+expect_line "a due session records its inline pause" "completed"
+inline=$("$SS" --get-json ".repos[\"$REPO\"].leave_watches.inline")
+jq -e '.completed == true and .task_id == null' <<<"$inline" >/dev/null || fail "inline pause invented a task"
+run_out 0 "$REL" notice --repo "$REPO" --session inline || true
+expect_line "completed inline session stays quiet" ""
+"$SS" --set ".repos[\"$REPO\"].leave.declaration_generation=null" || fail "invalidate token"
+run_out 1 "$REL" complete --repo "$REPO" --session inline --generation "$GEN" --now "$CHECKIN" || true
+expect_line "a cleared generation cannot complete an old receipt" "rejected"
+seed "\"$GEN\"" true true "\"$GEN\"" || fail "restore live declaration"
+
 
 # Check-in time reached: wind down, once.
 run_out 0 "$REL" status --repo "$REPO" --session sess-b --now "$CHECKIN" || true
