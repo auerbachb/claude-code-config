@@ -934,20 +934,20 @@ bugbot_daily_cap() {
   [[ "$rate" =~ ^[0-9]+(\.[0-9]+)?$ ]] || rate=0
   out="$("$helper" bugbot --add-usd "$rate")" || rc=$?
   if (( rc > 1 )) || ! jq -e 'type == "object" and (.status == "ok" or .status == "over" or .status == "unknown")' <<<"$out" >/dev/null 2>&1; then
-    echo "maybe-trigger-ai-review.sh: review-daily-cap.sh gave no usable answer (rc=$rc) — daily cap unknown, posting" >&2
+    echo "maybe-trigger-ai-review.sh: review-daily-cap.sh gave no usable answer (rc=$rc) — daily cap unknown, no cap skip" >&2
     return 0
   fi
   BUGBOT_CAP_JSON="$(jq -c . <<<"$out")"
   BUGBOT_CAP_STATUS="$(jq -r '.status' <<<"$out")"
   # The exit code and the status must agree before a skip is believed.
   if [[ "$BUGBOT_CAP_STATUS" == "over" && "$rc" -ne 1 ]] || [[ "$BUGBOT_CAP_STATUS" != "over" && "$rc" -ne 0 ]]; then
-    echo "maybe-trigger-ai-review.sh: review-daily-cap.sh status '$BUGBOT_CAP_STATUS' disagrees with its exit $rc — treating the cap as unknown, posting" >&2
+    echo "maybe-trigger-ai-review.sh: review-daily-cap.sh status '$BUGBOT_CAP_STATUS' disagrees with its exit $rc — treating the cap as unknown, no cap skip" >&2
     BUGBOT_CAP_STATUS="unknown"
     # Report what was acted on, so --json never shows `over` beside a post.
     BUGBOT_CAP_JSON="$(jq -c '.status = "unknown"' <<<"$BUGBOT_CAP_JSON")"
   fi
   if [[ "$BUGBOT_CAP_STATUS" == "unknown" ]]; then
-    echo "maybe-trigger-ai-review.sh: BugBot daily cap is unknown today — posting (the vendor cap stays the hard stop)" >&2
+    echo "maybe-trigger-ai-review.sh: BugBot daily cap is unknown today — no cap skip (the owner-approval check still decides; the vendor cap stays the hard stop)" >&2
   fi
 }
 cap_skip_json() {
@@ -1105,7 +1105,7 @@ post_one() {
 # Once this HEAD carries a recorded request, the cadence posts no second one (#2195).
 # on-push keeps the complexity cadence as it was.
 if [[ "$REQ_SETTING" == "after-ci" && "$REQ_HEAD_DONE" == "$HEAD_SHA" ]]; then
-  echo "maybe-trigger-ai-review.sh: @codeant-ai review already requested for this HEAD (#2195) — not posting it again" >&2
+  echo "maybe-trigger-ai-review.sh: a review request was already posted for this HEAD (#2195) — not posting it again" >&2
 elif [[ "$REQ_FIRST" == 1 ]] && ! claim_request_head; then
   echo "maybe-trigger-ai-review.sh: this HEAD is already claimed by another tick (#2195) — not posting" >&2
 else
