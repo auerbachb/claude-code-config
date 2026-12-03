@@ -102,6 +102,9 @@ has "guard states approval" "$denied" "ask-first steps do not fire"
 allowed="$(ask "Which font should the title use?")"
 [ -z "$allowed" ] && ok "guard allows an unanswered question" || bad "guard blocked a new question"
 
+denied="$(ask "These standing orders are due. Should we add a shared cache?")"
+has "a prefixed question still checks active orders" "$denied" "SO-1 answers"
+
 reassess_q="$(jq -n --arg cwd "$REPO" \
   '{hook_event_name:"PreToolUse", tool_name:"AskUserQuestion", cwd:$cwd,
     tool_input:{questions:[{question:"These standing orders are due. Tick each one that should stay.",
@@ -147,6 +150,40 @@ rc=$?
 still="$("$SO" match --cwd "$REPO" --question "Should we add a shared cache?")"
 rc=$?
 [ "$rc" -eq 0 ] && has "a kept order still answers" "$still" "SO-1" || bad "kept order stopped answering rc=$rc"
+
+# Isolate independent validation and stale-write cases from the fixture above.
+"$SO" add --repo example/menu --decision "Review all standing orders" --match "these standing orders are due" >/dev/null
+"$SO" match --repo example/menu --question "These standing orders are due. Tick each one that should stay." >/dev/null
+[ "$?" -eq 1 ] && ok "canonical menu bypasses a matching order in both hooks" || bad "canonical menu matched an order"
+duration_repo=example/duration
+"$SO" add --repo "$duration_repo" --decision "Review delivery schedule" --days 0008 >/dev/null
+if jq -e --arg repo "$duration_repo" '.repos[$repo].orders[0] |
+    ((.reassess_at | fromdateiso8601) - (.decided_at | fromdateiso8601)) == 8 * 86400' "$CLAUDE_STANDING_ORDERS_FILE" >/dev/null; then
+  ok "zero-padded days record the requested duration"
+else
+  bad "could not add an eight-day order"
+fi
+"$SO" keep --repo "$duration_repo" SO-1 --days 09 >/dev/null && ok "keep accepts zero-padded days" || bad "keep rejected nine days"
+for invalid in 0000 3651 9999999999999999999999; do
+  "$SO" keep --repo "$duration_repo" SO-1 --days "$invalid" >/dev/null 2>&1
+  [ "$?" -eq 2 ] && ok "rejects out-of-range duration $invalid" || bad "accepted duration $invalid"
+done
+
+# A nested writer inherited an old token, but a successor already owns the lock.
+lock="$CLAUDE_STANDING_ORDERS_FILE.lock"
+mkdir "$lock" || exit 1
+printf 'token=successor\n' > "$lock/owner"
+cp "$CLAUDE_STANDING_ORDERS_FILE" "$TMP/before-stale"
+CLAUDE_STATE_LOCK_HELD="$lock" CLAUDE_STATE_LOCK_TOKEN=former \
+  "$SO" retire --repo "$duration_repo" SO-1 >/dev/null 2>"$TMP/lost-lock"
+rc=$?
+if [ "$rc" -eq 4 ] && cmp -s "$TMP/before-stale" "$CLAUDE_STANDING_ORDERS_FILE" && [ -f "$lock/owner" ]; then
+  ok "losing the lock preserves the successor's contents and lock"
+else
+  bad "stale writer committed or disturbed its successor rc=$rc"
+fi
+rm -f "$lock/owner"
+rmdir "$lock"
 
 python3 - "$SETTINGS" <<'PY'
 import json, sys

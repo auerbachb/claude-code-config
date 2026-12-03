@@ -32,6 +32,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || exit 4
 FILE="${CLAUDE_STANDING_ORDERS_FILE:-${HOME:-}/.claude/standing-orders.json}"
 
+REASSESS_QUESTION="These standing orders are due. Tick each one that should stay."
+
 usage() {
   cat <<'EOF'
 usage: standing-orders.sh add --decision TEXT [--match PHRASE] [--days N] [--repo owner/name] [--cwd PATH]
@@ -109,7 +111,7 @@ commit_write() {
   dir="$(dirname "$FILE")"
   tmp="$(mktemp "$dir/standing-orders.XXXXXX")" || die 4 "mktemp failed"
   printf '%s\n' "$new" > "$tmp" || { rm -f "$tmp"; die 4 "temp write failed"; }
-  mv "$tmp" "$FILE" || { rm -f "$tmp"; die 4 "could not publish orders"; }
+  state_lock_commit "$tmp" "$FILE" || die 4 "could not publish orders"
   state_lock_release || true
 }
 
@@ -122,7 +124,9 @@ require_days() {
     DAYS=30
   fi
   [[ "$DAYS" =~ ^[0-9]+$ ]] || die 2 "--days must be a positive integer"
-  [ "$DAYS" -ge 1 ] && [ "$DAYS" -le 3650 ] || die 2 "--days must be from 1 to 3650"
+  # jq --argjson needs a canonical decimal integer, including for inputs like 008.
+  DAYS="$(printf '%s' "$DAYS" | sed 's/^0*//')"
+  [ -n "$DAYS" ] && [ "${#DAYS}" -le 4 ] && [ "$DAYS" -le 3650 ] || die 2 "--days must be from 1 to 3650"
 }
 
 CMD=""
@@ -269,7 +273,7 @@ case "$CMD" in
     if [ "$CLICK" -eq 1 ]; then
       [ -n "$rows" ] || exit 0
       printf '%s\n' 'STANDING ORDERS DUE (human-queue.md): ask exactly one AskUserQuestion, multiSelect true.'
-      printf '%s\n' 'Question: "These standing orders are due. Tick each one that should stay."'
+      printf 'Question: "%s"\n' "$REASSESS_QUESTION"
       printf '%s\n' 'Options: one per order below, label "Keep <id>: <decision>". Put no decision text in the question itself.'
       printf '%s\n' 'Ticked: standing-orders.sh keep <id>. Unticked: standing-orders.sh retire <id>.'
       printf '%s\n' 'Do not ask these as separate questions.'
@@ -280,6 +284,7 @@ case "$CMD" in
     ;;
   match)
     [ -n "$QUESTION" ] || die 2 "match requires --question"
+    [ "$QUESTION" != "$REASSESS_QUESTION" ] || exit 1
     hits="$(printf '%s' "$DOC" | jq -r \
       --arg repo "$REPO" \
       --arg q "$QUESTION" \

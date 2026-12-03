@@ -38,9 +38,6 @@ printf '%s' "$payload" | jq -r '
 hits=""
 while IFS= read -r q || [ -n "$q" ]; do
   [ -n "$q" ] || continue
-  case "$q" in
-    "These standing orders are due."*) continue ;;
-  esac
   one=$("$SO" match --cwd "$cwd" --question "$q" 2>/dev/null) || one=""
   [ -n "$one" ] || continue
   printf '%s\n' "$one" > "$mfile"
