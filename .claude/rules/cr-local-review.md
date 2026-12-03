@@ -43,7 +43,7 @@ Never add `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `noqa`, or equival
 
 ### Timeout & fallback
 
-- Per CLI: trips a `local-review.sh` bound (`failure_mode: timeout`) or errors out twice → drop that CLI for the session and note it in the PR body. Preserve any findings it already emitted — the remaining CLI gates only after those are resolved or explicitly waived in the PR body. Do not retry a failed CLI more than once.
+- Per CLI: trips a `local-review.sh` bound (`failure_mode: timeout`; `heartbeat` + `complete` logged → one larger-bound retry first) or errors out twice → drop that CLI for the session and note it in the PR body. Preserve any findings it already emitted — the remaining CLI gates only after those are resolved or explicitly waived in the PR body. Do not retry a failed CLI more than once.
 - If both CLIs are down, run a **self-review** instead (see self-review fallback rules).
 
 **Coverage classification (determine before every push):** Based on which CLIs produced a verified-successful clean pass (not merely exit 0, applying the false-clean checks above), classify as one of: `both` | `cr-only` | `codeant-only` | `none` (both unavailable — self-review only). Coverage is visibility-only and never feeds the merge gate (`cr-merge-gate.md`).
