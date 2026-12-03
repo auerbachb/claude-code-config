@@ -19,7 +19,7 @@ The detector counts all six. `git log` on the path shows no other commit in the 
 
 The edits fall in two places. Lines 1–115, the Step 1B.5 ranking templates: #2168 and #2384. Lines 116–373, the report and board: #2169, #2213, #2216 and #2658. #2169, #2213 and #2216 are one feature chain that merged on one day, 2026-11-11. It added the report, then the board, then turned the report on by default. Those three PRs account for 1,646 of the 1,779 words gained.
 
-No conflict rounds are recorded for this file. That signal can under-report, because it reads session state that may not have been kept for older PRs. #2213 and #2216 were open at the same time. That proves no conflict, and none was recorded.
+No conflict rounds are recorded for this file. That signal can under-report, because it reads session state that may not have been kept for older PRs. #2213 and #2216 were open at the same time, so a conflict between them was possible. None was recorded, but that does not prove none happened: one resolved before either PR closed would leave no trace here.
 
 ## Why KEEP
 
