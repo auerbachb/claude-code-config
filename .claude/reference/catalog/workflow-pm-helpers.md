@@ -45,6 +45,7 @@ Back to the [reference index](../README.md).
 - `bgwork-ceiling.md` — why background work arms a turn-independent silence ceiling, why `Monitor` over `ScheduleWakeup`/`CronCreate`, and why the number stays unpublished (#803)
 - `monitor-expiry.md` — every `Monitor` can expire (desktop: 30-minute cap, no `persistent`): runtime facts, the re-arm procedure, the expiry receipt, per-workflow terminal conditions, missed-re-arm detectors, and the ceiling's session-id handoff (Issue #2201)
 - `decision-only-output.md` — canonical decision-only human output, recoverable evidence, and monitor caller audit (Issue #1873)
+- `memory-store.md` — what to keep in `~/.claude/projects/*/memory/` and what to skip; the path, secrets ban, and prune rule stay in `CLAUDE.md` §Memory System (Issue #796)
 - `skill-sync-hooks.md` — skills worktree sync and hook registration narrative
 - `session-start-sync-hotspot-decision.md` — KEEP the SessionStart sync hook (Issue #1821); three counted changes, no recorded conflicts, and a shared lock and deadline
 - `skill-symlink-setup.md` — why a dedicated worktree, session-start bootstrap, symlink install, and migration commands (`skill-symlinks.md`)

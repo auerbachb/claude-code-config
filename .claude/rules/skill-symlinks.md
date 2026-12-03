@@ -14,7 +14,7 @@ This repo is the single source of truth for skills, global rules, and CLAUDE.md.
 - `~/.claude/rules` -> `~/.claude/skills-worktree/.claude/rules`
 - `~/.claude/account-config.md` -> `~/.claude/skills-worktree/.claude/account-config.md`
 
-`~/.claude/skills-worktree/` stays permanently on `main`, so symlink targets survive the root repo being on a feature branch.
+`~/.claude/skills-worktree/` stays permanently on `main`.
 
 **Agents are per-file symlinks in a real directory**, like skills — not a directory symlink like `rules`. A brand-new `~/.claude/agents/` needs a session restart before the types register. Why that shape, and what a skill does when a dependency will not resolve: `.claude/reference/portable-skill-resolution.md`.
 
@@ -34,7 +34,7 @@ Verify `$HOME/.claude/skills-worktree/.claude/skills` exists; if missing, run `s
 
 ## After Retiring a Skill
 
-Same three steps, mirrored: delete it in the repo, land that on `main`, then sync the worktree and `rm ~/.claude/skills/<name>`. Skipping the last step leaves a dangling symlink that fails at load time.
+Same three steps, mirrored: delete it in the repo, land that on `main`, then sync the worktree and `rm ~/.claude/skills/<name>`.
 
 ## Verifying Existing Symlinks
 
