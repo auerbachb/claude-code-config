@@ -61,7 +61,7 @@
 # auto` records the nearest ancestor whose executable is named `claude`, or
 # nothing when there is none.
 #
-# `--reap-unowned` is for entries with no pid, marker or owner record.
+# `--reap-unowned` is for entries with no pid, owner record or Bash output file.
 # Dry run by default: prints what it would retire and writes nothing;
 # `--apply` writes. A task runs inside, or as a child of, the Claude Code
 # process that registered it, and that process was running when the entry
@@ -744,8 +744,11 @@ case "$MODE" in
         def unowned:
           (.status == "running" or .status == "stopping" or .status == "stop_failed")
           and (.task_id | type == "string" and length > 0)
-          # An entry with its own pid or owner record belongs to --reap-proven.
+          # An entry with its own pid or owner record belongs to --reap-proven,
+          # and so does a Bash entry with an output file: its exit marker gives
+          # done/failed. (Agent output files are transcript links, never marked.)
           and (.task_pid == null and .owner_pid == null)
+          and (.type != "bash" or ((.output_file // "") == ""))
           and (([touched_s] | max // null) as $t | $t != null and $t < $cutoff)
           and ((.type == "agent" or .type == "monitor" or .type == "workflow") or ($bash_blocked | not));
         [ .repos // {} | to_entries[] | .value.background_tasks[]? | select(unowned) ] as $hit

@@ -358,6 +358,17 @@ sweep --apply >/dev/null
 claude_table
 ok "a live process older than the entry keeps it; age alone never retires"
 
+# An old ownerless Bash entry with an output file is --reap-proven's: its
+# exit marker sets done/failed, which the sweep must not turn into abandoned.
+printf 'built\n[exited with code 0]\n' > "$TMP/o-out.log"
+"${E[@]}" --session old-s --task-id o-out --type bash --output-file "$TMP/o-out.log" >/dev/null
+age_entry old-s o-out
+sweep --apply >/dev/null
+[[ "$(status_of old-s o-out)" == running ]] || fail "the sweep rewrote an entry that has an output file"
+"$REGISTRY" --repo "$REPO" --reap-proven >/dev/null
+[[ "$(status_of old-s o-out)" == "done" ]] || fail "the exit marker did not close the entry the sweep left"
+ok "an entry with an output file is left to --reap-proven and its exit marker"
+
 # No visible wrapper shape blocks Bash entries but not in-process types.
 "${E[@]}" --session old-s --task-id o-bash3 --type bash >/dev/null
 age_entry old-s o-bash3
