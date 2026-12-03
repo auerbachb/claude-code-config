@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # catalog: tests — Exercises presence-aware PM picks, away-log receipts and grouped here-window defaults.
-# covers: .claude/scripts/presence.sh .claude/scripts/lib/presence-plan.jq .claude/scripts/unattended.sh .claude/hooks/unattended-digest.sh .claude/rules/human-queue.md .claude/skills/pm/modules/rank/present.md .claude/skills/pm/modules/rank/score.md .claude/skills/pm/modules/flow/refill.md .claude/skills/pm/modules/flow/launch.md
+# covers: .claude/scripts/presence.sh .claude/scripts/lib/presence-plan.jq .claude/scripts/unattended.sh .claude/hooks/unattended-digest.sh .claude/hooks/unattended-question-guard.sh .claude/reference/presence-windows.md .claude/rules/human-queue.md .claude/skills/pm/modules/rank/present.md .claude/skills/pm/modules/rank/score.md .claude/skills/pm/modules/flow/refill.md .claude/skills/pm/modules/flow/launch.md
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/presence-plan.XXXXXX")
