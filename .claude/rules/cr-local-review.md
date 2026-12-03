@@ -44,12 +44,12 @@ Never add `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `noqa`, or equival
 ### Timeout & fallback
 
 - Per CLI: trips a `local-review.sh` bound (`failure_mode: timeout`; `heartbeat` + `complete` logged → one larger-bound retry first) or errors out twice → drop that CLI for the session and note it in the PR body. Preserve any findings it already emitted — the remaining CLI gates only after those are resolved or explicitly waived in the PR body. Do not retry a failed CLI more than once.
-- If both CLIs are down, run a **self-review** instead (see self-review fallback rules).
+- If both CLIs are down, run a **self-review** and document it.
 
-**Coverage classification (determine before every push):** Based on which CLIs produced a verified-successful clean pass (not merely exit 0, applying the false-clean checks above), classify as one of: `both` | `cr-only` | `codeant-only` | `none` (both unavailable — self-review only). Coverage is visibility-only and never feeds the merge gate (`cr-merge-gate.md`).
+Classify verified clean coverage before each push using [Coverage enum](../reference/local-review-cli-failure-modes.md#coverage-enum--mapping-failure-states). This records local coverage only.
 
 ### Exit criteria
 
 - **One verified-successful clean pass on both CLIs** (or on the surviving CLI — a contentless-only stop counts as dropped — + PR-body note; one clean self-review if both are unavailable). "No findings" alone is not a clean pass.
 - **Record coverage** before committing/pushing: surface any degraded state (`none`, `cr-only`, or `codeant-only`) in-thread and in the PR body.
-- Once clean, **immediately** commit, push, create/update the PR (`Closes #N` + Test Plan checkboxes), and enter `cr-github-review.md`. Local review never satisfies `cr-merge-gate.md`.
+- Once clean, **immediately** commit, push, create/update the PR (`Closes #N` + Test Plan checkboxes), and enter `cr-github-review.md`.
