@@ -61,6 +61,28 @@ async function check() {
     if (current === epoch) area.hidden = true;
   }
 }
+area.addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.target;
+  const status = form.querySelector('[role="alert"]');
+  const values = new URLSearchParams(new FormData(form));
+  values.set('action', event.submitter ? event.submitter.value : 'answer');
+  const buttons = [...form.querySelectorAll('button')];
+  if (buttons.some(button => button.disabled)) return;
+  buttons.forEach(button => { button.disabled = true; });
+  status.textContent = '';
+  try {
+    const response = await fetch(form.getAttribute('action'), {
+      method:'POST', body:values, headers:{Accept:'application/json'}
+    });
+    if (!response.ok) throw Error(await response.text());
+    await check();
+  } catch (error) {
+    status.textContent = error.message || 'The answer could not be recorded.';
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+});
 function resume() { area.hidden = true; check(); }
 document.addEventListener('visibilitychange', resume);
 window.addEventListener('pageshow', resume);
@@ -183,7 +205,7 @@ def menu(row, gen, csrf):
         '<label><input required type="radio" name="choice" value="other"> Other</label>',
         '<label>Your answer<textarea name="other" maxlength="4000"></textarea></label></fieldset>',
         '<button name="action" value="answer">Save answer</button>',
-        '<button name="action" value="dismiss" formnovalidate>Dismiss for this return</button></form></article>'])
+        '<button name="action" value="dismiss" formnovalidate>Dismiss for this return</button><p role="alert"></p></form></article>'])
 
 
 class Page(ThreadingHTTPServer):
@@ -316,6 +338,8 @@ class Handler(BaseHTTPRequestHandler):
             except (UnicodeError, ValueError) as exc:
                 raise PageError(400, "Invalid form.") from exc
             srv.act({k: v[0] for k, v in values.items()})
+            if self.headers.get("Accept") == "application/json":
+                return self.send_content(204, "application/json", "")
             return self.send_content(303, "text/plain", "", Location=srv.prefix)
         raise PageError(404, "Page unavailable.")
 

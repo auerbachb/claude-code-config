@@ -87,6 +87,13 @@ class TestSavedQuestionPage(unittest.TestCase):
         self.assertEqual(self.records("org__second")[0]["answer"], other)
         self.assertNotIn("Which", self.request()[1])
 
+    def test_async_form_returns_without_navigation(self):
+        headers = {"Accept": "application/json"}
+        self.assertEqual(self.request("act", self.form, headers)[0], 204)
+        self.assertEqual(self.request("act", self.form, headers)[0], 409)
+        self.assertEqual(self.records("org__first")[0]["answer"], "Single CSV")
+        self.assertEqual(self.records("org__second"), [])
+
     def test_browser_line_break_at_other_limit(self):
         answer = "x" * 3999 + "\r\n"
         self.assertEqual(self.request("act", dict(self.form, choice="other", other=answer))[0], 303)
