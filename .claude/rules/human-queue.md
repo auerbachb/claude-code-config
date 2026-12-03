@@ -20,7 +20,7 @@ One unlike your default applies while the PR is open; after merge, file an issue
 
 ## Unattended
 
-Armed only by the operator in chat (`unattended.sh on`). Then record each question (`unattended.sh record`), print `question U-<n> recorded for the operator's return`, default or park as above. Hooks enforce this and list them on his return. No `start_session`; use sub-agents. **Pre-leave:** list linked sessions; confirm none waits on the user. Every spawned session or sub-agent brief carries, beside SAFETY/MINDSET:
+Armed only by the operator in chat (`unattended.sh on`). Then record each question (`unattended.sh record`), print `question U-<n> recorded for the operator's return`, default or park as above. On return, the hook offers the [saved-question page](../reference/unattended-mode.md#saved-question-menus) or lists them. No `start_session`; use sub-agents. **Pre-leave:** list linked sessions; confirm none waits on the user. Every spawned session or sub-agent brief carries, beside SAFETY/MINDSET:
 
 ```text
 QUESTIONS: never use a question tool, never wait on the operator; send decisions to the parent by message, take the recommended option, keep working.

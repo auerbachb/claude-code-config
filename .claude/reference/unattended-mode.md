@@ -25,7 +25,7 @@ the task brief. It read only the one-line `MEMORY.md` summary, which still state
 | `~/.claude/unattended/<owner>__<repo>.jsonl` | Append-only per-repo questions file: `question` records (`U-<n>`, question, options, recommended, did, session, source), `update` records (a later `did`), and `answered` / `dismissed` records (issue #2352). Old `listed` watermarks are ignored. |
 | `unattended-question-guard.sh` (PreToolUse, `AskUserQuestion` and `mcp__ccd_session__start_session`) | While unattended: records every question in the call (recommended = first option, the `ask-menu.md` convention), then denies the call with the receipt to print. No menu opens. A `start_session` call is denied with a reason that says to use a sub-agent. Attended: prints nothing. |
 | `question-leak-warn.sh` (Stop) | Accepts `question [U-<n>] recorded for the operator's return` as a receipt. While unattended, its warning points at `unattended.sh record`, never at the question tool. |
-| `unattended-digest.sh` (UserPromptSubmit) | Injects the unresolved questions on the operator's next message (any prompt that is not a wrapped automated event); marks nothing. Issue #2294: also notices an expired window on an automated prompt and returns the operator on his message after one ran out (below). |
+| `unattended-digest.sh` (UserPromptSubmit) | Offers the [saved-question page](#saved-question-menus) once per eligible return, or injects the unresolved questions on the operator's next message; marks nothing. Issue #2294: also notices an expired window on an automated prompt and returns the operator on his message after one ran out (below). |
 | `memory-audit.py --check --strict` | Flags a memory note that marks a decision superseded (`SUPERSEDED`, `superseded by`, `superseded:`, `reversed on <date>`) whose `MEMORY.md` line does not say the decision changed; `--strict` exits 1. `/memory-clean` surfaces it as "Stale index lines". |
 
 ## Declaring it
@@ -181,3 +181,20 @@ lifecycle: `presence-windows.md` §Expiry and return. What changes here:
   outside this repo.
 - **Delivering a parent's answer to a session blocked on its own prompt.** The `QUESTIONS:` block and
   the guard hook remove the blocking prompt instead.
+
+
+## Saved-question menus
+
+From the configuration checkout, start `python3 desk/bin/saved-question-page.py` in a local terminal.
+Leave the service running while using the page; Ctrl-C stops it. No Desk database is required.
+On a daytime operator turn after an absence, one thread links **Open saved questions** when
+presence reads `here`. Daytime is 08:00 inclusive through Desk's configured `eod_time` exclusive
+(default 17:30), America/New_York. A nighttime return may receive the offer on a later daytime turn.
+The return hook, `/back` and `/desk` share the same claim. Use `saved questions` in Desk to reopen a
+lost link. With the service unavailable, the ordinary text digest and typed answers remain available.
+
+Each open U question has its own choices, recommendation first, plus **Other**. Submitting records
+the operator's answer through `unattended.sh answer --by operator` in the question's repository.
+Dismissing the menu for this visit or closing the page leaves the question open. Work continues
+on the recorded default while the page is open. The service binds to loopback; keep its personal
+link on the operator's device.

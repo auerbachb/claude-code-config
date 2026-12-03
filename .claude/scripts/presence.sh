@@ -112,6 +112,7 @@ fmt_time() { date -r "$1" '+%a %H:%M %Z' 2>/dev/null || date -d "@$1" '+%a %H:%M
 # disagree. A LAPSED window is a declared window whose end passed and that the operator has not
 # answered with a message since (return clears it); open-ended windows never lapse.
 LIB_DIR="$HERE/lib"
+. "$LIB_DIR/saved-question-return.bash"
 JQ_DECIDE_INCLUDE='include "presence-decision";'
 
 # The effective state as one JSON object. Never fails: an unreadable file is "unset".
@@ -358,6 +359,13 @@ cmd_set() {
   else
     # Here (or closing) ends any unattended window; set unconditionally, no unlocked read.
     sets+=(--set ".unattended.active=false")
+    if saved_question_return_args; then
+      sets+=("${SAVED_RETURN_ARGS[@]}")
+    else
+      # The operator can still correct a malformed flag. An unverified prior
+      # state cannot establish an absence for a new menu offer.
+      sets+=(--set ".unattended.menu_return=null")
+    fi
   fi
 
   # A pending dialog claim is answered or invalidated by this very write. With a token the
@@ -753,6 +761,7 @@ cmd_return() {
     "${guard[@]}" \
     --set ".presence.until_epoch=null" --set ".presence.machine_on=true" --set ".presence.closing_repo=null" \
     --set ".presence.returned_epoch=$n" --set ".presence.return=$ret" \
+    --set ".unattended.menu_return=$(saved_question_return_id)" \
     --set ".unattended.active=false" >/dev/null 2>&1 || rc=$?
   case "$rc" in
     0) return 0 ;;
