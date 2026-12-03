@@ -16,7 +16,7 @@ Thin restorer for `/pause`. Reads the pause state, prints the board as it is **n
 
 Running this when no pause state exists is a clean no-op: `No parked session found — nothing to resume.`
 
-A machine-wide `/pause --all` writes one record per session into the same `.pauses` map this command already enumerates, so restoring one thread is unchanged and still does not relaunch a live task. `pause-all.sh --list` is the single list of every thread that pause parked.
+A machine-wide `/pause --all` writes one record per session into the same `.pauses` map this command already enumerates, so restoring one thread is unchanged and still does not relaunch a live task. `pause-all.sh --list` is the single list of every thread that pause parked. A repo-wide `/pause` (Issue #2707) writes the same records, one per thread in the repo. This command still restores one thread, its own; `/go-on --repo` is the entry that tells every other parked thread in the repo to run its own restore.
 
 ## Step 0: Resolve helpers
 
@@ -308,6 +308,23 @@ if [[ -z "$EXPLICIT_MARKER" && -n "$SESSION_STATE_SH" ]]; then
         echo "DEGRADED: $_damaged_slot is not a pause record, or holds a malformed record — its records were not consulted; the other pause slots still were" >&2
       done < <(jq -r '.degraded[]?' <<<"$PAUSE_SELECTION")
       PAUSE_RECORDS=$(jq -c '.records' <<<"$PAUSE_SELECTION")
+      # A repo-wide or machine-wide pause writes one record per thread (Issue
+      # #2707). A record another thread still registered on this computer owns
+      # is that thread's to restore: restoring it here would re-arm its watchers
+      # in the wrong session. A thread that has ended keeps the old behaviour.
+      _PA_REGISTRY="${CLAUDE_PAUSE_ALL_DIR:-${HOME:-}/.claude/pause-all}/registry"
+      _OTHERS='[]'
+      while IFS= read -r _owner; do
+        [[ -n "$_owner" ]] || continue
+        [[ "$_owner" == "${CLAUDE_SESSION_ID:-default}" || "$_owner" == "${CLAUDE_CODE_SESSION_ID:-}" ]] && continue
+        [[ -f "$_PA_REGISTRY/${_owner//[^[:alnum:]_.-]/_}.json" ]] || continue
+        _OTHERS=$(jq -c --arg s "$_owner" '. + [$s]' <<<"$_OTHERS")
+      done < <(jq -r '.[] | select(.state_key == "pauses" and ((.record.pause_all_generation // "") != "")) | .session_id' <<<"$PAUSE_RECORDS")
+      if [[ "$_OTHERS" != '[]' ]]; then
+        PAUSE_RECORDS=$(jq -c --argjson skip "$_OTHERS" 'map(select(.session_id as $s | ($skip | index($s)) == null))' <<<"$PAUSE_RECORDS")
+        echo "Left $(jq -r 'length' <<<"$_OTHERS") pause record(s) to the live thread(s) that own them; /go-on --repo tells each to restore its own."
+        RECORDS_SKIPPED_LIVE=true
+      fi
       # `RECORDS_TOTAL` counts only the slots that were READ, so on its own it
       # cannot tell "no records existed" from "a slot was discarded and its
       # records with it". PAUSES_DISCARDED keeps those two apart — only the first
@@ -329,6 +346,10 @@ RECORD_COUNT=$(jq -r 'length' <<<"$PAUSE_RECORDS" 2>/dev/null || echo 0)
 # would otherwise rediscover the retained marker of a board already restored and
 # restore it again. `--marker` never reaches here — it skips the enumeration, so
 # RECORDS_TOTAL is 0 and an explicitly named board is always honoured.
+if [[ "$RECORD_COUNT" -eq 0 && "${RECORDS_SKIPPED_LIVE:-false}" == true ]]; then
+  echo "Nothing of this thread's is parked in $REPO_KEY."
+  exit 0
+fi
 if [[ "$RECORD_COUNT" -eq 0 && "$RECORDS_TOTAL" -gt 0 && "$STATE_UNREADABLE" == false ]]; then
   echo "All $RECORDS_TOTAL pause record(s) for $REPO_KEY are already resumed. Run /pause to park a new session."
   exit 0
