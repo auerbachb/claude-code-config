@@ -165,24 +165,42 @@ check "list: an empty range" "$(printf '%s' "$OUT" | jq -r '.total, (.causes | l
 
 # Weekly preview uses the same grouping and leaves both stores untouched. A second
 # instance of a cause triggers a fix, while a single cause can cross an explicit limit.
+# Pin the Desk calendar for this historical store fixture, regardless of the host day.
+mkdir -p "$TMP/calendar"
+export REAL_TEST_DATE
+REAL_TEST_DATE=$(command -v date)
+cat > "$TMP/calendar/date" <<'DATE'
+#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = +%Y-%m-%d ]; then
+  printf '%s\n' 2026-11-15
+else
+  exec "$REAL_TEST_DATE" "$@"
+fi
+DATE
+chmod +x "$TMP/calendar/date"
+review() { PATH="$TMP/calendar:$PATH" hq stoppage review "$@"; }
 hq stoppage record --thread weekly-private --repo acme/private --cause crash --evidence "private evidence" --at 2026-11-13T09:00:00Z
 hq stoppage resume --thread weekly-private --at 2026-11-13T09:10:00Z
-hq stoppage review --through 2026-11-14 --threshold-hours 3
+review --through 2026-11-14 --threshold-hours 3
 check "weekly private preview exits successfully" "$RC" "0"
 check_contains "weekly review flags the recurring cause" "$OUT" "Review for a fix: crash"
 check_contains "weekly review flags a cause strictly over threshold" "$OUT" "Review for a fix: out_of_work"
-hq stoppage review --through 2026-11-14 --threshold-hours 4 --tick
+review --through 2026-11-14 --threshold-hours 4 --tick
 check "a flagged cause requires a fix before a public tick" "$RC" "1"
 check "refused public tick writes no output" "$OUT" ""
-hq stoppage review --through 2026-11-14 --threshold-hours 4 --tick --fix 'crash=#13'
+review --through 2026-11-14 --threshold-hours 4 --tick --fix 'crash=#13'
 check "public tick contains only allowlisted fields; threshold equality is not flagged" "$RC:$OUT" "0:- [x] 2026-11-08 to 2026-11-14 reviewed · 4 entries · #13"
-hq stoppage review --through 2025-01-07 --tick
+review --tick --fix 'crash=#13'
+check "default ends on the last completed local day" "$RC:$OUT" "0:- [x] 2026-11-08 to 2026-11-14 reviewed · 4 entries · #13"
+review --through 2026-11-15 --tick
+check "current partial day is rejected" "$RC:$OUT" "4:"
+review --through 2025-01-07 --tick
 check "empty seven-day period has a zero-only tick" "$RC:$OUT" "0:- [x] 2025-01-01 to 2025-01-07 reviewed · 0 entries"
-hq stoppage review --through 2025-01-07 --tick --fix 'crash=https://elsewhere.invalid/7'
+review --through 2025-01-07 --tick --fix 'crash=https://elsewhere.invalid/7'
 check "nonlocal fix reference rejected" "$RC:$OUT" "4:"
 mkdir -p "$KEEP"
 printf '%s\n' 'deliberately not a queued operation' > "$KEEP/1111.json"
-hq stoppage review --through 2025-01-07 --tick
+review --through 2025-01-07 --tick
 check "an incomplete local queue prevents a misleading public tick" "$RC:$OUT" "1:"
 check "preview leaves a pending local operation untouched" "$(cat "$KEEP/1111.json")" "deliberately not a queued operation"
 rm -f "$KEEP/1111.json"
