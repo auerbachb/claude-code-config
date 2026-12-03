@@ -27,7 +27,7 @@ MAX_BODY = 64 * 1024
 STYLE = """
 :root{color-scheme:light dark;font:17px/1.5 system-ui,sans-serif}
 body{max-width:48rem;margin:2rem auto;padding:0 1rem}
-article{border-top:1px solid #888;padding:1rem 0}h2{margin:.25rem 0}
+article{border-top:1px solid GrayText;padding:1rem 0}h2{margin:.25rem 0}
 dt{font-weight:600}dd{margin:0 0 .5rem}dd,h2,label{white-space:pre-wrap;overflow-wrap:anywhere}
 fieldset{margin:1rem 0}label{display:block;padding:.25rem}textarea{box-sizing:border-box;width:100%}
 button{font:inherit;margin:.3rem .5rem .3rem 0;padding:.3rem .7rem}
