@@ -94,6 +94,28 @@ sid="coding-4"
 out=$(prompt "the notes for issue #9 are in the doc" "$sid")
 [[ "$out" == "{}" ]] || fail "casual mention advised: $out"
 
+# Expanded /start-issue (issue #2663). The <command-args> wrapper is not a
+# description. Issue 10 is the one that merged, so the wrapped number advises
+# the same issue (no notice) and leaves the one advisory for a later issue.
+sid="coding-expanded"
+"$BOUNDARY" note-merge --session "$sid" --issue 10 >/dev/null
+out=$(prompt $'<command-message>start-issue</command-message>\n<command-name>/start-issue</command-name>\n<command-args>\n10\n</command-args>' "$sid")
+[[ "$out" == "{}" ]] || fail "expanded start-issue 10 must advise the same issue, not new work: $out"
+out=$(prompt $'<command-name>/start-issue</command-name>\n<command-args>#11</command-args>' "$sid")
+notice=$(printf '%s' "$out" | ctx)
+[[ "$notice" == *"A fresh thread would be cheaper — issue #10 already merged. Continuing here."* ]] || fail "expanded start-issue #11 missed the advisory: $notice"
+out=$(prompt $'<command-name>/start-issue</command-name>\n<command-args>12</command-args>' "$sid")
+[[ "$out" == "{}" ]] || fail "expanded advisory repeated: $out"
+
+# An empty wrapper is not new work, so the advisory is still available.
+sid="coding-empty-wrap"
+"$BOUNDARY" note-merge --session "$sid" --issue 10 >/dev/null
+out=$(prompt $'<command-name>/start-issue</command-name>\n<command-args></command-args>' "$sid")
+[[ "$out" == "{}" ]] || fail "empty command-args must not be new work: $out"
+out=$(prompt $'<command-name>/start-issue</command-name>\n<command-args>Add a toggle</command-args>' "$sid")
+notice=$(printf '%s' "$out" | ctx)
+[[ "$notice" == *"issue #10 already merged"* ]] || fail "wrapped description did not advise: $notice"
+
 # Exit 0 on empty input.
 out=$(printf '%s' '{}' | bash "$HOOK")
 [[ $? -eq 0 && "$out" == "{}" ]] || fail "empty payload must exit 0 with {}"

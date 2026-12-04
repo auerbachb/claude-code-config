@@ -185,6 +185,41 @@ for leak in 900 901 902 55 66 67 fff000fff000 other-ac other-gate /other-next ph
   [[ "$state" != *"$leak"* ]] || fail "other repo's or unattributable state leaked ($leak): $out"
 done
 
+# Legacy agents carry .repo instead of .owner_repo (issue #2663). The tag is
+# trimmed and compared lowercase. .owner_repo wins when both are set. A foreign
+# .repo is dropped even when its PR number is tracked only here. A blank tag
+# falls through to that PR rule. A terminal .repo agent stays out.
+cat >"$HOME/.claude/session-state.json" <<'EOF'
+{
+  "repos": {
+    "acme/widget": {
+      "prs": {
+        "7": {"issue": 42}
+      }
+    },
+    "other/thing": {
+      "prs": {}
+    }
+  },
+  "active_agents": {
+    "legacy-repo": {"issue": 42, "phase": "A", "status": "running", "repo": "  Acme/Widget  "},
+    "legacy-done": {"issue": 42, "phase": "A", "status": "complete", "repo": "acme/widget"},
+    "legacy-other": {"issue": 42, "pr": 7, "phase": "B", "status": "running", "repo": "Other/Thing"},
+    "owner-wins": {"issue": 42, "pr": 7, "phase": "A", "status": "running", "owner_repo": "other/thing", "repo": "acme/widget"},
+    "owner-ours": {"issue": 44, "phase": "C", "status": "running", "owner_repo": "acme/widget", "repo": "Other/Thing"},
+    "blank-repo": {"issue": 42, "pr": 7, "phase": "A", "status": "running", "repo": "   "}
+  }
+}
+EOF
+out=$(printf '%s' "$payload" | bash "$HOOK")
+agents=$(slot "Active sub-agents")
+[[ "$agents" == *"legacy-repo issue 42 phase A running"* ]] || fail "legacy .repo agent missing: $agents"
+[[ "$agents" == *"owner-ours issue 44 phase C running"* ]] || fail "owner_repo lost to a conflicting .repo: $agents"
+[[ "$agents" == *"blank-repo issue 42 phase A running"* ]] || fail "blank .repo did not fall through to the PR: $agents"
+[[ "$agents" != *"legacy-done"* ]] || fail "completed .repo agent was listed: $agents"
+[[ "$agents" != *"legacy-other"* ]] || fail "foreign .repo was kept because its PR is local: $agents"
+[[ "$agents" != *"owner-wins"* ]] || fail ".repo was preferred over .owner_repo: $agents"
+
 # No resolvable origin: no state is read, every state slot is unknown.
 norepo="$TMP/norepo"
 mkdir -p "$norepo"

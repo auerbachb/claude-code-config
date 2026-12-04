@@ -49,6 +49,8 @@
 # Bash 3.2 compatible (macOS).
 
 set -euo pipefail
+# Command substitutions and background calls inherit an EXIT trap on bash 4+.
+trap - EXIT
 
 # Best-effort usage telemetry — must never change this script's exit contract
 # (issue #1430); stderr muted BEFORE the append per issue #1406's ordering.
@@ -100,25 +102,192 @@ require_jq() {
   command -v jq >/dev/null 2>&1
 }
 
+# 0 when both identities are comparable and different. A Linux tick value
+# (t:) is not comparable with a wall-clock epoch (e: or a bare number left
+# by an older lock). A format change must not mark a live owner stale.
+_is_identity() {
+  [[ "$1" =~ ^[0-9]+$ || "$1" =~ ^[te]:[0-9]+$ ]]
+}
+
+_identity_mismatch() {
+  local recorded="$1" live="$2"
+  if [[ "$recorded" == t:* && "$live" == t:* ]]; then
+    [[ "${recorded#t:}" != "${live#t:}" ]]
+    return
+  fi
+  if [[ "$recorded" == e:* && "$live" == e:* ]]; then
+    [[ "${recorded#e:}" != "${live#e:}" ]]
+    return
+  fi
+  if [[ "$recorded" =~ ^[0-9]+$ && "$live" =~ ^[0-9]+$ ]]; then
+    [[ "$recorded" != "$live" ]]
+    return
+  fi
+  if [[ "$recorded" =~ ^[0-9]+$ && "$live" == e:* ]]; then
+    [[ "$recorded" != "${live#e:}" ]]
+    return
+  fi
+  if [[ "$recorded" == e:* && "$live" =~ ^[0-9]+$ ]]; then
+    [[ "${recorded#e:}" != "$live" ]]
+    return
+  fi
+  return 1
+}
+
+# Process identity, or empty when it cannot be proven.
+# Linux stores start ticks from /proc/pid/stat field 22 (t:). Those ticks are
+# counted from boot, so a wall-clock step does not change them. Elsewhere ps
+# lstart is an epoch (e:). A missing answer never steals a lock.
+proc_start_epoch() {
+  local pid="$1" rest ticks epoch
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+  if [[ -r "/proc/$pid/stat" ]]; then
+    rest=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null || true)
+    ticks=$(printf '%s\n' "$rest" | awk '{print $20}' 2>/dev/null || true)
+    if [[ "$ticks" =~ ^[0-9]+$ ]]; then
+      printf 't:%s\n' "$ticks"
+    fi
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    epoch=$(python3 -c '
+import datetime, subprocess, sys
+pid = sys.argv[1]
+try:
+    raw = subprocess.check_output(["ps", "-o", "lstart=", "-p", pid], stderr=subprocess.DEVNULL)
+except Exception:
+    raise SystemExit(0)
+text = " ".join(raw.decode("utf-8", "replace").split())
+try:
+    dt = datetime.datetime.strptime(text, "%a %b %d %H:%M:%S %Y")
+except ValueError:
+    raise SystemExit(0)
+sys.stdout.write(str(int(dt.timestamp())))
+' "$pid" 2>/dev/null || true)
+    if [[ "$epoch" =~ ^[0-9]+$ ]]; then
+      printf 'e:%s\n' "$epoch"
+    fi
+  fi
+  return 0
+}
+
+lock_mtime() {
+  local dir="$1" mtime
+  mtime=$(stat -c %Y "$dir" 2>/dev/null || stat -f %m "$dir" 2>/dev/null || true)
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$mtime"
+}
+
+lock_pid() {
+  local lock="$1" pid
+  pid=$(sed -n '1p' "$lock/pid" 2>/dev/null || true)
+  pid=${pid//$'\r'/}
+  printf '%s\n' "$pid"
+}
+
+# 0 when the directory should be removed. A dead PID is removed immediately.
+# No readable PID is stale once the directory is five seconds old, so a crash
+# between mkdir and the pid write cannot wedge the session. One second is not
+# enough: directory mtimes are whole seconds, so a lock a fraction of a second
+# old can already look a second old (issue #2663). A live PID whose recorded
+# start identity disagrees with the process has been reused. A live Linux PID
+# with no comparable identity is kept: start ticks are not a wall clock.
+lock_is_stale() {
+  local lock="$1" pid start live now mtime age
+  pid=$(lock_pid "$lock")
+  start=$(sed -n '2p' "$lock/pid" 2>/dev/null || true)
+  start=${start//$'\r'/}
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    mtime=$(lock_mtime "$lock" || true)
+    now=$(date +%s 2>/dev/null || true)
+    if [[ "$mtime" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]]; then
+      age=$((now - mtime))
+      # Both timestamps truncate fractional seconds. Six ticks are needed
+      # to establish that at least five full seconds have elapsed.
+      [[ "$age" -gt 5 ]] && return 0
+    fi
+    return 1
+  fi
+  live=$(proc_start_epoch "$pid" || true)
+  if _is_identity "$live"; then
+    if _is_identity "$start"; then
+      _identity_mismatch "$start" "$live" && return 0
+    elif [[ "$live" == t:* ]]; then
+      return 1
+    else
+      live="${live#e:}"
+      mtime=$(lock_mtime "$lock" || true)
+      if [[ "$mtime" =~ ^[0-9]+$ && "$live" =~ ^[0-9]+$ && "$live" -gt "$mtime" ]]; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
+# A permanent kernel-lock inode serializes new writers, including the stale
+# directory check/removal. The kernel releases ownership on exit or crash.
+# FD 9 was opened by this shell, so the helper locks the same open file
+# description and the parent keeps it until after its EXIT trap.
+take_kernel_lock() {
+  if command -v flock >/dev/null 2>&1; then
+    flock -x -w 7 9
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -e 'open(my $fd, ">&", 9) or exit 1; alarm 7; flock($fd, LOCK_EX) or exit 1'
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import fcntl, signal; signal.alarm(7); fcntl.flock(9, fcntl.LOCK_EX)'
+  else
+    return 125
+  fi
+}
+
+# While holding the kernel lock, honor an existing live legacy reclaimer.
+# The public mkdir/pid remains visible to older, already-running callers.
+reclaim_stale() {
+  local lock="$1" gate="${1}.reclaim"
+  [[ "$KERNEL_LOCKED" -eq 1 ]] || return 1
+  if [[ -d "$gate" ]]; then
+    lock_is_stale "$gate" || return 1
+    rm -rf "$gate" 2>/dev/null || return 1
+  fi
+  if lock_is_stale "$lock"; then
+    rm -rf "$lock" 2>/dev/null || return 1
+  fi
+}
+
 # Read-modify-write under a mkdir lock. Prints the file path on stdout.
 # Returns 1 when the directory or the lock cannot be taken.
 acquire() {
-  local root="$1" sid="$2" lock i
-  mkdir -p "$root" 2>/dev/null || return 1
-  chmod 700 "$root" 2>/dev/null || true
+  # This function runs in a command substitution. Drop an inherited EXIT trap
+  # before any return so a parent trap cannot run in this subshell.
+  trap - EXIT
+  local root="$1" sid="$2" lock i start
   lock="$root/.lock-$sid"
+  # The start time does not depend on the lock. Computing it before mkdir
+  # keeps the gap between the winning mkdir and the pid write to one printf.
+  start=$(proc_start_epoch "$$" || true)
   i=0
   while ! mkdir "$lock" 2>/dev/null; do
-    owner=$(cat "$lock/pid" 2>/dev/null || true)
-    if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
-      rm -rf "$lock" 2>/dev/null || true
-      continue
+    if lock_is_stale "$lock"; then
+      reclaim_stale "$lock" || true
+      if [[ ! -d "$lock" ]]; then
+        continue
+      fi
     fi
     i=$((i + 1))
-    [[ "$i" -gt 40 ]] && return 1
+    # 0.05s * 120 is past the five-second pidless threshold, so one call
+    # still recovers a lock whose owner died before writing a pid.
+    if [[ "$i" -gt 120 ]]; then
+      return 1
+    fi
     sleep 0.05
   done
-  printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
+  # Publish ownership before using the session state. A failed pid write
+  # leaves a recoverable empty directory and never starts an unowned write.
+  printf '%s\n%s\n' "$$" "$start" >"$lock/pid" 2>/dev/null || return 1
   printf '%s\n' "$root/$sid.json"
 }
 
@@ -232,8 +401,23 @@ esac
 require_jq || exit 0
 
 ROOT="$(state_root)" || exit 0
+mkdir -p "$ROOT" 2>/dev/null || exit 0
+chmod 700 "$ROOT" 2>/dev/null || true
+umask 077
+exec 9>>"$ROOT/.txn-$SESSION" || exit 0
+KERNEL_LOCKED=0
+if take_kernel_lock; then
+  KERNEL_LOCKED=1
+else
+  # A minimal shell without a kernel-lock frontend can still acquire a
+  # fresh mkdir lock. It cannot reclaim an existing owner's directory.
+  [[ "$?" -eq 125 ]] || exit 0
+fi
 PATH_OUT="$(acquire "$ROOT" "$SESSION")" || exit 0
-trap 'release_lock "$ROOT" "$SESSION"' EXIT
+# Only the acquiring shell may clean up. The mkdir-only fallback relies on
+# this ownership throughout all read and write command substitutions.
+LOCK_SHELL_DEPTH=$BASH_SUBSHELL
+trap 'if [[ "$BASH_SUBSHELL" == "$LOCK_SHELL_DEPTH" ]]; then release_lock "$ROOT" "$SESSION"; fi' EXIT
 
 CURRENT="$(read_state "$PATH_OUT")"
 
