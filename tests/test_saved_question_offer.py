@@ -101,6 +101,26 @@ class ReturnOffers(unittest.TestCase):
         self.assertNotIn(self.url, self.prompt("later", "Another message"))
         self.assertEqual(self.command(SCRIPTS / "unattended.sh", "pending", "--repo", "example/test").stdout.strip(), "1")
 
+    def test_held_defaults_wait_for_boundary_and_partial_reads_fall_back(self):
+        self.presence("away")
+        self.presence("here")
+        window = json.loads(self.state.read_text())["presence"]["here_window"]
+        path = self.dir / "example__test.jsonl"
+        record = json.loads(path.read_text())
+        record["held_here"] = window
+        path.write_text(json.dumps(record) + "\n")
+        self.assertEqual(self.command(HELPER, "offer", "--session", "desk").returncode, 1)
+        self.assertEqual(self.prompt("chat", "hello"), "")
+        self.presence("here")
+        self.assertIn(self.url, self.prompt("chat", "hello"))
+        # Even after an offer was claimed, a broken repository must cause
+        # the hook to retain readable questions and disclose the partial list.
+        (self.dir / "example__broken.jsonl").symlink_to(self.dir / "missing")
+        self.assertEqual(self.command(HELPER, "offer", "--session", "chat").returncode, 1)
+        result = self.prompt("chat", "hello")
+        self.assertIn("Which interval?", result)
+        self.assertIn("Some saved questions could not be read", result)
+
     def test_daylight_end_policy_unknown_state_and_unavailable_service(self):
         self.presence("away")
         self.presence("here")

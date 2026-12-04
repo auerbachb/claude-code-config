@@ -87,6 +87,26 @@ class TestSavedQuestionPage(unittest.TestCase):
         self.assertEqual(self.records("org__second")[0]["answer"], other)
         self.assertNotIn("Which", self.request()[1])
 
+    def test_current_here_default_is_hidden_and_cannot_be_answered(self):
+        state = self.directory / ".claude/session-state.json"
+        state.parent.mkdir()
+        presence = {"state": "here", "declared_epoch": 100, "here_window": "here-a"}
+        state.write_text(json.dumps({"presence": presence}))
+        path = self.directory / "org__first.jsonl"
+        row = json.loads(path.read_text())
+        row["held_here"] = "here-a"
+        path.write_text(json.dumps(row) + "\n")
+        status, body, _ = self.request()
+        self.assertEqual(status, 200)
+        self.assertNotIn("Which &lt;format", body)
+        self.assertIn("Legacy question", body)
+        self.assertNotEqual(self.request("act", self.form)[0], 303)
+        self.assertEqual(self.records("org__first"), [])
+        presence["here_window"] = "here-b"
+        state.write_text(json.dumps({"presence": presence}))
+        self.assertIn("Which &lt;format", self.request()[1])
+        self.assertEqual(self.request("act", self.form)[0], 303)
+
     def test_async_form_returns_without_navigation(self):
         headers = {"Accept": "application/json"}
         self.assertEqual(self.request("act", self.form, headers)[0], 204)

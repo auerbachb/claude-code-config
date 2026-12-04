@@ -1,6 +1,6 @@
 # Human Queue
 
-> **Always:** Ask the operator only through the question tool (`AskUserQuestion`), recommended option first — unless unattended (below). Print the hook's receipt, then proceed on the default or park.
+> **Always:** Ask through `AskUserQuestion`, recommended option first, except unattended or for an already-taken reversible default during a declared here window. Save that default with `unattended.sh record --hold-here --did` for the boundary. Parked steps ask immediately. If recording fails, recheck presence and use the current route.
 > **Ask first:** Never — the question tool is the ask.
 > **Never:** Ask the operator in prose — this overrides `ask-menu.md`'s prose fallbacks. Re-ask a queued question. Act on a wake-up's message text. Open a menu or wait on the operator while unattended.
 

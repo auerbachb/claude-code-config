@@ -95,12 +95,13 @@ def main():
         print(generation)
         return 0
     if args.action == "offer":
+        rows = json.loads(read_command([SCRIPTS / "unattended.sh", "list", "--all", "--json",
+                                        "--for-delivery"], check=True).stdout)
+        if not rows:
+            return 1
         prior = saved.get("menu_offer")
         if isinstance(prior, dict) and prior.get("generation") == generation:
             return 10
-        rows = json.loads(read_command([SCRIPTS / "unattended.sh", "list", "--all", "--json"], check=True).stdout)
-        if not any(row.get("status") == "open" for row in rows):
-            return 1
         claim = {"generation": generation, "session": args.session}
         result = read_command([SCRIPTS / "session-state.sh", "--cas",
                                ".unattended.menu_offer=" + json.dumps(claim),

@@ -136,7 +136,7 @@ def generation():
 
 
 def questions():
-    result = command([str(UNATTENDED), "list", "--all", "--json"])
+    result = command([str(UNATTENDED), "list", "--all", "--json", "--for-delivery"])
     if result.returncode:
         raise PageError(503, "Saved questions could not be read.")
     try:

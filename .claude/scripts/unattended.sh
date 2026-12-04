@@ -30,7 +30,7 @@
 #   unattended.sh window-ended                   exit 0 when a declared window has ended, else 1
 #   unattended.sh record --question TEXT --now TEXT --change TEXT --why TEXT --risk TEXT
 #                        [--links TEXT] [--recommended TEXT] [--options 'A|B|C'] [--did TEXT]
-#                        [--session ID] [--source agent|hook] [--cwd DIR | --repo KEY]
+#                        [--hold-here] [--session ID] [--source agent|hook] [--cwd DIR | --repo KEY]
 #                                                prints the new id, U-<n>. Issue #2598: the operator reads
 #                                                this days later with the thread forgotten, so it is
 #                                                written in plain words: --now what happens today,
@@ -60,6 +60,8 @@
 #   unattended.sh digest [--cwd DIR | --repo KEY]    every unresolved question, one per item. A pure read:
 #                                                it takes no lock and appends nothing. `--mark` is accepted
 #                                                and does nothing (kept for callers that still pass it)
+#   unattended.sh digest --boundary-defaults      ended here-window defaults across repositories
+#   unattended.sh digest --with-boundaries       current repo plus ended here defaults from other repos
 #   unattended.sh digest --all                   the same for EVERY repo's file, each block labelled with
 #                                                its repo key (the operator is one person and may come
 #                                                back in any thread; issue #2294)
@@ -70,6 +72,7 @@
 #   unattended.sh seen --session ID --from PATH  (hooks) record the ids PATH names as shown in full to ID
 #   unattended.sh list [--all]                   EVERY recorded question regardless of what was shown, with
 #                                                its status (open | answered | dismissed); --all spans repos
+#   unattended.sh list [--all] --json --for-delivery  open questions whose current here hold has ended
 #   unattended.sh list [--all] --json            the same as ONE JSON array, each question with its `repo` key
 #                                                ([] when none); an unreadable file exits 1, printing nothing
 #   unattended.sh --help
@@ -296,7 +299,7 @@ seen_ids() { # FILEKEY SID KEY
 }
 # --- subcommands ------------------------------------------------------------
 cmd_on() {
-  local until="" dur="12h" n open=0 given=0
+  local until="" dur="12h" n open=0 given=0 prior=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --for) [ $# -ge 2 ] || die_usage "--for needs a value"; dur="$2"; given=$((given + 1)); shift 2 ;;
@@ -306,6 +309,7 @@ cmd_on() {
     esac
   done
   [ "$open" -eq 0 ] || [ "$given" -le 1 ] || die_usage "--open-ended cannot be combined with --for or --until-epoch"
+  if [ -d "$Q_DIR" ]; then prior=$(here_window | "$JQ" -r '. // empty') || prior=""; fi
   n=$(now)
   if [ "$open" -eq 1 ]; then
     # No end: the flag stays on until `off`. A null until_epoch is "never ends" to
@@ -314,6 +318,7 @@ cmd_on() {
       --set ".unattended.until_epoch=null" >/dev/null || { printf 'unattended.sh: state write failed\n' >&2; return 1; }
     printf 'unattended: on until you say otherwise\n'
     printf 'pre-leave check: list linked sessions and confirm none is waiting on the user; say so.\n'
+    [ -z "$prior" ] || cmd_digest --ended-here "$prior" || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
     return 0
   fi
   if [ -z "$until" ]; then
@@ -331,6 +336,7 @@ cmd_on() {
   printf 'unattended: on until %s (epoch %s)\n' "$(fmt_time "$until")" "$until"
   printf 'pre-leave check: list linked sessions and confirm none is waiting on the user; say so.\n'
   printf 'window-end watch (persistent Monitor): until [ "$(date +%%s)" -ge %s ]; do sleep 60; done; echo "presence window ended: run %s expire and follow what it prints"\n' "$until" "$(printf '%q' "$PRESENCE_SH")"
+  [ -z "$prior" ] || cmd_digest --ended-here "$prior" || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
 }
 
 cmd_off() {
@@ -453,11 +459,20 @@ check_question_fields() { # required|optional NOW CHANGE WHY RISK
   done
 }
 
+# Return the live declaration identity or JSON null. Identical same-second
+# windows have independent IDs. Legacy declarations use the status fallback.
+here_window() {
+  local snapshot
+  snapshot=$("$PRESENCE_SH" status --strict --json) || return 1
+  printf '%s' "$snapshot" | "$JQ" -c '.here_window // null'
+}
+
 cmd_record() {
   local q="" ctx="" rec="" opts="" did="" sid="" src="agent" f n id rc
-  local fnow="" fchange="" fwhy="" frisk="" flinks=""
+  local fnow="" fchange="" fwhy="" frisk="" flinks="" hold=0 window=null
   while [ $# -gt 0 ]; do
     case "$1" in
+      --hold-here) hold=1; shift ;;
       --question) q="${2-}"; shift 2 || die_usage "--question needs a value" ;;
       --recommended) rec="${2-}"; shift 2 || die_usage "--recommended needs a value" ;;
       --options) opts="${2-}"; shift 2 || die_usage "--options needs a value" ;;
@@ -482,6 +497,13 @@ cmd_record() {
     [ -z "$did" ] || require_plain --did "$did"
     [ -z "$ctx" ] || context_ok "$ctx" || die_usage "--context is too thin: at least a sentence (30 letters) of plain background, not just an id or a ref"
   fi
+  if [ "$hold" -eq 1 ]; then
+    [ "$src" = agent ] && [ -n "$did" ] || die_usage "--hold-here needs an agent's already-taken reversible --did"
+    window=$(here_window) && [ -n "$window" ] || {
+      printf 'unattended.sh: cannot verify the here window; question was not saved\n' >&2; return 1; }
+    [ "$window" != null ] || {
+      printf 'unattended.sh: here window ended; use current question routing\n' >&2; return 10; }
+  fi
   f=$(q_file)
   mkdir -p "$Q_DIR" 2>/dev/null || { printf 'unattended.sh: cannot create %s\n' "$Q_DIR" >&2; return 1; }
   lock "$f" || { printf 'unattended.sh: questions file is locked\n' >&2; return 1; }
@@ -493,7 +515,7 @@ cmd_record() {
   local json
   json=$("$JQ" -cn --arg id "$id" --arg q "$q" --arg c "$ctx" --arg r "$rec" --arg o "$opts" --arg d "$did" \
     --arg fn "$fnow" --arg fc "$fchange" --arg fw "$fwhy" --arg fr "$frisk" --arg fl "$flinks" \
-    --arg s "$sid" --arg src "$src" --argjson at "$(now)" '
+    --arg s "$sid" --arg src "$src" --argjson at "$(now)" --argjson window "$window" '
     {type: "question", id: $id, at: $at, question: $q,
      context: (if $c == "" then null else $c end),
      now: (if $fn == "" then null else $fn end), change: (if $fc == "" then null else $fc end),
@@ -502,7 +524,8 @@ cmd_record() {
      options: ($o | if . == "" then [] else split("|") end),
      recommended: (if $r == "" then null else $r end),
      did: (if $d == "" then null else $d end),
-     session: (if $s == "" then null else $s end), source: $src}') || rc=1
+     session: (if $s == "" then null else $s end), source: $src}
+      + (if $window == null then {} else {held_here: $window} end)') || rc=1
   # jq's exit status, not just its output: a killed jq can leave partial JSON.
   [ "$rc" -eq 0 ] && { append "$f" "$json" || rc=1; }
   unlock
@@ -562,12 +585,16 @@ cmd_pending() {
 # header so a multi-repo list says whose questions they are. With a usable SID, the questions that
 # session was already shown in full during this return become one summary line; SHOWN (a path, or
 # empty) receives the ids rendered in full, for `seen` to record once the list was emitted.
-digest_file() { # FILE LABEL SID SHOWN
-  local f="$1" label="$2" sid="$3" shown="$4" p count fkey rkey seenj split nnew nold oldids out text sum rk noun
+digest_file() { # FILE LABEL SID SHOWN MODE CURRENT_WINDOW
+  local f="$1" label="$2" sid="$3" shown="$4" p count fkey rkey seenj split nnew nold oldids out text sum rk noun heading
+  local mode="$5" current="$6" ended="$7"
   [ -f "$f" ] || return 0
   # An unreadable file is an error, never "nothing to list".
   p=$(unresolved_json "$f") && [ -n "$p" ] ||
     { printf 'unattended.sh: cannot read the questions file\n' >&2; return 1; }
+  p=$(printf '%s' "$p" | "$JQ" -c --arg mode "$mode" --arg ended "$ended" --argjson current "$current" '
+    map(select(if .held_here == null then $mode != "boundary" else $current != "unknown" and .held_here != $current and
+        ($ended == "" or .held_here == $ended) end))') || return 1
   count=$(printf '%s' "$p" | "$JQ" -r 'length')
   [ "${count:-0}" -gt 0 ] || return 0
   fkey=$(basename "$f" .jsonl)
@@ -593,9 +620,13 @@ digest_file() { # FILE LABEL SID SHOWN
         + "\n   Meanwhile: \($q.did // "not recorded; see the thread")"
         + (if $q.links then "\n   Links: \($q.links)" else "" end)') || out=""
     [ -n "$out" ] || { printf 'unattended.sh: could not render the list\n' >&2; return 1; }
-    text=$(printf '%sQuestions recorded while you were away (%s):\n%s' "${label:+[$label] }" "$nnew" "$out")
+    heading="Questions recorded while you were away"
+    if printf '%s' "$split" | "$JQ" -e 'any(.new[]; .held_here != null)' >/dev/null; then
+      heading="Saved questions and decisions"
+    fi
+    text=$(printf '%s%s (%s):\n%s' "${label:+[$label] }" "$heading" "$nnew" "$out")
   fi
-  if [ "$nold" -gt 0 ]; then
+  if [ "$nold" -gt 0 ] && [ "$mode" != boundary ]; then
     oldids=$(printf '%s' "$split" | "$JQ" -r '.old | join(", ")')
     rk="${label:-$(repo_key)}"
     if [ "$nold" -eq 1 ]; then noun="saved question"; else noun="saved questions"; fi
@@ -605,6 +636,7 @@ digest_file() { # FILE LABEL SID SHOWN
 
 }$sum"
   fi
+  [ -n "$text" ] || return 0
   printf '%s\n' "$text" || { printf 'unattended.sh: could not render the list\n' >&2; return 1; }
   # The ids shown in full, for `seen`. Best effort: a failure only means a repeat next time.
   if [ -n "$shown" ] && [ -n "$sid" ] && [ "$nnew" -gt 0 ]; then
@@ -614,28 +646,57 @@ digest_file() { # FILE LABEL SID SHOWN
 }
 
 cmd_digest() {
-  local all=0 rc=0 f key sid="" shown=""
+  local rc=0 f key sid="" shown="" scope=local mode local_file="" window=null ended=""
+  local probe window_read=0 files
   while [ $# -gt 0 ]; do
     case "$1" in
       --mark) shift ;;   # deprecated no-op (issue #2352): listing never marks anything
-      --all) all=1; shift ;;
+      --all) scope=all; shift ;;
+      --ended-here) [ -n "${2:-}" ] || die_usage "--ended-here needs a declaration identity"
+                    ended="$2"; scope=boundary; shift 2 ;;
+      --boundary-defaults) scope=boundary; shift ;;
+      --with-boundaries) scope=mixed; shift ;;
       --session) [ $# -ge 2 ] || die_usage "--session needs a value"; sid="$2"; shift 2 ;;
       --shown-file) [ $# -ge 2 ] || die_usage "--shown-file needs a value"; shown="$2"; shift 2 ;;
       *) die_usage "unknown argument to digest: $1" ;;
     esac
   done
   [ -z "$shown" ] || : >"$shown" 2>/dev/null || shown=""
-  if [ "$all" -eq 1 ]; then
-    [ -d "$Q_DIR" ] || return 0
-    for f in "$Q_DIR"/*.jsonl; do
-      [ -f "$f" ] || continue
-      key=$(basename "$f" .jsonl)
-      key="${key/__//}"
-      digest_file "$f" "$key" "$sid" "$shown" || rc=1
-    done
-    return "$rc"
+  if [ ! -d "$Q_DIR" ]; then
+    [ ! -e "$Q_DIR" ] && [ ! -L "$Q_DIR" ]; return
   fi
-  digest_file "$(q_file)" "" "$sid" "$shown"
+  [ -r "$Q_DIR" ] && [ -x "$Q_DIR" ] || return 1
+  case "$scope" in
+    local) local_file=$(q_file); files=("$local_file") ;;
+    mixed) local_file=$(q_file); files=("$Q_DIR"/*.jsonl) ;;
+    *) files=("$Q_DIR"/*.jsonl) ;;
+  esac
+  for f in "${files[@]}"; do
+    if [ ! -f "$f" ]; then
+      if [ -e "$f" ] || [ -L "$f" ]; then rc=1; fi
+      continue
+    fi
+    mode=all
+    key=$(basename "$f" .jsonl)
+    key="${key/__//}"
+    if [ "$f" = "$local_file" ]; then key=""
+    elif [ "$scope" != all ]; then mode=boundary
+    fi
+    # grep 1 means no held rows. An I/O failure leaves this repo unknown;
+    # still render every readable repo and return partial-failure status.
+    probe=0
+    grep -qF '"held_here":' "$f" 2>/dev/null || probe=$?
+    case "$probe" in
+      0) if [ "$window_read" -eq 0 ]; then
+           window_read=1
+           if ! window=$(here_window) || [ -z "$window" ]; then window='"unknown"'; rc=1; fi
+         fi ;;
+      1) [ "$mode" != boundary ] || continue ;;
+      *) rc=1; continue ;;
+    esac
+    digest_file "$f" "$key" "$sid" "$shown" "$mode" "$window" "$ended" || rc=1
+  done
+  return "$rc"
 }
 
 # Record, after a hook emitted its list, which ids this session was shown in full.
@@ -751,13 +812,16 @@ list_file() { # FILE LABEL
 }
 
 # --json (issue #2541, /back): one array over the chosen files, each question labelled with its repo key.
-list_json() { # ALL
-  local f key a acc='[]'
+list_json() { # ALL FOR_DELIVERY
+  local f key a current acc='[]'
   if [ "$1" -eq 1 ]; then
     [ -d "$Q_DIR" ] || { printf '[]\n'; return 0; }
     [ -r "$Q_DIR" ] && [ -x "$Q_DIR" ] || { printf 'unattended.sh: cannot read %s\n' "$Q_DIR" >&2; return 1; }
     for f in "$Q_DIR"/*.jsonl; do
-      [ -f "$f" ] || continue
+      if [ ! -f "$f" ]; then
+        if [ -e "$f" ] || [ -L "$f" ]; then printf 'unattended.sh: cannot read %s\n' "$f" >&2; return 1; fi
+        continue
+      fi
       key=$(basename "$f" .jsonl); key="${key/__//}"
       a=$(all_json "$f") && [ -n "$a" ] || { printf 'unattended.sh: cannot read %s\n' "$f" >&2; return 1; }
       acc=$(printf '%s\n%s' "$acc" "$a" | "$JQ" -cs --arg k "$key" '.[0] + [.[1][] | . + {repo: $k}]') || return 1
@@ -767,19 +831,30 @@ list_json() { # ALL
     a=$(all_json "$f") && [ -n "$a" ] || { printf 'unattended.sh: cannot read the questions file\n' >&2; return 1; }
     acc=$(printf '%s' "$a" | "$JQ" -c --arg k "$key" '[.[] | . + {repo: $k}]') || return 1
   fi
+  # The Desk offer, page render and answer validation use this same view.
+  # Keep the ordinary list unchanged for explicit history and audit reads.
+  if [ "$2" -eq 1 ]; then
+    acc=$("$JQ" -ce 'map(select(.status == "open"))' <<< "$acc") || return 1
+    if "$JQ" -e 'any(.[]; .held_here != null)' <<< "$acc" >/dev/null; then
+      current=$(here_window) && [ -n "$current" ] || return 1
+      acc=$("$JQ" -ce --argjson current "$current"         'map(select(.held_here == null or .held_here != $current))' <<< "$acc") || return 1
+    fi
+  fi
   printf '%s\n' "$acc"
 }
 
 cmd_list() {
-  local all=0 json=0 rc=0 f key
+  local all=0 json=0 delivery=0 rc=0 f key
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=1; shift ;;
       --json) json=1; shift ;;
+      --for-delivery) delivery=1; shift ;;
       *) die_usage "unknown argument to list: $1" ;;
     esac
   done
-  if [ "$json" -eq 1 ]; then list_json "$all"; return; fi
+  if [ "$json" -eq 1 ]; then list_json "$all" "$delivery"; return; fi
+  [ "$delivery" -eq 0 ] || die_usage "--for-delivery requires --json"
   if [ "$all" -eq 1 ]; then
     [ -d "$Q_DIR" ] || return 0
     for f in "$Q_DIR"/*.jsonl; do

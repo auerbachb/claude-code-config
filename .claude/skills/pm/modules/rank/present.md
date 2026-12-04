@@ -24,12 +24,13 @@ Then display a short list of the top 3–5 backlog issues (unassigned / up for p
 Resolve `shared:ownership` when the initial selection reaches its read-only ownership sweep. Reuse that procedure for the required launch recheck.
 <!-- pm-routing:end -->
 **Select the initial batch and standing queue from the same ranking.** After
-the pause and scope checks below, walk the retained ranking in operator-first order (1B.4c). Apply the
-existing 3.1 inline criteria, dependency, park and scope filters, then run the
-1B.5 read-only ownership sweep until twice `LIMIT` candidates clear or the
-ranking is exhausted.
-Build `PM_INLINE_RANKED` as a JSON array of their issue-number strings, best
-first. Preserve the prompt/decomposition paths for candidates encountered
+the pause and scope checks below, walk the retained ranking in operator-first order (1B.4c).
+Apply the existing 3.1 inline, dependency, park, scope and read-only ownership checks.
+With no presence declared, keep the existing sweep of twice `LIMIT` and the same issue order.
+During a window, apply [presence selection](../../../../reference/presence-windows.md#selecting-work)
+before truncating: include lower-ranked scoped alternatives and pass the ready issue-number strings
+as `PM_INLINE_RANKED`. Keep deferred issues available for a later evaluation.
+Preserve the prompt/decomposition paths for candidates encountered
 before the batch fills. The standing picks are a plan only. They do not enter
 the `/subagent` launch set or acquire claims.
 
