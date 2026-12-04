@@ -1,18 +1,8 @@
 # Skill-First Reflex
 
-> **Always:** Before hand-rolling any multi-step task, scan the in-context skill catalog for a match. Invoke matched skills via the Skill tool — never reimplement one from memory (only Skill-tool calls reach the usage log).
-> **Ask first:** Borderline matches — one line ("this looks like /go-on — run it?"), then follow the user's answer.
-> **Never:** Mention skills when nothing matches (precision over recall). Auto-invoke an authorization-carrying skill (`/merge`, `/wrap`, `/pr-monitor-and-manage`) unless the user explicitly asked for that outcome.
-
-## Confidence ladder
-
-| Match | Behavior |
-|-------|----------|
-| Clear — the request is a skill's core job | Invoke via the Skill tool immediately |
-| Borderline — overlaps, fit uncertain | One-line suggestion; proceed per the answer, no long detour |
-| None | No skill mention at all |
-
-"Clear" means the skill's description names the requested task.
+> **Always:** Before hand-rolling a multi-step task, scan the in-context catalog. If a skill's description names the requested task, invoke it immediately via the Skill tool. Only Skill-tool calls reach the usage log.
+> **Ask first:** For a borderline match, ask once (“This looks like /go-on — run it?”) and follow the answer.
+> **Never:** Mention unmatched skills or infer authorization for `/merge`, `/wrap` or `/pr-monitor-and-manage` from a skill match. Follow the user’s explicit request or the standing merge authorization in `CLAUDE.md`.
 
 ## Reaching Subagents
 
