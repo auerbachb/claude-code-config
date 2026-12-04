@@ -134,6 +134,8 @@ These apply to Step 0 and to every module the lane reads.
 
 ## Step 0: Classify the stoppage (universal resume)
 
+On the operator's live return, run the [machine runner clear](../../reference/runner-downtime.md#return) before any empty-board, no-work or receipt exit. Automated invocations and read-only routes skip it. Continue the normal resume even when clearing needs a retry.
+
 Every stoppage leaves evidence. Read it, decide which class this is, and continue from the right place — the user never names the stoppage class. `/pause-resume` and `/end-resume` keep working and still own their restores; this step **routes into them** rather than reimplementing them (the "delegation, not reimplementation" rule in `/pause-resume` §Safety).
 
 Evidence sources, the precedence table, the newest-wins tie-break, and the degradation contract: `.claude/reference/universal-resume.md`.

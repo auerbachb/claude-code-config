@@ -51,6 +51,8 @@ selection in the presence dialog this skill just opened (`--by operator-dialog`,
 reply are answers to a question you asked, so store them. Never store an answer to a dialog this
 thread did not open with a valid token.
 
+An ordinary `/afk` or presence declaration leaves CI runners alone. If the operator explicitly says this Mac's runners are going down now, follow [the live runner signal](../../reference/runner-downtime.md#pause) with an eight-second delivery budget after input. A scheduled departure alone does not send it.
+
 ## Reading it (any thread, one call)
 
 `"$PRESENCE_SH" status` prints one line (`here, until Fri 15:27 EST (118m left) [presence]`);

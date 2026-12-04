@@ -9,7 +9,7 @@ triggers:
   - shutting down
   - pause everything
   - pause all
-argument-hint: "[N] [--repo | --this-thread | --all] (bare /pause asks which threads and how long; N = runway minutes, long form --window Nm; default: --window 15m; /pause 0 stops now; --repo this repo's threads and this thread's sub-threads, --this-thread only this one, --all every thread on this computer)"
+argument-hint: "[N] [--repo | --this-thread | --all] [--runners-down | --no-runners-down] (bare /pause asks which threads and how long; N = runway minutes, long form --window Nm; default: --window 15m; /pause 0 stops now; --repo this repo's threads and this thread's sub-threads, --this-thread only this one, --all every thread on this computer)"
 ---
 
 Land what can land. Park the rest at a deliberate boundary. Write a resume point you can pick up cold.
@@ -103,11 +103,13 @@ unreadable inventory as an empty one.
 
 **Parse the window:** take N from the **first** window-supplying argument — a bare token (`/pause 5`, `/pause 5m`) or the value after `--window` (`--window 5m`, `--window 5`) — and default to `15`. A window of `0` means skip landing and checkpoint time, then stop everything immediately. Both forms accept a non-negative integer with an optional trailing `m`; normalize leading zeroes as decimal, and reject (exit 2, never a silent default) non-numeric, negative, or greater-than-1440-minute values. Other `--flag` tokens are ignored as before, except the scope flags `--repo`, `--this-thread` and `--all`, which are recognized in any position. Stop processing window arguments after the first valid value. Compute `T_end` once:
 
+<!-- test-anchor: pause-runner-arguments -->
 ```bash
 WINDOW_MINUTES=15
 _WINDOW_SET=false
 _NEXT_IS_WINDOW=false
 PAUSE_ALL=false
+RUNNER_CHOICE=default
 # Which threads this pause reaches: repo | thread | machine. A flag sets it
 # here; left empty, "Scope" below resolves it before anything is dispatched.
 PAUSE_SCOPE="${PAUSE_SCOPE:-}"
@@ -130,7 +132,7 @@ set_window() {
 # glob `/pause *` into a matching filename (e.g. `5`) and accept it. `-d ''`
 # reads past newlines (status 1 at EOF is expected), so `--window\n5` still parses.
 read -r -d '' -a _PAUSE_ARGS <<< "$ARGUMENTS" || true
-for arg in "${_PAUSE_ARGS[@]}"; do
+for arg in ${_PAUSE_ARGS[@]+"${_PAUSE_ARGS[@]}"}; do
   # The scope flags are the only tokens read after the window is set; without
   # them the loop below is the window parser unchanged.
   if [[ "$_NEXT_IS_WINDOW" != true ]]; then
@@ -138,6 +140,8 @@ for arg in "${_PAUSE_ARGS[@]}"; do
       --all) PAUSE_ALL=true; PAUSE_SCOPE=machine; continue ;;
       --repo) PAUSE_SCOPE=repo; continue ;;
       --this-thread) PAUSE_SCOPE=thread; continue ;;
+      --runners-down) RUNNER_CHOICE=send; continue ;;
+      --no-runners-down) RUNNER_CHOICE=skip; continue ;;
     esac
   fi
   [[ "$_WINDOW_SET" == true ]] && continue
@@ -188,6 +192,8 @@ A pause reaches one of three scopes (Issue #2707). Mechanism: `.claude/reference
 
    Close this session's own launch gate **before** the menu opens (the Step 1 `execution-pause.sh --activate` call): every answer includes it, so an unanswered menu still stops this thread from launching anything. The time the menu sits open is not runway: set `T_START=$(date +%s)` again when the answer arrives, then parse.
 5. **No question tool, the menu was captured or denied, or the thread is unattended** (`human-queue.md`): `PAUSE_SCOPE=repo`, with the window the message gave (`/pause 0` stays an immediate stop) or the default runway when it gave none. Never wait on a menu nobody can answer.
+
+On a live operator pause, after closing the launch gate and **before cross-thread dispatch**, apply the [runner downtime preflight](../../reference/runner-downtime.md#pause). Fold its unanswered choices into the attended menu. `--runners-down` requests delivery, `--no-runners-down` skips it. A relay or zero runway skips questions and delivery. Carry the resulting one-line runner status into Step 8.
 
 Set `PAUSE_ALL=true` when the scope is `machine`.
 
@@ -846,6 +852,7 @@ If `session-state.sh` was not resolved in Step 0, skip this write and set `PAUSE
 
 ```
 === Pause <complete | INCOMPLETE SHUTDOWN> ===
+Runners: <runner preflight result when applicable>
 Timing: window <WINDOW_MINUTES>m · elapsed <M>m · grace <used | not used>
         <WINDOW_EXPIRED=true: "skipped to meet the deadline: <what was skipped>">
 Stopped: <WINDDOWN_PERSISTED=1: "refill paused (lift with: tell Claude 'resume refilling' in the next session)">

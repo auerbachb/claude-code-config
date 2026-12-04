@@ -23,6 +23,8 @@ every thread and repo this machine and the Desk database can show. All reading i
 
 ## Step 0: Resolve helpers
 
+On the operator's live return, run the [machine runner clear](../../reference/runner-downtime.md#return) before any empty-board, no-work or receipt exit. Automated invocations and read-only routes skip it. Continue the normal resume even when clearing needs a retry.
+
 ```bash
 resolve_script() {
   local name="$1" candidate

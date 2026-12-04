@@ -332,6 +332,15 @@
         "hooks": [
           {
             "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/runner-downtime-wake.sh",
+            "timeout": 6
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/session-start-sync.sh",
             "timeout": 30
           }

@@ -20,6 +20,8 @@ A machine-wide `/pause --all` writes one record per session into the same `.paus
 
 ## Step 0: Resolve helpers
 
+On the operator's live return, run the [machine runner clear](../../reference/runner-downtime.md#return) before any empty-board, no-work or receipt exit. Automated invocations and read-only routes skip it. Continue the normal resume even when clearing needs a retry.
+
 `/pause-resume` is invocable from any thread — including one whose cwd is a different worktree than the one `/pause` ran in. Use only the two installed helper locations, as with the other stop-style commands:
 
 <!-- test-anchor: pause-resume-installed-helpers -->
