@@ -1,8 +1,43 @@
 # Plan for separate Claude Code and Codex configurations
 
-**Decision proposed for review.** Keep the existing `.claude/` provider tree, add a sibling `.codex/` provider tree and extract shared code only when two tested callers need the same contract. The first Codex release should let an operator get a PR status report, evaluate a review finding, audit Markdown, request a standup and summarize the current chat. Defer operations that launch workers, alter GitHub state or control Desk until each has a verified authority and lifecycle model.
+**Migration design.** Keep the existing `.claude/` provider tree, add a sibling `.codex/` provider tree and extract shared code only when two tested callers need the same contract. The first Codex release should let an operator get a PR status report, evaluate a review finding, audit Markdown, request a standup and summarize the current chat. Defer operations that launch workers, alter GitHub state or control Desk until each has a verified authority and lifecycle model.
 
-The [inventory](inventory.md) accounts for all **1,598 tracked paths** at [a347546c](https://github.com/auerbachb/claude-code-config/tree/a347546cb51a70cb943c54d075ebef6ea4528ab0), classifies all **40 skills**, and covers all rules and hook event families. This is a design for subsequent PRs. The evidence comes from the tracked repository, official product documentation checked on December 3, 2026, and the installed CLI's version and help (`codex-cli 0.170.0`). A live Codex install, authenticated connector writes, paid model evaluations and a Desk controller trial remain implementation gates. [Tracking issue](https://github.com/auerbachb/claude-code-config/issues/2757)
+The [inventory](inventory.md) accounts for all **1,598 tracked paths** at [a347546c](https://github.com/auerbachb/claude-code-config/tree/a347546cb51a70cb943c54d075ebef6ea4528ab0), classifies all **40 skills**, and covers all rules and hook event families. The first local skill release is available below. The evidence comes from the tracked repository, official product documentation checked on December 3, 2026, and the installed CLI's version and help (`codex-cli 0.170.0`). Authenticated connector writes, paid model evaluations and a Desk controller trial remain later gates. [Tracking issue](https://github.com/auerbachb/claude-code-config/issues/2757)
+
+## Using the five local skills
+
+Open a trusted checkout in Codex and start a new chat. The tracked
+`.agents/skills/` links load these packages directly from `.codex/skill-src/`.
+The project configuration uses the Codex `AGENTS.md` hierarchy. For a reporting
+session, start `codex --sandbox read-only`. The Markdown analyzer streams its
+inputs through pipes and can run with filesystem writes disabled. GitHub reports
+need an authorized connector or a shell that permits authenticated GitHub reads.
+If access is unavailable, the reports identify the missing evidence.
+
+| Request | Result |
+| --- | --- |
+| `$pr-status` | Open PRs with current head, checks, unresolved discussions and evidence gaps. Requires GitHub read access. |
+| `$receiving-code-review` followed by a finding | Assessment against the current code and a proposed response. |
+| `$markdown-audit` followed by a file or directory | Located findings from a read-only audit of the selected checkout. |
+| `$standup` | Merged PRs and closed issues in the selected repositories since the preceding workday, plus the signed-in user’s currently open PRs. |
+| `$tldr` | A recap of the visible conversation, including pending decisions. |
+
+**Optional personal install.** Run `./setup-codex.sh --plan` to preview paths,
+then `./setup-codex.sh --apply` to make the five skills available in unrelated
+repositories. The publisher uses Python 3.9+, Git, and a local checkout.
+It installs links under `~/.agents/skills/` and two named profiles under
+`$CODEX_HOME` (default `~/.codex`). With a personal install, use
+`codex -p config-report` in other repositories and `codex -p config-report-project`
+in this source repo or its worktrees. Both profiles select a read-only shell.
+The project profile hides the personal copies so each skill appears once.
+Plain sessions with both installations can list both copies.
+
+Reapply to update. `./setup-codex.sh --uninstall` removes the recorded links.
+Content-addressed snapshots remain under
+`${XDG_DATA_HOME:-$HOME/.local/share}/claude-code-config/codex-pilot/releases/`.
+If a destination or active snapshot has been edited, the publisher reports its
+path so the owner can preserve the changes before retrying. Personal settings,
+credentials and Claude installation are outside the publisher's scope.
 
 ## Source and install layout
 

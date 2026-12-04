@@ -1,0 +1,4 @@
+interface:
+  display_name: "Standup"
+  short_description: "Summarize scoped work from pull requests and issues"
+  default_prompt: "Use $standup to summarize work since the previous workday."

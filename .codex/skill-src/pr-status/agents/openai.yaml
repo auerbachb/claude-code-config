@@ -1,0 +1,4 @@
+interface:
+  display_name: "PR Status"
+  short_description: "Show current GitHub PR checks and review blockers"
+  default_prompt: "Use $pr-status to show open pull requests and their current blockers."
