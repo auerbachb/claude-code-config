@@ -34,7 +34,7 @@
 #
 # How a suite depends on a changed path (derived first, declared second):
 #   derived:  each repo path the suite text literally mentions under .claude/,
-#             .github/, desk/ or tests/. A file mention matches that file. A
+#             .codex/, .agents/, .github/, desk/ or tests/. A file mention matches that file. A
 #             directory the suite names on disk also matches docs beneath it (a
 #             lint that reads the rules directory). A directory it globs
 #             (`.claude/scripts/*.sh`) matches docs beneath it too, but a code path
@@ -250,10 +250,10 @@ while IFS= read -r S; do
     *) run_fail "could not read suite $S: full run" ;;
   esac
   if [ "$DECL" -eq 1 ]; then printf '%s\n' "$S" >> "$DECLARED" || run_fail "could not record declarations: full run"; fi
-  grep_suite '(\.claude|\.github|desk|tests)/[[:alnum:]_./-]*\*' "$TMP/glob-raw"
+  grep_suite '(\.claude|\.codex|\.agents|\.github|desk|tests)/[[:alnum:]_./-]*\*' "$TMP/glob-raw"
   sed 's#\*$##; s#[./]*$##' "$TMP/glob-raw" > "$TMP/glob-clean" || run_fail "could not scan suite $S: full run"
   awk -v s="$S" 'length($0) > 0 { printf "%s\t%s\tG\n", s, $0 }' "$TMP/glob-clean" >> "$SP" || run_fail "could not record suite pairs: full run"
-  grep_suite '(\.claude|\.github|desk|tests)/[[:alnum:]_./-]+' "$TMP/tok-raw-s"
+  grep_suite '(\.claude|\.codex|\.agents|\.github|desk|tests)/[[:alnum:]_./-]+' "$TMP/tok-raw-s"
   sed 's#[./]*$##' "$TMP/tok-raw-s" > "$TMP/tok-clean" || run_fail "could not scan suite $S: full run"
   while IFS= read -r tok; do
     [ -n "$tok" ] || continue

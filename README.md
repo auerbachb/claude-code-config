@@ -2,6 +2,8 @@
 
 A reusable `CLAUDE.md` configuration that teaches [Claude Code](https://docs.anthropic.com/en/docs/claude-code) to collaborate with [CodeRabbit](https://coderabbit.ai), Cursor BugBot, [Greptile](https://greptile.com), and CodeAnt for automated PR planning, code review, and merge workflows — all driven from your terminal. Includes a full PM skill family for project orchestration across threads.
 
+The [local Codex configuration](docs/codex-port/README.md#using-the-five-local-skills) provides five read-only skills for PR status, code review, Markdown audits, standups and chat summaries.
+
 ## Table of Contents
 
 - [What You Get](#what-you-get)
