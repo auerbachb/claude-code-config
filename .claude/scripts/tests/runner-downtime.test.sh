@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # catalog: tests — Check the live pause flags, installed return routes, and runner wake-hook registration
-# covers: .claude/skills/pause/SKILL.md .claude/skills/pause-resume/SKILL.md .claude/skills/go-on/SKILL.md .claude/skills/back/SKILL.md .claude/skills/leave-by/SKILL.md .claude/scripts/runner-downtime.py .claude/hooks/runner-downtime-wake.sh global-settings.json
+# covers: .claude/reference/runner-downtime.md .claude/skills/pause/SKILL.md .claude/skills/pause-resume/SKILL.md .claude/skills/go-on/SKILL.md .claude/skills/back/SKILL.md .claude/skills/leave-by/SKILL.md .claude/scripts/runner-downtime.py .claude/hooks/runner-downtime-wake.sh global-settings.json
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 . "$root/desk/tests/lib/skill-block.sh"
@@ -14,6 +14,7 @@ test_args '' 'default 1000'
 test_args '--runners-down --window 5' 'send 400'
 test_args '0 --runners-down' 'send 100'
 test_args '--no-runners-down 1' 'skip 160'
+grep -Fxq '## Return' "$root/.claude/reference/runner-downtime.md"
 for name in back go-on pause-resume; do
   grep -Fq 'runner-downtime.md#return)' "$root/.claude/skills/$name/SKILL.md"
 done
