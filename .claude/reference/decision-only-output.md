@@ -58,6 +58,24 @@ The seven items below paraphrase the actual December 3 sales-kit oversight reply
 6. Text replies are handled; three calls remain with representatives.
 7. The sole email reply was the opt-out above; no reply is due.
 
+## Worked work summary from December 3, 2026
+
+The sales-kit operator asked what had improved that day. These excerpts paraphrase the original recap and its plain-language follow-up, with customer identities omitted. Apply **Work summaries** in CLAUDE.md to this kind of answer.
+
+**Before**
+
+> 31 PRs merged. Campaign vs sales rules: #4909, #4904. Monday drip recovery: #4914, #4916, #4923, #4925. Telegram and reports: #4863, #4911, #4876. CI and runners: #4892 and six smaller fixes. The Friday call stack is still open.
+
+**After**
+
+> **Sending.** The campaign’s daily limit no longer holds up a reply you independently approve. You can preview follow-ups that a wording change has cancelled. All 19 delayed Monday emails were redrafted and sent after you approved them.
+>
+> **Replies and alerts.** A Telegram approval card now shows the incoming text above the proposed reply, so you can decide without looking it up. You get an alert when a campaign email fails before reaching the mail provider and still needs a new draft.
+>
+> **Groundwork.** The larger automated tests now run across multiple machines. That changes how we check releases without changing how you send messages.
+>
+> **Still pending.** There’s no daily comparison of planned and sent messages yet. You still can’t test an automated return call in the app.
+
 ## Evidence and recovery
 
 This policy does not alter stdout/stderr schemas, parser-required EXIT_REPORT/FIXPR footers, exit codes, CI artifacts, merge-gate missing sets, AC checkboxes, review findings, claim ownership, or monitor lifecycle. Machine reports remain complete between agents; only their redundant human-facing rendering is suppressed. Never redirect a failed gate to success or drop raw diagnostics to achieve silence.

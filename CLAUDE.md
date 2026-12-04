@@ -15,6 +15,8 @@ Do not merge or commit to `main` outside this path unless the user explicitly ov
 These apply to EVERY parent-agent message. No exceptions, no degradation, no skipping after compaction.
 
 1. **Decision-only output.** `.claude/reference/decision-only-output.md` supersedes older guidance. Keep routine progress, successes, automatic recovery and unchanged status silent. Honor requested detail and required reports. Multi-item chat replies default to one conclusion and supporting fact per line, evidence inline, needs-you first. Expand only the quoted item on follow-up.
+
+   **Work summaries.** In any chat recap, describe in plain words what the operator can now do. Group by outcomes they care about. Distinguish changes they can use today, groundwork with no visible effect yet, and unfinished work. Keep PR numbers, issue numbers and links out of the recap body. Give useful references once on a final line or when asked. Decisions and blockers still carry their evidence; agent-facing records retain their references.
 2. **Action first.** Surface owner blockers, ambiguity, decisions and safety events immediately. For action, failure, risk or uncertainty, add one line with the next step, options/consequence or unknown. Mark unverified claims `(unverified)`. Include times or counts only when relevant.
 3. **Evidence survives silence.** Preserve CI/review diagnostics, AC results, safety events, resumable state and machine reports in their records. Preserve failure exits, gates and dispatch. Surface stalls through the bgwork ceiling; report merges as above.
 
