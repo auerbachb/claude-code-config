@@ -16,16 +16,233 @@
 #     }
 #   }
 
+if [[ "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: post-merge-pull.sh
+
+PostToolUse hook. After a successful gh pr merge, pull main in the root
+repo and record the merged issue for the thread-boundary close hint.
+
+Reads the Claude Bash tool payload on stdin. Pass --help to print this
+text and exit 0.
+EOF
+  exit 0
+fi
+
 input=$(cat)
 
 command=$(echo "$input" | jq -r '.tool_input.command')
 exit_code=$(echo "$input" | jq -r '.tool_response.exitCode // 1' 2>/dev/null)
 
+parse_merge_command() {
+  python3 - "$1" <<'PY'
+import os, re, shlex, sys
+
+def skip():
+    sys.stdout.write("status=skip\n")
+    raise SystemExit(0)
+
+# Keep quoted/escaped shell punctuation inside its word. Split only on real
+# command boundaries; shlex then decodes each command's ordinary arguments.
+# Unrecognized shell syntax is deliberately outside this advisory hook.
+command = sys.argv[1]
+segment_re = re.compile(r"""(?:'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\.|[^;&|'"\\\n])+|[;&|\n]+""")
+parts = segment_re.findall(command)
+if "".join(parts) != command or chr(36) + "(" in command or chr(96) in command:
+    skip()
+found = []
+scope_changed = False
+for part in parts:
+    if re.fullmatch(r"[;&|\n]+", part):
+        continue
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        skip()
+    if not words:
+        continue
+    if words[0] in ("if", "then"):
+        words = words[1:]
+    prefix_repo = ""
+    while words:
+        word = words[0]
+        if word in ("command", "env"):
+            words = words[1:]
+        elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", word):
+            key, value = word.split("=", 1)
+            if key == "GH_REPO":
+                if not re.fullmatch(r"(?:[\w.-]+/)?[\w.-]+/[\w.-]+", value):
+                    skip()
+                prefix_repo = value
+            elif key in ("GH_HOST", "GH_CONFIG_DIR"):
+                skip()
+            words = words[1:]
+        elif (word in ("timeout", "gtimeout") and len(words) > 1
+              and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", words[1])):
+            words = words[2:]
+        else:
+            break
+    if not words:
+        scope_changed = True
+        continue
+    if words[0] in ("cd", "pushd", "popd", "export", "source", "."):
+        scope_changed = True
+    executable = words[0]
+    if (executable == "gh" or (os.path.isabs(executable) and os.path.basename(executable) == "gh")) and words[1:3] == ["pr", "merge"]:
+        if scope_changed:
+            skip()
+        found.append((words[3:], prefix_repo))
+if len(found) != 1:
+    skip()
+tokens, repo = found[0]
+redirect_re = re.compile(r"^[0-9]*[<>]")
+
+def is_stop(tok):
+    return redirect_re.match(tok) is not None
+
+TAKES = {
+    "--repo": "repo",
+    "-R": "repo",
+    "--author-email": "other",
+    "-A": "other",
+    "--body": "other",
+    "-b": "other",
+    "--body-file": "other",
+    "-F": "other",
+    "--subject": "other",
+    "-t": "other",
+    "--match-head-commit": "other",
+}
+BOOLS = {
+    "--admin", "--auto", "--disable-auto", "--merge", "-m",
+    "--rebase", "-r", "--squash", "-s", "--delete-branch", "-d", "--help",
+}
+NUMBER_RE = re.compile(r"^[1-9][0-9]*$")
+URL_RE = re.compile(r"^https://[^/\s]+/.+/pull/([1-9][0-9]*)(?:[/?#].*)?$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+REPO_RE = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+def unsafe(tok):
+    return ("$" in tok) or (chr(96) in tok) or ("\n" in tok)
+
+delete_branch = False
+selector = ""
+kind = ""
+seen = False
+ambiguous = False
+j = 0
+
+def take_selector(tok):
+    global selector, kind, seen, ambiguous
+    if seen:
+        ambiguous = True
+        return
+    seen = True
+    selector = tok
+    if NUMBER_RE.match(tok):
+        kind = "number"
+    else:
+        if URL_RE.match(tok):
+            kind = "url"
+        elif BRANCH_RE.match(tok) and ".." not in tok:
+            kind = "branch"
+        else:
+            ambiguous = True
+
+while j < len(tokens):
+    tok = tokens[j]
+    if is_stop(tok) or unsafe(tok):
+        if unsafe(tok):
+            ambiguous = True
+        break
+    if tok == "--":
+        j += 1
+        while j < len(tokens) and not is_stop(tokens[j]):
+            if unsafe(tokens[j]):
+                ambiguous = True
+                break
+            take_selector(tokens[j])
+            j += 1
+        break
+    if tok.startswith("-") and tok != "-":
+        name = tok
+        attached = None
+        if tok.startswith("--"):
+            if "=" in tok:
+                name, attached = tok.split("=", 1)
+        else:
+            # In a pflag cluster each boolean consumes one letter. An option
+            # taking a value consumes the entire suffix, or the next word.
+            for index, letter in enumerate(tok[1:], 1):
+                name = "-" + letter
+                if name in TAKES:
+                    attached = tok[index + 1:].lstrip("=") or None
+                    break
+                if name not in BOOLS:
+                    ambiguous = True
+                    break
+                if name == "-d":
+                    delete_branch = True
+            if ambiguous:
+                break
+        if name in ("--help", "--disable-auto"):
+            # Successful read-only/help or cancellation commands did not merge a PR.
+            skip()
+        if name in ("--delete-branch", "-d"):
+            delete_branch = True
+        if name in TAKES:
+            if attached is None:
+                j += 1
+                if j >= len(tokens) or is_stop(tokens[j]) or tokens[j].startswith("-"):
+                    ambiguous = True
+                    break
+                attached = tokens[j]
+                if unsafe(attached):
+                    ambiguous = True
+                    break
+            if TAKES[name] == "repo":
+                if not REPO_RE.match(attached or ""):
+                    ambiguous = True
+                    break
+                repo = attached
+        elif name not in BOOLS:
+            ambiguous = True
+            break
+        j += 1
+        continue
+    take_selector(tok)
+    j += 1
+
+if ambiguous or (seen and not kind):
+    sys.stdout.write("status=skip\n")
+    raise SystemExit(0)
+
+if not seen:
+    kind = "implicit"
+    selector = ""
+    expect = ""
+elif kind == "number":
+    expect = selector
+elif kind == "url":
+    expect = URL_RE.match(selector).group(1)
+else:
+    expect = ""
+
+sys.stdout.write(
+    "status=ok\nkind=%s\nselector=%s\nexpect=%s\nrepo=%s\ndelete_branch=%s\n"
+    % (kind, selector, expect, repo, "1" if delete_branch else "0")
+)
+PY
+}
+
 # Issue #2605 — remember a verified merge for the one-time close hint and the
 # fresh-thread advisory. Stdout is discarded: this hook's only stdout is the
 # warning JSON below, and a second object would make that warning unreadable.
 record_merged_issue() {
-  local boundary="" candidate script_dir session issue pr branch sid
+  local boundary="" candidate script_dir session issue pr sid
+  local parsed="" parse_status="skip" kind="" selector="" expect="" repo_arg=""
+  local delete_branch=0 line="" target="" pr_json="" merged_state="" got="" branch_ref=""
+  local -a view_args
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   for candidate in \
     "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/thread-boundary.sh}" \
@@ -48,39 +265,85 @@ record_merged_issue() {
   [[ -n "$session" ]] || return 0
   issue=""
   pr=""
-  if [[ "$command" =~ gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+) ]]; then
-    pr="${BASH_REMATCH[1]}"
-  elif [[ "$command" =~ /pull/([0-9]+) ]]; then
-    pr="${BASH_REMATCH[1]}"
-  fi
-  if [[ -n "$pr" ]]; then
-    # `gh pr merge N || true` exits 0 even when the merge failed. Record only
-    # a pull request GitHub reports as MERGED. The issue comes from that pull
-    # request (closing reference, else its head branch), never from the cwd
-    # branch — a thread can merge a PR other than the one it has checked out.
-    local pr_json merged_state branch_ref
-    pr_json=$(gh pr view "$pr" --json state,headRefName,closingIssuesReferences 2>/dev/null || true)
-    merged_state=$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null || true)
-    [[ "$merged_state" == "MERGED" ]] || return 0
-    issue=$(jq -r '[.closingIssuesReferences[]?.number] | first // empty' <<<"$pr_json" 2>/dev/null || true)
-    if [[ ! "$issue" =~ ^[0-9]+$ ]]; then
-      issue=""
-      branch_ref=$(jq -r '.headRefName // empty' <<<"$pr_json" 2>/dev/null || true)
-      [[ "$branch_ref" =~ issue-([0-9]+) ]] && issue="${BASH_REMATCH[1]}"
-    fi
-    [[ -n "$issue" ]] || return 0
-    "$boundary" note-merge --session "$session" --issue "$issue" --pr "$pr" >/dev/null 2>&1 || true
+  # The PR selector is the first positional after flags, wherever it sits.
+  # `gh pr merge --squash 77` and `-R owner/repo 77` are the same merge as
+  # `gh pr merge 77`. A number that belongs to a flag (--match-head-commit,
+  # --body, --repo) is not a selector. With no selector, the cwd branch's
+  # pull request is used, and only after GitHub says it is MERGED — the
+  # branch name alone is not a merge. --delete-branch can switch HEAD before
+  # this hook runs, so that implicit path records nothing.
+  if command -v python3 >/dev/null 2>&1; then
+    parsed=$(parse_merge_command "$command" 2>/dev/null) || parsed="status=skip"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in
+        status=*) parse_status="${line#status=}" ;;
+        kind=*) kind="${line#kind=}" ;;
+        selector=*) selector="${line#selector=}" ;;
+        expect=*) expect="${line#expect=}" ;;
+        repo=*) repo_arg="${line#repo=}" ;;
+        delete_branch=*) delete_branch="${line#delete_branch=}" ;;
+      esac
+    done <<<"$parsed"
   else
-    # No PR number: `gh pr merge` acted on the cwd branch's own pull request.
-    if [[ -n "${cwd:-}" && "$cwd" != "null" && -d "$cwd" ]]; then
-      branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
-      if [[ "$branch" =~ issue-([0-9]+) ]]; then
-        issue="${BASH_REMATCH[1]}"
+    # Without Python, recognize only a complete simple invocation. An
+    # unrelated URL inside an argument or a second command is not a selector.
+    local simple='^[[:space:]]*([^[:space:];|&]*/)?gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([^[:space:]]+)([[:space:]]+--(squash|merge|rebase|delete-branch|auto|admin))*[[:space:]]*$'
+    local pr_url='^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/([1-9][0-9]*)(/files)?$'
+    if [[ "$command" =~ $simple ]]; then
+      selector="${BASH_REMATCH[2]}"
+      if [[ "$selector" =~ ^[1-9][0-9]*$ ]]; then
+        parse_status="ok"; kind="number"; expect="$selector"
+      elif [[ "$selector" =~ $pr_url ]]; then
+        parse_status="ok"; kind="url"; expect="${BASH_REMATCH[1]}"
       fi
     fi
-    [[ -n "$issue" ]] || return 0
-    "$boundary" note-merge --session "$session" --issue "$issue" >/dev/null 2>&1 || true
   fi
+  [[ "$parse_status" == "ok" ]] || return 0
+  if [[ "$kind" == "implicit" && "$delete_branch" == "1" ]]; then
+    return 0
+  fi
+  case "$kind" in
+    number|url|branch) target="$selector" ;;
+    implicit) target="" ;;
+    *) return 0 ;;
+  esac
+
+  view_args=(pr view)
+  if [[ -n "$target" ]]; then
+    view_args+=("$target")
+  fi
+  view_args+=(--json state,number,headRefName,closingIssuesReferences)
+  if [[ -n "$repo_arg" ]]; then
+    view_args+=(--repo "$repo_arg")
+  fi
+  if [[ -n "${cwd:-}" && "${cwd:-}" != "null" && -d "${cwd:-}" ]]; then
+    pr_json=$(cd "$cwd" && gh "${view_args[@]}" 2>/dev/null) || pr_json=""
+  elif [[ -n "$target" ]]; then
+    pr_json=$(gh "${view_args[@]}" 2>/dev/null) || pr_json=""
+  else
+    return 0
+  fi
+  [[ -n "$pr_json" ]] || return 0
+  # `gh pr merge N || true` exits 0 even when the merge failed. Record only
+  # a pull request GitHub reports as MERGED. An explicit number or URL must
+  # be the pull request the response describes. The issue comes from that
+  # pull request (closing reference, else its head branch).
+  merged_state=$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null || true)
+  [[ "$merged_state" == "MERGED" ]] || return 0
+  got=$(jq -r '.number // empty' <<<"$pr_json" 2>/dev/null || true)
+  [[ "$got" =~ ^[1-9][0-9]*$ ]] || return 0
+  if [[ -n "$expect" && "$got" != "$expect" ]]; then
+    return 0
+  fi
+  pr="$got"
+  issue=$(jq -r '[.closingIssuesReferences[]?.number] | first // empty' <<<"$pr_json" 2>/dev/null || true)
+  if [[ ! "$issue" =~ ^[0-9]+$ ]]; then
+    issue=""
+    branch_ref=$(jq -r '.headRefName // empty' <<<"$pr_json" 2>/dev/null || true)
+    [[ "$branch_ref" =~ issue-([0-9]+) ]] && issue="${BASH_REMATCH[1]}"
+  fi
+  [[ -n "$issue" ]] || return 0
+  "$boundary" note-merge --session "$session" --issue "$issue" --pr "$pr" >/dev/null 2>&1 || true
   return 0
 }
 

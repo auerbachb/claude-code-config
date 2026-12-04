@@ -76,6 +76,15 @@ issue = ""
 if name in ("pm", "subagent"):
     action = "orchestration"
 elif name == "start-issue":
+    # Expanded prompts wrap the argument in <command-args>. The tag text is
+    # not a description and must not hide a leading issue number (issue #2663).
+    wrapped = re.fullmatch(
+        r"\s*<command-args>([\s\S]*)</command-args>\s*",
+        rest,
+        re.IGNORECASE,
+    )
+    if wrapped:
+        rest = wrapped.group(1)
     number = re.match(r"\s*#?([1-9][0-9]*)\b", rest)
     if number:
         action = "advise"
