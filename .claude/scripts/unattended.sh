@@ -72,6 +72,7 @@
 #   unattended.sh seen --session ID --from PATH  (hooks) record the ids PATH names as shown in full to ID
 #   unattended.sh list [--all]                   EVERY recorded question regardless of what was shown, with
 #                                                its status (open | answered | dismissed); --all spans repos
+#   unattended.sh list [--all] --json --for-delivery  open questions whose current here hold has ended
 #   unattended.sh list [--all] --json            the same as ONE JSON array, each question with its `repo` key
 #                                                ([] when none); an unreadable file exits 1, printing nothing
 #   unattended.sh --help
@@ -106,6 +107,7 @@ STATE_FILE="${HOME}/.claude/session-state.json"
 Q_DIR="${UNATTENDED_DIR:-${HOME}/.claude/unattended}"
 PRESENCE_SH="${UNATTENDED_PRESENCE_SH:-$HERE/presence.sh}"
 LIB_DIR="$HERE/lib"
+. "$LIB_DIR/saved-question-return.bash"
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 
 JQ=$(command -v jq 2>/dev/null) || JQ=""
@@ -338,7 +340,13 @@ cmd_on() {
 }
 
 cmd_off() {
-  "$SESSION_STATE_SH" --set ".unattended.active=false" >/dev/null || { printf 'unattended.sh: state write failed\n' >&2; return 1; }
+  local off_args=()
+  if saved_question_return_args; then
+    off_args=(--cas ".unattended.active=false" --expect "$SAVED_RETURN_ACTIVE" "${SAVED_RETURN_ARGS[@]}")
+  else
+    off_args=(--set ".unattended.active=false" --set ".unattended.menu_return=null")
+  fi
+  "$SESSION_STATE_SH" "${off_args[@]}" >/dev/null || { printf 'unattended.sh: state write failed\n' >&2; return 1; }
   # An at-computer window that ran out is "away handling" too: end it with the flag. After the flag
   # write, so a newer unattended window that was live no longer shields the older lapsed one. Best
   # effort and silent; it acts only on a lapsed window and never touches one still running.
@@ -804,13 +812,16 @@ list_file() { # FILE LABEL
 }
 
 # --json (issue #2541, /back): one array over the chosen files, each question labelled with its repo key.
-list_json() { # ALL
-  local f key a acc='[]'
+list_json() { # ALL FOR_DELIVERY
+  local f key a current acc='[]'
   if [ "$1" -eq 1 ]; then
     [ -d "$Q_DIR" ] || { printf '[]\n'; return 0; }
     [ -r "$Q_DIR" ] && [ -x "$Q_DIR" ] || { printf 'unattended.sh: cannot read %s\n' "$Q_DIR" >&2; return 1; }
     for f in "$Q_DIR"/*.jsonl; do
-      [ -f "$f" ] || continue
+      if [ ! -f "$f" ]; then
+        if [ -e "$f" ] || [ -L "$f" ]; then printf 'unattended.sh: cannot read %s\n' "$f" >&2; return 1; fi
+        continue
+      fi
       key=$(basename "$f" .jsonl); key="${key/__//}"
       a=$(all_json "$f") && [ -n "$a" ] || { printf 'unattended.sh: cannot read %s\n' "$f" >&2; return 1; }
       acc=$(printf '%s\n%s' "$acc" "$a" | "$JQ" -cs --arg k "$key" '.[0] + [.[1][] | . + {repo: $k}]') || return 1
@@ -820,19 +831,30 @@ list_json() { # ALL
     a=$(all_json "$f") && [ -n "$a" ] || { printf 'unattended.sh: cannot read the questions file\n' >&2; return 1; }
     acc=$(printf '%s' "$a" | "$JQ" -c --arg k "$key" '[.[] | . + {repo: $k}]') || return 1
   fi
+  # The Desk offer, page render and answer validation use this same view.
+  # Keep the ordinary list unchanged for explicit history and audit reads.
+  if [ "$2" -eq 1 ]; then
+    acc=$("$JQ" -ce 'map(select(.status == "open"))' <<< "$acc") || return 1
+    if "$JQ" -e 'any(.[]; .held_here != null)' <<< "$acc" >/dev/null; then
+      current=$(here_window) && [ -n "$current" ] || return 1
+      acc=$("$JQ" -ce --argjson current "$current"         'map(select(.held_here == null or .held_here != $current))' <<< "$acc") || return 1
+    fi
+  fi
   printf '%s\n' "$acc"
 }
 
 cmd_list() {
-  local all=0 json=0 rc=0 f key
+  local all=0 json=0 delivery=0 rc=0 f key
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=1; shift ;;
       --json) json=1; shift ;;
+      --for-delivery) delivery=1; shift ;;
       *) die_usage "unknown argument to list: $1" ;;
     esac
   done
-  if [ "$json" -eq 1 ]; then list_json "$all"; return; fi
+  if [ "$json" -eq 1 ]; then list_json "$all" "$delivery"; return; fi
+  [ "$delivery" -eq 0 ] || die_usage "--for-delivery requires --json"
   if [ "$all" -eq 1 ]; then
     [ -d "$Q_DIR" ] || return 0
     for f in "$Q_DIR"/*.jsonl; do

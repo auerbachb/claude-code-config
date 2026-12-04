@@ -356,7 +356,10 @@ the usual immediate question route while here. Exit 10 means the here window end
 recording, so read presence again and use the current routing. Other failures must be
 reported. An open-ended here window ends when replaced or cleared.
 
-The ordinary digest withholds that declaration's defaults while it is open. The winning
+The ordinary digest, the Desk menu offer, and its live page withhold that declaration's
+defaults while it is open. The page checks the same deliverable rows again before accepting
+an answer. If a repository cannot be read, the hook keeps the readable results in chat and
+reports the incomplete list. The winning
 expiry notice shows ended defaults across repositories in one list. An early replacement declaration or unattended arming lists the previous window’s defaults immediately.
 The next operator turn also recovers any outstanding defaults, including those from other repositories. An explicit
 `unattended.sh list --all` can inspect all records. Answering and dismissing still use the
