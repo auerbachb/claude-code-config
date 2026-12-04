@@ -1,5 +1,6 @@
 """Isolated enrolled and non-enrolled consumer contracts for the pause harness."""
 import concurrent.futures
+import fcntl
 import importlib.util
 import json
 import os
@@ -110,6 +111,16 @@ class TestDowntime(unittest.TestCase):
         self.assertIn("runway ended", self.down(deadline=1))
         self.assertEqual(self.events(), [])
         self.assertEqual((self.dir / "config.json").stat().st_mode & 0o777, 0o600)
+
+    def test_status_waiting_for_lock_cannot_prompt_after_pause_deadline(self):
+        self.cli("preference", "ask")
+        with (self.dir / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            until = int(time.time()) + 1
+            status = self.cli("status", "--deadline", until)
+        self.assertEqual(json.loads(status), {"decision": "skip"})
+        self.assertLess(time.time(), until + 1)
+        self.assertEqual(self.events(), [])
 
     def test_partial_adoption_clear_and_concurrent_down_from_three_macs(self):
         self.register(names={"example/app": ["m2-app"], "example/missing": ["m2-missing"]})

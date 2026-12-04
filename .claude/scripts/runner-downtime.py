@@ -205,7 +205,7 @@ def clear(deadline, automatic):
     return "Runner downtime cleared for " + ", ".join(receipt["runners"]) + "."
 
 
-def known_return():
+def known_return(deadline):
     """Reuse an explicit return hint, never the time the operator plans to leave."""
     path = Path.home() / ".claude" / "session-state.json"
     if not path.is_file():
@@ -219,13 +219,33 @@ def known_return():
     if len(leave_ends) == 1:
         return leave_ends.pop()
     result = subprocess.run([HERE / "presence.sh", "status", "--json"], capture_output=True,
-                            text=True, timeout=2)
+                            text=True, timeout=min(2, remaining(deadline)))
     if not result.returncode:
         presence = json.loads(result.stdout)
         end = presence.get("until_epoch")
         if presence.get("state") == "away" and type(end) is int and end > time.time():
             return end
     return None
+
+
+def pause_status(args):
+    skip = {"decision": "skip"}
+    budget = 4 if args.deadline is None else min(4, args.deadline - time.time())
+    if args.source != "operator" or args.choice == "skip" or budget <= 0:
+        return skip
+    deadline = time.monotonic() + budget
+    try:
+        with locked(deadline):
+            config = load("config.json")
+            mode = config.get("preference")
+            decision = "send" if args.choice == "send" else {
+                "on": "send", "ask": "ask", "off": "skip"}.get(mode, "ask-default")
+            result = {"preference": mode, "registered": bool(config.get("identity")),
+                      "decision": decision, "return_epoch": known_return(deadline) if decision != "skip" else None}
+            remaining(deadline)
+            return result
+    except (SignalError, subprocess.TimeoutExpired):
+        return skip
 
 
 def main():
@@ -247,9 +267,8 @@ def main():
     subs.add_parser("back")
     subs.add_parser("wake")
     args = parser.parse_args()
-    if args.command == "status" and (args.source != "operator" or args.choice == "skip" or
-                                      (args.deadline is not None and args.deadline <= time.time())):
-        print(json.dumps({"decision": "skip"}))
+    if args.command == "status":
+        print(json.dumps(pause_status(args)))
         return
     if args.command in ("back", "wake") and not (ROOT / "lock").exists():
         return
@@ -266,13 +285,7 @@ def main():
             text = clear(deadline, args.command == "wake")
         else:
             config = load("config.json")
-            if args.command == "status":
-                mode = config.get("preference")
-                decision = "send" if args.choice == "send" else {
-                    "on": "send", "ask": "ask", "off": "skip"}.get(mode, "ask-default")
-                text = json.dumps({"preference": mode, "registered": bool(config.get("identity")),
-                                   "decision": decision, "return_epoch": known_return() if decision != "skip" else None})
-            elif args.command == "down":
+            if args.command == "down":
                 epoch = None if args.return_epoch == "unknown" else int(args.return_epoch)
                 text = publish(config, deadline, epoch)
             else:
