@@ -48,3 +48,7 @@ Codex discovers the five read-only skills through `.agents/skills/`. Edit their
 sources under `.codex/skill-src/`, and run `python3 -m unittest discover -s tests -p 'test_codex*.py'`
 when changing them. Keep reports in the conversation. See
 [Codex installation and usage](docs/codex-port/README.md#using-the-five-local-skills).
+
+For ordinary work recaps and reporting skills, follow **Work summaries** in
+[CLAUDE.md](CLAUDE.md). Lead with usable outcomes, groundwork and remaining
+work. Collect useful references on one final line.

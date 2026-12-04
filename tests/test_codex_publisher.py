@@ -39,8 +39,14 @@ class PublisherTests(unittest.TestCase):
         self.publish("--apply")
         self.assertIn("Zero changes", self.publish("--apply"))
         for name in SKILLS:
-            self.assertEqual((self.personal / name / "SKILL.md").read_bytes(),
-                             (ROOT / ".codex/skill-src" / name / "SKILL.md").read_bytes())
+            installed = (self.personal / name / "SKILL.md").read_text()
+            source = (ROOT / ".codex/skill-src" / name / "SKILL.md").read_text()
+            if name in ("standup", "tldr"):
+                heading = "**Work summaries.**"
+                rule = heading + (ROOT / "CLAUDE.md").read_text().split(heading, 1)[1].split("\n\n", 1)[0]
+                self.assertEqual(installed.count(rule), 1)
+                source = source.replace("Follow the **Work summaries** rule in the project guidance.", rule)
+            self.assertEqual(installed, source)
         analyzer = self.personal / "markdown-audit/scripts/mdaudit.py"
         self.assertTrue(analyzer.is_file())
         self.assertFalse(analyzer.is_symlink())

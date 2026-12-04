@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ("markdown-audit", "pr-status", "receiving-code-review", "standup", "tldr")
 PROFILE = "config-report.config.toml"
 PROJECT_PROFILE = "config-report-project.config.toml"
+WORK_SUMMARY_POINTER = 'Follow the **Work summaries** rule in the project guidance.'
 
 
 def read_sources(personal):
@@ -35,6 +36,21 @@ def read_sources(personal):
     for skill in SKILLS:
         if "skills/" + skill + "/SKILL.md" not in files:
             raise ValueError("missing tracked SKILL.md for " + skill)
+    # A personal skill may run outside this checkout. Embed the rule at publish
+    # time so the chat-only recap never has to open a policy file or use a tool.
+    guidance = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    paragraphs = [part.strip() for part in guidance.split("\n\n")
+                  if part.strip().startswith("**Work summaries.**")]
+    if len(paragraphs) != 1:
+        raise ValueError("expected one Work summaries rule in CLAUDE.md")
+    for skill in ("standup", "tldr"):
+        path = "skills/" + skill + "/SKILL.md"
+        content, executable = files[path]
+        pointer = WORK_SUMMARY_POINTER.encode()
+        if content.count(pointer) != 1:
+            raise ValueError("expected one Work summaries pointer in " + path)
+        files[path] = (content.replace(pointer, paragraphs[0].encode()), executable)
+
     profile = (ROOT / ".codex/profiles" / PROFILE).read_bytes()
     files[PROFILE] = (profile, False)
     # Opt in to the project copy even when personal skills are also installed.
