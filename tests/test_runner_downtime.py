@@ -25,6 +25,10 @@ base=Path(os.environ["FIXTURE"])
 if sys.argv[1:2] != ["api"]: sys.exit(3)
 if len(sys.argv) == 3:
     repo=sys.argv[2].split("/contents/")[0].removeprefix("repos/")
+    if (base/"hold-read").exists():
+        import time
+        (base/"reading").touch()
+        while (base/"hold-read").exists(): time.sleep(.01)
     markers=json.loads((base/"manifests").read_text())
     if repo not in markers:
         print("not found (HTTP 404)",file=sys.stderr); sys.exit(1)
@@ -134,6 +138,27 @@ class TestDowntime(unittest.TestCase):
         state = json.loads((self.tmp/"availability").read_text())
         self.assertEqual((state["m2"]["generation"], state["m2"]["action"]), (latest["generation"], "down"))
         self.assertEqual([state[name]["action"] for name in ("m4", "m5")], ["down", "down"])
+
+    def test_back_during_adoption_check_waits_for_new_receipt(self):
+        self.register()
+        hold = self.tmp / "hold-read"
+        hold.touch()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            down = pool.submit(self.down)
+            try:
+                until = time.monotonic() + 3
+                while not (self.tmp / "reading").exists():
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(.01)
+                self.assertFalse((self.dir / "receipt.json").exists())
+                back = pool.submit(self.cli, "back")
+                with self.assertRaises(concurrent.futures.TimeoutError):
+                    back.result(timeout=.2)
+            finally:
+                hold.unlink()
+            self.assertIn("sent", down.result())
+            self.assertIn("cleared", back.result())
+        self.assertEqual([e["action"] for e in self.events()], ["down", "back"])
 
     def test_unadopted_or_unconfigured_targets_never_dispatch(self):
         self.assertIn("no confirmed", self.down())

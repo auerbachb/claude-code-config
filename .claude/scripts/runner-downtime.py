@@ -153,6 +153,8 @@ def publish(config, deadline, return_epoch):
         return "Runner downtime skipped: this Mac has no confirmed runner registration."
     profile = identity(**profile)
     controller = profile["controller"]
+    started = time.time()
+    wake = wake_marker()
     manifest_control = manifest(controller, deadline)
     if manifest_control.get("schema") != SCHEMA or manifest_control.get("controller") != controller or manifest_control.get("accepts_dispatch") is not True:
         return "Runner downtime skipped: no verified controller at " + controller + "."
@@ -170,8 +172,7 @@ def publish(config, deadline, return_epoch):
     if not adopted:
         return "Runner downtime skipped: no verified consuming repositories." + note
     remaining(deadline)
-    started = time.time()
-    if return_epoch is not None and return_epoch <= started:
+    if return_epoch is not None and return_epoch <= time.time():
         return "Runner downtime skipped: the stated return time has passed."
     # Preserve a per-machine monotonic generation even after clear and across clock adjustments.
     sequence = max(int(started * 1000000), load("sequence.json").get("last", 0) + 1)
@@ -179,7 +180,7 @@ def publish(config, deadline, return_epoch):
     receipt = {"machine": profile["machine"], "controller": controller, "runners": adopted,
                "generation": sequence, "starts_at": local_time(started), "started": started,
                "returns_at": local_time(return_epoch) if return_epoch is not None else None,
-               "wake": wake_marker(), "confirmed": False}
+               "wake": wake, "confirmed": False}
     remaining(deadline)
     save("receipt.json", receipt)
     send(receipt, "down", deadline)
@@ -250,12 +251,15 @@ def main():
                                       (args.deadline is not None and args.deadline <= time.time())):
         print(json.dumps({"decision": "skip"}))
         return
-    if args.command in ("back", "wake") and not (ROOT / "receipt.json").exists():
+    if args.command in ("back", "wake") and not (ROOT / "lock").exists():
         return
     budget = min(8, args.deadline - time.time()) if args.command == "down" else 4
     if budget <= 0:
         print("Runner downtime skipped: pause runway ended.")
         return
+    # A return can arrive while a down holds the lock for its eight-second budget.
+    if args.command in ("back", "wake"):
+        budget += 8
     deadline = time.monotonic() + budget
     with locked(deadline):
         if args.command in ("back", "wake"):

@@ -15,13 +15,13 @@ A live pause can send one GitHub event for the self-hosted runners on this Mac. 
 
 ## Return time
 
-For a time supplied in chat, use the installed `window-plan.sh --window "<supported clock time or duration>" --next-occurrence --stall-margin 0` and read its `deadline_epoch`. Clock times follow its existing Eastern-time rules. A return volunteered during an explicit `/leave-by` declaration is saved as `.leave.return_epoch` alongside that declaration. An active, unambiguous future leave return or an effective timed away presence supplies the preflight's `return_epoch`. The leave deadline itself is the time **of departure**. Never substitute it for the operator's return.
+For a time supplied in chat, use the installed `window-plan.sh --window "<supported clock time or duration>" --next-occurrence --stall-margin 0` and read its `deadline_epoch`. Preserve the stated day. Pass “tomorrow at 9 AM” as `until tomorrow 9:00 AM`. Use `--next-occurrence` alone only for an undated clock time. Times follow Eastern calendar rules. If an explicitly dated return cannot be represented, retain an explicitly confirmed UTC epoch or ask for clarification. A return volunteered during an explicit `/leave-by` declaration is saved as `.leave.return_epoch` alongside that declaration. An active, unambiguous future leave return or an effective timed away presence supplies the preflight's `return_epoch`. The leave deadline itself is the time **of departure**. Never substitute it for the operator's return.
 
 ## Return
 
 For a live `/go-on`, `/pause-resume` or `/back`, call the installed `runner-downtime.py back` once before an empty-board or no-work exit. Show its output when nonempty. Duplicate calls, including delegated resumes, are harmless. Read-only `/go-on` listings, automatic resume probes, and background relays do not imply an operator return.
 
-The SessionStart hook runs `wake` only when this machine has an outstanding receipt. On macOS it compares the boot-session UUID and last kernel wake time with the values saved before publishing. An ordinary new agent session during the same pre-sleep interval leaves the signal intact. A genuine wake or reboot clears it on the first later session start, including when the operator opens no resume command. A failure leaves the receipt for the next session start or explicit return. No background timer, login installation or physical wake is needed to test the integration.
+The SessionStart hook checks for a receipt under the same lock as the sender, so a return during publication waits for the receipt. An uninitialized machine skips the hook. On macOS it compares the boot-session UUID and last kernel wake time with the values saved before publishing. An ordinary new agent session during the same pre-sleep interval leaves the signal intact. A genuine wake or reboot clears it on the first later session start, including when the operator opens no resume command. A failure leaves the receipt for the next session start or explicit return. No background timer, login installation or physical wake is needed to test the integration.
 
 ## Consumer opt-in contract
 
