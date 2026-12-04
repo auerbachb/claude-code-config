@@ -2,7 +2,7 @@
 
 > **Always:** At session start, run the dirty-main guard on root main before pulling. Work on feature branches, leave root main clean between sessions, and tell the user which recovery branch holds quarantined work.
 > **Ask first:** Never for checking or quarantining root main.
-> **Never:** Quarantine from a linked worktree or feature branch, or reset root main by hand.
+> **Never:** Quarantine anything except the resolved root checkout on main, or reset root main by hand.
 
 ## Using the guard
 

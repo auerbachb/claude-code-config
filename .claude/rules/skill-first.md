@@ -2,7 +2,7 @@
 
 > **Always:** Before hand-rolling a multi-step task, scan the in-context catalog. If a skill's description names the requested task, invoke it immediately via the Skill tool. Only Skill-tool calls reach the usage log.
 > **Ask first:** For a borderline match, ask once (“This looks like /go-on — run it?”) and follow the answer.
-> **Never:** Mention skills when none match, or invoke an authorization-carrying skill (`/merge`, `/wrap`, `/pr-monitor-and-manage`) unless the user explicitly requested that outcome.
+> **Never:** Mention unmatched skills or infer authorization for `/merge`, `/wrap` or `/pr-monitor-and-manage` from a skill match. Follow the user’s explicit request or the standing merge authorization in `CLAUDE.md`.
 
 ## Reaching Subagents
 
