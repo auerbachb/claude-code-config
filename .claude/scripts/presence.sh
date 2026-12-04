@@ -2,7 +2,7 @@
 # presence.sh — the operator's here-or-away state, one record for every thread.
 # catalog: scheduling-monitoring — Presence windows: one global here-or-away state with an end time, read with one call; one thread asks the dialog
 #
-# PURPOSE (issues #2293 and #2294, increments 1 and 2 of 4)
+# PURPOSE (issues #2293–#2296, presence windows)
 #   Agents otherwise guess whether the operator is at the computer. This stores
 #   the declared answer once, globally (the operator is one person), and
 #   arbitrates which single thread asks the dialog that collects it. A window
@@ -11,12 +11,12 @@
 #   defaults, once for all threads; the operator's next message ends that
 #   (`return`). Nothing here runs on a timer and nothing opens a question by
 #   itself. The pre-leave pass and the long-away check-in are issue #2295
-#   (Ask now before the window; one daytime midpoint push). Work planning
-#   around the window is still a later increment (issue #2296).
+#   (Ask now before the window; one daytime midpoint push). The final increment
+#   orders eligible work and groups reversible defaults at the here-window boundary.
 #   Contract and rationale: .claude/reference/presence-windows.md.
 #
 # USAGE
-#   presence.sh status [--json]     one call: state, end, time left. State is here | away | unset.
+#   presence.sh status [--json] [--strict]  one call: state, end, time left. State is here | away | unset.
 #   presence.sh is-away             exit 0 when away (an active unattended window counts), 1 not away,
 #                                   21 unknown: the state could not be evaluated (no jq, no decision library,
 #                                   an unreadable or corrupt state file, a pending closing correction); a
@@ -49,6 +49,7 @@
 #   presence.sh relist              a return winner stopped listing (the dialog is still "listing" after two
 #                                   minutes): take over the return and list. Exit 0 taken, 10 another took it, 1 none stale, 11 the write failed
 #   presence.sh dialog-claim        claim the pending post-return dialog once, globally. Exit 0 claimed, else 1
+#   presence.sh plan [--complete] [--pick N]   rank eligible {number,labels} rows from stdin; --complete attests all scoped alternatives checked
 #   presence.sh dialog-ready [--now]  the return's winner finished listing: open the dialog for the next message,
 #                                   or with --now claim it for this turn (nothing was saved). Exit 0 done, else 1
 #   presence.sh probe               one read, one word for a hook: lapsed | lapsed-claimed | returning | dialog | none
@@ -131,15 +132,25 @@ LIB_DIR="$HERE/lib"
 . "$LIB_DIR/saved-question-return.bash"
 JQ_DECIDE_INCLUDE='include "presence-decision";'
 
-# The effective state as one JSON object. Never fails: an unreadable file is "unset".
+# Display reads keep their historical unset fallback. Scheduling and question
+# routing validate the same snapshot they consume and report an unknown read.
 effective_json() {
-  local n
+  local strict="${1:-0}" n prefix="$JQ_DECIDE_INCLUDE" opts=(-c)
   n=$(now)
   if [ ! -f "$STATE_FILE" ]; then
+    if [ "$strict" -eq 1 ]; then
+      strict_away || { printf 'presence.sh: %s\n' "$STRICT_WHY" >&2; return "$UNKNOWN_RC"; }
+    fi
     printf '{"state":"unset","source":"none","until_epoch":null,"declared_epoch":null,"machine_on":true,"expired":false,"lapsed":false,"away":false,"remaining_seconds":null,"now_epoch":%s}\n' "$n"
     return 0
   fi
-  "$JQ" -L "$LIB_DIR" -c --argjson now "$n" "$JQ_DECIDE_INCLUDE"'
+  if [ "$strict" -eq 1 ]; then
+    opts=(-cs)
+    prefix="$prefix"' strict_away($now) as $verified | .[0]
+      | if (.presence.here_window | type) as $t | $t == "null" or $t == "string"
+        then . else error("invalid here window identity") end | '
+  fi
+  "$JQ" -L "$LIB_DIR" "${opts[@]}" --argjson now "$n" "$prefix"'
     (.presence | if type == "object" then . else {} end) as $p
     | (.unattended | if type == "object" then . else {} end) as $u
     | decide($p; $u; $now)
@@ -147,8 +158,14 @@ effective_json() {
            lapsed: (.lapse != null),
            remaining_seconds: (if (.until_epoch | isnum) then ([.until_epoch - $now, 0] | max) else null end),
            now_epoch: $now}
-    | del(.lapse)' "$STATE_FILE" 2>/dev/null ||
-    printf '{"state":"unset","source":"none","until_epoch":null,"declared_epoch":null,"machine_on":true,"expired":false,"lapsed":false,"away":false,"remaining_seconds":null,"now_epoch":%s}\n' "$n"
+    | if .source == "presence" and .state == "here" and (.away | not) then
+        .here_window = ($p.here_window // ("legacy-" + (.declared_epoch | tostring)))
+      else . end
+    | del(.lapse)' "$STATE_FILE" 2>/dev/null && return 0
+  if [ "$strict" -eq 1 ]; then
+    printf 'presence.sh: could not validate the presence snapshot\n' >&2; return "$UNKNOWN_RC"
+  fi
+  printf '{"state":"unset","source":"none","until_epoch":null,"declared_epoch":null,"machine_on":true,"expired":false,"lapsed":false,"away":false,"remaining_seconds":null,"now_epoch":%s}\n' "$n"
 }
 
 status_line() { # JSON
@@ -175,16 +192,50 @@ EOF
 }
 
 cmd_status() {
-  local json=0 j
+  local json=0 strict=0 j
   while [ $# -gt 0 ]; do
     case "$1" in
+      --strict) strict=1; shift ;;
       --json) json=1; shift ;;
       *) die_usage "unknown argument to status: $1" ;;
     esac
   done
-  reconcile_closing
-  j=$(effective_json)
+  if ! reconcile_closing && [ "$strict" -eq 1 ]; then
+    printf 'presence.sh: closing deadline reconciliation is pending\n' >&2
+    return "$UNKNOWN_RC"
+  fi
+  j=$(effective_json "$strict") || return $?
   if [ "$json" -eq 1 ]; then printf '%s\n' "$j"; else status_line "$j"; fi
+}
+
+# A selection read, never a launch. Only the caller knows whether the scoped
+# queues and backlog have been exhausted and every hard admission gate passed.
+cmd_plan() {
+  local complete=false window plan pick="" reason target
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --complete) complete=true; shift ;;
+      --pick) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_usage "--pick needs an issue number"
+              pick="$2"; shift 2 ;;
+      *) die_usage "plan takes --complete and --pick N" ;;
+    esac
+  done
+  window=$(cmd_status --strict --json) || return $?
+  plan=$("$JQ" -cse --argjson window "$window" --argjson complete "$complete" -f "$LIB_DIR/presence-plan.jq") || return 1
+  if [ -n "$pick" ]; then
+    "$JQ" -e --arg issue "$pick" '.ready[0] == $issue' <<< "$plan" >/dev/null || {
+      printf 'presence.sh: choice changed; reselect before launch\n' >&2; return 10; }
+    if [ "$("$JQ" -r '.mode' <<< "$plan")" = away ]; then
+      if [ -n "$REPO" ]; then
+        target=$(cd "${CWD:-$PWD}" && "$SESSION_STATE_SH" --repo-key) || return 1
+        [ "$target" = "$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')" ] || {
+          printf 'presence.sh: the selection and away-log checkout refer to different repositories\n' >&2; return 1; }
+      fi
+      reason=$("$JQ" -r '.reason' <<< "$plan")
+      "$HERE/away-log.sh" append --cwd "${CWD:-$PWD}" --kind decision --text "Selected #$pick: $reason" >/dev/null || return 1
+    fi
+  fi
+  printf '%s\n' "$plan"
 }
 
 # The STRICT read behind the predicates (is-away, ask; issue #2706). effective_json above is
@@ -361,7 +412,8 @@ cmd_set() {
   fi
 
   # Two operator declarations can land during one clock second with identical fields.
-  local checkin_window=null
+  local checkin_window=null here_window=null
+  [ "$want" = away ] || here_window="here-$n-$$-$RANDOM-$RANDOM"
   [ "$kind" != timed ] || checkin_window="away-$n-$$-$RANDOM-$RANDOM"
   local sets
   sets=(--set ".presence.state=$([ "$want" = away ] && echo away || echo here)"
@@ -372,6 +424,7 @@ cmd_set() {
         --set ".presence.dismissed_until=null"
         --set ".presence.return=null"
         --set ".presence.window_kind=$kind"
+        --set ".presence.here_window=$here_window"
         --set ".presence.checkin_window=$checkin_window"
         --set ".presence.checkin=null")
   # A closing window remembers whose /leave-by deadline it follows, so a later evaluation can
@@ -457,6 +510,10 @@ cmd_set() {
     sets+=(--set ".presence.reservation=null")
   fi
 
+  local prior_here=""
+  if [ -d "${UNATTENDED_DIR:-$HOME/.claude/unattended}" ]; then
+    prior_here=$(effective_json | "$JQ" -r '.here_window // empty') || prior_here=""
+  fi
   rc=0
   "$SESSION_STATE_SH" "${cas[@]}" ${decl_guard[@]+"${decl_guard[@]}"} "${sets[@]}" >/dev/null || rc=$?
   case "$rc" in
@@ -478,6 +535,9 @@ cmd_set() {
   fi
   if [ "$want" = away ]; then
     print_checkin_watch "$n" "${until:-}" "$kind"
+  fi
+  if [ -n "$prior_here" ]; then
+    "$UNATTENDED_SH" digest --ended-here "$prior_here" || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
   fi
   cmd_status
   if [ "$want" = closing ]; then
@@ -893,6 +953,11 @@ cmd_expire() {
     printf 'presence: your at-computer window ended %s. Threads now record questions and take reversible defaults, and park steps that are not reversible, until you send a message; no menu opens before that.\n' "$(fmt_time "$until")"
     printf 'Print the line above once, then (once only) call the PushNotification tool with exactly this text: %s\n' "$PUSH_TEXT"
     printf 'Afterwards run: %s push-result sent|missed --generation %s   (missed when the push could not be delivered; never retry it)\n' "$SELF_Q" "$gen"
+    local defaults="" drc=0
+    defaults=$("$UNATTENDED_SH" digest --boundary-defaults 2>/dev/null) || drc=$?
+    [ -z "$defaults" ] || printf 'Show these saved defaults together, without opening a menu:\n%s\n' "$defaults"
+    [ "$drc" -eq 0 ] || printf 'Saved defaults could not all be listed; retry unattended.sh digest --boundary-defaults.\n'
+
   else
     # Keep what was listed even when one repo's file could not be read: the others still print.
     local list="" lrc=0
@@ -1154,6 +1219,7 @@ set -- ${args[@]+"${args[@]}"}
 
 case "$sub" in
   status) cmd_status "$@" ;;
+  plan) cmd_plan "$@" ;;
   is-away) cmd_is_away ;;
   set) cmd_set "$@" ;;
   ask) cmd_ask "$@" ;;

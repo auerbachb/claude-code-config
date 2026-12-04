@@ -263,7 +263,7 @@ SCOPE_JQ='def mine($repo; $sid; $s): ((.repo // "") | ascii_downcase) == ($repo 
 
 Q=""
 if [ -x "$HERE/unattended.sh" ]; then
-  Q=$(cd "$CWD" 2>/dev/null && "$HERE/unattended.sh" list --all --json 2>/dev/null) || Q=""
+  Q=$(cd "$CWD" 2>/dev/null && "$HERE/unattended.sh" list --all --json --for-delivery 2>/dev/null) || Q=""
 fi
 if [ -n "$Q" ] && printf '%s' "$Q" | "$JQ" -e 'type == "array"' >/dev/null 2>&1; then
   printf '%s' "$Q" | "$JQ" -c --arg scope "$SCOPE" --arg repo "$QREPO" --arg sid "$SID" "$SCOPE_JQ"'

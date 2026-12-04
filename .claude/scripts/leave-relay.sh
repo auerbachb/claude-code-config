@@ -11,9 +11,11 @@
 # USAGE
 #   leave-relay.sh status  --repo OWNER/NAME --session ID [--now EPOCH]
 #   leave-relay.sh recover --repo OWNER/NAME --session ID [--now EPOCH]
+#   leave-relay.sh notice  --repo OWNER/NAME --session ID
 #   leave-relay.sh prove   --repo OWNER/NAME --generation TOKEN
 #   leave-relay.sh ack     --repo OWNER/NAME --session ID --generation TOKEN
 #                          --task-id ID [--role declarer|relay]
+#   leave-relay.sh begin    --repo OWNER/NAME --session ID --generation TOKEN
 #   leave-relay.sh complete --repo OWNER/NAME --session ID --generation TOKEN
 #   leave-relay.sh drop    --repo OWNER/NAME --session ID
 #   leave-relay.sh --help | -h
@@ -38,8 +40,8 @@
 # copy is absent. Exit 4 is an unreadable state file.
 #
 # EXIT CODES
-#   0  status/recover/ack/complete/drop/prove succeeded
-#   1  prove or ack or complete rejected the generation; nothing was written
+#   0  requested operation succeeded
+#   1  prove, begin, ack or complete rejected the generation; nothing was written
 #   2  usage error
 #   4  state could not be read (not "no declaration")
 
@@ -55,18 +57,19 @@ usage_error() {
 }
 
 show_help() {
-  sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; n = 1; next } { exit } END { exit(n ? 0 : 1) }' "$0" ||
+    { printf 'leave-relay.sh: could not extract help header\n' >&2; return 70; }
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   show_help
-  exit 0
+  exit $?
 fi
 
 CMD="${1:-}"
 shift || usage_error "missing command"
 case "$CMD" in
-  status|recover|prove|ack|complete|drop) ;;
+  status|recover|notice|prove|ack|begin|complete|drop) ;;
   *) usage_error "unknown command: $CMD" ;;
 esac
 
@@ -102,15 +105,11 @@ while [ $# -gt 0 ]; do
 done
 
 safe_repo() {
-  case "$1" in
-    */*) ;;
-    *) return 1 ;;
-  esac
-  printf '%s' "$1" | grep -E '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' >/dev/null 2>&1
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
 }
 
 safe_token() {
-  printf '%s' "$1" | grep -E '^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$' >/dev/null 2>&1
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ ]]
 }
 
 [ -n "$REPO" ] || usage_error "--repo is required"
@@ -123,7 +122,7 @@ case "$CMD" in
     ;;
 esac
 case "$CMD" in
-  prove|ack|complete)
+  prove|ack|begin|complete)
     [ -n "$GENERATION" ] || usage_error "--generation is required"
     safe_token "$GENERATION" || usage_error "--generation has an unsafe character"
     ;;
@@ -148,6 +147,15 @@ fi
 if [ -z "${HOME:-}" ]; then
   printf 'ERROR: HOME is unset — session state is unavailable\n' >&2
   exit 4
+fi
+
+# The existing ceiling ticks every 30 seconds. Most sessions have no declared
+# deadline. This is only a cheap negative screen on the atomic state file.
+# The normal reader and generation proof below govern every positive notice.
+if [ "$CMD" = notice ]; then
+  [ -s "$HOME/.claude/session-state.json" ] || exit 0
+  jq -e --arg r "$REPO" '.repos[$r].leave.active == true' \
+    "$HOME/.claude/session-state.json" >/dev/null 2>&1 || exit 0
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/leave-relay.XXXXXX") || {
@@ -292,6 +300,21 @@ do_status() {
   exit 0
 }
 
+# A notice prompts a read in this session. It never carries a generation or
+# grants permission to pause. Wait for the declarer's own ack so its ceiling
+# cannot mistake the publication/ack gap for a declaration from a peer.
+do_notice() {
+  local proof
+  load_leave && load_watches || exit 4
+  proof=$(proof_token)
+  [ -n "$proof" ] && safe_token "$proof" || exit 0
+  [ "$(declarer_present "$proof")" = yes ] || exit 0
+  if [ "$(my_field generation)" = "$proof" ] && { [ -n "$(my_field task_id)" ] || [ "$(my_field begun)" = true ] || [ "$(my_field completed)" = true ]; }; then
+    exit 0
+  fi
+  printf "Leave-time notice: run leave-relay.sh status --repo %s --session %s now. Follow /leave-by Step 8r: arm and ack this session's Monitor on arm; run Step 8r's begin proof and pause this thread within the remaining recorded deadline on due. Stay quiet otherwise. Never arm, change or cancel a deadline from this notice.\n" "$REPO" "$SESSION"
+}
+
 do_prove() {
   local proof
   load_leave || { printf 'unreadable\n'; exit 4; }
@@ -354,40 +377,56 @@ do_prove_quiet() {
   return 1
 }
 
-do_complete() {
-  local proof task role acked obj rc
-  rc=0
-  do_prove_quiet || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    exit "$rc"
-  fi
-  load_watches || { printf 'unreadable\n'; exit 4; }
-  proof=$(proof_token)
-  if [ "$(my_field generation)" != "$proof" ]; then
-    printf 'rejected\n'
-    exit 1
-  fi
-  task=$(my_field task_id)
-  role=$(my_field role)
-  acked=$(my_field acked_at)
-  [ -n "$role" ] || role="relay"
-  obj=$(jq -nc --arg g "$proof" --arg t "$task" --arg r "$role" --arg at "$acked" \
-    '{generation:$g, task_id:$t, role:$r, completed:true, acked_at:$at}') || {
-    printf 'unreadable\n'
-    exit 4
-  }
-  rc=0
-  "$SS" --set "$WATCH_PATH=$obj" >/dev/null 2>&1 || rc=$?
-  if [ "$rc" -eq 6 ]; then
+do_receipt() {
+  local prior obj epoch now_iso rc attempt proof result
+  # Verify the declaration and the prior session receipt under one write lock.
+  # Retry a concurrent declarer disarm or watcher update against its new state.
+  for attempt in 1 2; do
+    load_leave && load_watches || { printf 'unreadable\n'; exit 4; }
+    proof=$(proof_token)
+    prior=$(jq -c --arg s "$SESSION" '.[$s] // null' "$TMP/watches.json") || exit 4
+    if [ "$CMD" = begin ]; then
+      epoch=$(checkin_epoch)
+      if [ "$proof" != "$GENERATION" ] || [ -z "$epoch" ] || [ $((NOW + 120)) -lt "$epoch" ] ||
+         [ "$(declarer_present "$GENERATION")" != yes ]; then break; fi
+      if [ "$(my_field generation)" = "$GENERATION" ]; then
+        [ "$(my_field role)" != declarer ] || break
+        if [ "$(my_field completed)" = true ]; then printf 'done\n'; exit 0; fi
+        obj=$(jq -c '.begun = true' <<<"$prior") || exit 4
+      else
+        # Inline due: this session never armed a Monitor. Give the proof a
+        # receipt without inventing a runtime task ID.
+        now_iso=$(date -u +%FT%TZ) || exit 4
+        obj=$(jq -nc --arg g "$GENERATION" --arg at "$now_iso" \
+          '{generation:$g, role:"relay", task_id:null, begun:true, completed:false, acked_at:$at}') || exit 4
+      fi
+      result=proved
+    else
+      [ "$(my_field generation)" = "$GENERATION" ] || break
+      if [ "$proof" != "$GENERATION" ]; then
+        # Step 8.6 naturally retires the declaration after the declarer
+        # finishes. Step 9 cancellation clears the generation copy instead.
+        # Only complete an existing peer receipt; never authorise a new pause.
+        [ "$(my_field role)" = relay ] &&
+          { [ "$(my_field begun)" = true ] || [ -n "$(my_field task_id)" ]; } &&
+          jq -e --arg g "$GENERATION" '.active == false and .winddown_generation == null
+            and .declaration_generation == $g and .winddown_scheduled != false' \
+            "$TMP/leave.json" >/dev/null || break
+      fi
+      obj=$(jq -c '.completed = true' <<<"$prior") || exit 4
+      result=completed
+    fi
     rc=0
-    "$SS" --set "$WATCH_PATH=$obj" >/dev/null 2>&1 || rc=$?
-  fi
-  if [ "$rc" -ne 0 ]; then
-    printf 'unreadable\n'
-    exit 4
-  fi
-  printf 'completed\n'
-  exit 0
+    "$SS" --cas "$WATCH_PATH=$obj" --expect "$prior" \
+      --expect-at "$LEAVE_PATH" "$(jq -c . "$TMP/leave.json")" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) printf '%s\n' "$result"; exit 0 ;;
+      7) continue ;;
+      6) [ "$attempt" -lt 2 ] && continue ;;
+    esac
+    printf 'unreadable\n'; exit 4
+  done
+  printf 'rejected\n'; exit 1
 }
 
 do_drop() {
@@ -413,8 +452,9 @@ do_drop() {
 
 case "$CMD" in
   status|recover) do_status ;;
+  notice) do_notice ;;
   prove) do_prove ;;
   ack) do_ack ;;
-  complete) do_complete ;;
+  begin|complete) do_receipt ;;
   drop) do_drop ;;
 esac

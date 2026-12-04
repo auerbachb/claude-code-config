@@ -73,6 +73,8 @@ expect_line "second session is told to arm" "arm $GEN $CHECKIN"
 
 run_out 0 "$REL" recover --repo "$REPO" --session sess-b --now 100 || true
 expect_line "first recover owns the declaration" "declarer $GEN $CHECKIN"
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+expect_line "publication alone cannot wake the declarer as its own peer" ""
 
 run_out 0 "$REL" prove --repo "$REPO" --generation "$GEN" || true
 expect_line "live generation proves" "proved"
@@ -86,6 +88,42 @@ expect_line "other repo is rejected" "rejected"
 run_out 0 "$REL" ack --repo "$REPO" --session sess-a --generation "$GEN" --task-id decl-task --role declarer --now 100 || true
 expect_line "declarer ack" "acked"
 
+# Exercise both real delivery entry points. The hook registration scopes the
+# existing Monitor to the payload checkout, even if the shell names another.
+export CLAUDE_BGWORK_MARKER_DIR="$TMP/markers" CLAUDE_BGWORK_LOG_DIR="$TMP/logs"
+mkdir -p "$CLAUDE_BGWORK_MARKER_DIR" "$TMP/checkout"
+git -C "$TMP/checkout" init -q
+git -C "$TMP/checkout" remote add origin "https://github.invalid/$REPO.git"
+CEIL="$ROOT/.claude/scripts/bgwork-ceiling.sh"
+HOOKS="$ROOT/.claude/hooks"
+watch_cmd=$("$CEIL" --arm-command --session sess-b)
+jq -nc --arg cmd "$watch_cmd" --arg cwd "$TMP/checkout" \
+  '{tool_name:"Monitor",session_id:"sess-b",cwd:$cwd,tool_input:{command:$cmd}}' |
+  CLAUDE_SESSION_REPO="$OTHER" "$HOOKS/bgwork-ceiling-arm.sh" >/dev/null || fail "ceiling hook"
+tick_note=$(CLAUDE_SESSION_REPO="$OTHER" "$CEIL" --tick --session sess-b)
+idle_note=$(jq -nc --arg cwd "$TMP/checkout" \
+  '{hook_event_name:"SessionStart",session_id:"sess-c",cwd:$cwd}' | "$HOOKS/pause-all-relay.sh")
+[[ -z "$idle_note" ]] || fail "idle newcomer was told to wind down"
+"$ROOT/.claude/scripts/background-task-registry.sh" --repo "$REPO" --register \
+  --session sess-c --task-id existing-job --type bash || fail "seed restored session task"
+start_note=$(jq -nc --arg cwd "$TMP/checkout" \
+  '{hook_event_name:"SessionStart",session_id:"sess-c",cwd:$cwd}' |
+  CLAUDE_SESSION_REPO="$OTHER" "$HOOKS/pause-all-relay.sh")
+for entry in "sess-b:$tick_note" "sess-c:$start_note"; do
+  sid=${entry%%:*}; notice=${entry#*:}
+  if [[ "$notice" == *"status --repo $REPO --session $sid "* && "$notice" != *"$GEN"* ]]; then
+    ok "$sid receives a scoped, token-free notice"
+  else
+    fail "$sid expected read-only scoped notice, got: $notice"
+  fi
+done
+run_out 0 "$REL" notice --repo "$REPO" --session sess-a || true
+expect_line "the declaring session stays quiet on its ceiling" ""
+run_out 0 "$REL" notice --repo "$OTHER" --session sess-b || true
+expect_line "another repo sees no notice" ""
+run_out 2 "$REL" notice --repo "$REPO" --session $'sess-b\nnot-a-session' || true
+[ -z "$REL_OUT" ] || fail "multiline session id entered a notice"
+
 run_out 1 "$REL" ack --repo "$REPO" --session sess-b --generation "$GEN" --task-id relay-task --role declarer --now 100 || true
 expect_line "second declarer is rejected" "rejected"
 
@@ -97,6 +135,9 @@ expect_line "relay ack" "acked"
 
 run_out 0 "$REL" status --repo "$REPO" --session sess-b --now 100 || true
 expect_line "acked relay is watching" "watching $GEN"
+
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+expect_line "acknowledged peer stays quiet on its ceiling" ""
 
 # The ack must not rewrite the declaration the declarer owns.
 LEAVE_AFTER=$("$SS" --get-json ".repos[\"$REPO\"].leave" 2>/dev/null) || LEAVE_AFTER=""
@@ -113,6 +154,41 @@ fi
 run_out 0 "$REL" status --repo "$REPO" --session sess-c --now 100 || true
 expect_line "late session is told to arm" "arm $GEN $CHECKIN"
 
+# A newly active session may discover the record at check-in. It has no
+# Monitor to ack. It must not complete early, nor invent an ID on completion.
+run_out 1 "$REL" complete --repo "$REPO" --session inline --generation "$GEN" --now 100 || true
+expect_line "an unarmed session cannot finish early" "rejected"
+run_out 1 "$REL" begin --repo "$REPO" --session inline --generation "$GEN" --now 100 || true
+expect_line "an inline session cannot begin early" "rejected"
+run_out 0 "$REL" begin --repo "$REPO" --session inline --generation "$GEN" --now "$CHECKIN" || true
+expect_line "an inline due session proves and records its start" "proved"
+# The declarer naturally retires while the peer is inside its own /pause.
+"$SS" --set ".repos[\"$REPO\"].leave.active=false" --set ".repos[\"$REPO\"].leave.winddown_generation=null" || fail "retire declaration"
+run_out 1 "$REL" begin --repo "$REPO" --session stranger --generation "$GEN" --now "$CHECKIN" || true
+expect_line "retirement cannot authorize a new pause" "rejected"
+run_out 1 "$REL" complete --repo "$REPO" --session stranger --generation "$GEN" --now "$CHECKIN" || true
+expect_line "retirement cannot create a new receipt" "rejected"
+run_out 0 "$REL" complete --repo "$REPO" --session inline --generation "$GEN" --now "$CHECKIN" || true
+expect_line "a due session records its inline pause" "completed"
+inline=$("$SS" --get-json ".repos[\"$REPO\"].leave_watches.inline")
+jq -e '.completed == true and .task_id == null' <<<"$inline" >/dev/null || fail "inline pause invented a task"
+run_out 0 "$REL" notice --repo "$REPO" --session inline || true
+expect_line "completed inline session stays quiet" ""
+"$SS" --set ".repos[\"$REPO\"].leave.declaration_generation=null" || fail "invalidate token"
+run_out 1 "$REL" complete --repo "$REPO" --session inline --generation "$GEN" --now "$CHECKIN" || true
+expect_line "a cleared generation cannot complete an old receipt" "rejected"
+seed "\"$GEN\"" true true "\"$GEN\"" || fail "restore live declaration"
+
+
+# A restore can land between generation publication and the declarer ack.
+# Its existing job gets a real retry path; an idle session got none above.
+"$SS" --set ".repos[\"$REPO\"].leave_watches[\"sess-a\"].generation=\"pending\"" || fail "model publication gap"
+gap_note=$(jq -nc --arg cwd "$TMP/checkout" \
+  '{hook_event_name:"SessionStart",session_id:"sess-c",cwd:$cwd}' | "$HOOKS/pause-all-relay.sh")
+[[ "$gap_note" == *"--arm-command --session sess-c."* && "$gap_note" != *"$GEN"* ]] ||
+  fail "a restored live job in the ack gap lost its retry path"
+"$REL" ack --repo "$REPO" --session sess-a --generation "$GEN" --task-id decl-task --role declarer >/dev/null ||
+  fail "restore declarer acknowledgement"
 # Check-in time reached: wind down, once.
 run_out 0 "$REL" status --repo "$REPO" --session sess-b --now "$CHECKIN" || true
 expect_line "check-in is due" "due $GEN"
@@ -129,6 +205,8 @@ run_out 0 "$REL" status --repo "$REPO" --session sess-b --now 100 || true
 expect_line "cancel stops the old watch and says nothing else" "none stop relay-task"
 run_out 1 "$REL" prove --repo "$REPO" --generation "$GEN" || true
 expect_line "cancelled declaration does not prove" "rejected"
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+expect_line "cancel is never a fresh wind-down notice" ""
 run_out 1 "$REL" ack --repo "$REPO" --session sess-d --generation "$GEN" --task-id x --role relay --now 100 || true
 expect_line "ack after cancel writes nothing" "rejected"
 
@@ -140,6 +218,11 @@ run_out 0 "$REL" status --repo "$REPO" --session sess-b --now 100 || true
 expect_line "re-declare swaps the token and names the old task" "arm $GEN2 $CHECKIN stop relay-task"
 run_out 0 "$REL" prove --repo "$REPO" --generation "$GEN2" || true
 expect_line "new generation proves" "proved"
+run_out 0 "$REL" ack --repo "$REPO" --session sess-a --generation "$GEN2" --task-id new-decl --role declarer || true
+expect_line "re-declared generation has an owner" "acked"
+run_out 0 "$REL" notice --repo "$REPO" --session sess-b || true
+[[ "$REL_OUT" == *"status --repo $REPO --session sess-b "* && "$REL_OUT" != *"$GEN2"* ]] ||
+  fail "the moved declaration did not notify the old watcher"
 run_out 1 "$REL" prove --repo "$REPO" --generation "$GEN" || true
 expect_line "stale generation is rejected" "rejected"
 

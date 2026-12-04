@@ -201,7 +201,7 @@ esac
 if [[ "$COMMAND" == *bgwork-ceiling.sh* ]]; then
   EXPECTED_ARM=$("$CEILING_SH" --arm-command --session "$SESSION_ID" 2>/dev/null)
   if [[ -n "$EXPECTED_ARM" && "$COMMAND" == *"$EXPECTED_ARM"* ]]; then
-    "$CEILING_SH" --record-armed --session "$SESSION_ID" || true
+    CLAUDE_BGCEILING_RELAY_REPO="$REPO_KEY" "$CEILING_SH" --record-armed --session "$SESSION_ID" || true
     echo '{}'
     exit 0
   fi

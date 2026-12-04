@@ -14,6 +14,11 @@ Reading all issue bodies is expensive. Use a two-pass approach:
 - Oldest unassigned (may be neglected but important)
 - **Operator order (1B.1a):** every open issue in `PRIO_JSON.order` is a candidate whatever the signals above say, and every issue in `PRIO_JSON.parked` is dropped here, before any deep read. An ordered issue missing from 1B.2's list (past its 500-issue cap) is fetched directly — `gh issue view N --json number,title,labels,assignees,state,createdAt,updatedAt` — and joins when open, so the cap never silently drops an operator pick
 
+For [presence selection](../../../../reference/presence-windows.md#selecting-work),
+include decision-marked issues in the scoped label scan during a here window. If an away
+shortlist yields only deferred issues, extend the scan in bounded pages before using
+the no-alternative exception. A fetch cap or unread page leaves the scan incomplete.
+
 **Every issue in `NEW_ISSUES` (1B.2) joins the shortlist in addition to the quick-scan candidates**, so an issue filed since the last scan is always read, scored, and tiered on the first scan after it was filed. The 1B.5 output then **names each of them with its tier**, even when it ranks below the top 3–5, as one line after the ranked list: `New since the last scan: #N — title (Tier)` (several joined with `; `). A new issue the 1B.3 / 1B.4 checks later drop (an open PR, a dependency) is named the same way with that reason in place of the tier, so the operator sees it was picked up.
 
 **Pass 2 — Deep read:** Fetch the full bodies and comments and score the
