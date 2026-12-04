@@ -55,11 +55,11 @@ Refs: PR #N, Issue #N
 
 - **Needs you** is always first and always printed. Restate a pending question or decision with its options at their exact labels — do not paraphrase them away. With nothing pending, print `Needs you: nothing — safe to walk away`.
 - **Headline** is one line, in plain words, saying what the work was for. It is not a list of parts.
-- **What changed** bullets describe behavior: what the reader will now see or experience differently. Write them for someone who has not read the thread. Do not describe internal mechanics unless the mechanic is the change the reader will notice. State the status when the thread establishes it: "proposed, not merged yet", "merged, live from the next session", or "shipped and live". Never present an open PR's changes as already live.
+- **What changed** follows **Work summaries** in CLAUDE.md. Use only the status established in this thread. A change can be proposed, available from the next session, or already live.
 - **Impact** lines name the payoff in the style of "Fewer overnight stalls" or "Questions surfaced once on return". Each starts with ✅. Omit the whole **Impact** block when the thread names no payoff, for example a thread with no functional change (research, triage, a decision with no code shipped). Use "What changed" for what was found or decided instead, and do not invent benefits.
 - **Still running** and **Watch out** are omitted when empty. Order is fixed: Needs you, headline, What changed, Impact, Still running, Watch out, Refs.
 - **Watch out** is for things the reader may need to act on or would be surprised by: a failure, a blocker, a risk, a change that only applies from a future session, or the compaction caveat. Routine housekeeping never goes here: leftover worktrees, review-tool coverage notes, rule word counts, cleanup of finished branches, and similar.
-- **Refs** is the single trailing reference line, the only place PR and issue numbers appear. Prefix each by type (`PR #N`, `Issue #N`) and make it a markdown link when its URL is known (never invent one; otherwise plain `PR #N`). Omit the line when there are no references.
+- **Refs** follows the same rule. When included, prefix a reference by type (`PR #N`, `Issue #N`) and link it only if its URL is known.
 
 ### Bad versus good
 
@@ -106,5 +106,4 @@ Mark any other omission as `+N more` rather than overflowing quietly.
 
 - Output contains only the shape above: no greeting, no closing, no "here's your summary", no extra commentary.
 - No backticked code, file names, script names, tool names, or filesystem paths anywhere in the output, with two exceptions: a pending question's text and option labels are printed exactly as they are, and a **What changed**, **Watch out**, or **Still running** line may name an exact identifier or path when the reader must act on it or open it to find the deliverable. Describe everything else in plain words ("the question-blocking check", not a script name).
-- PR and issue numbers appear only on the final **Refs** line, except inside a pending question's text or option labels, which are printed exactly as given.
 - Never print a summary of a prior `/tldr` output.

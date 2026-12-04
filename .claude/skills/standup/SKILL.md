@@ -156,47 +156,8 @@ if [ -n "$ISSUE_NUMBER" ]; then
 fi
 ```
 
-### Step 4: Identify business themes
+### Step 4: Write the standup
 
-Group the PRs/issues into **2-5 business themes** based on what they collectively accomplish. A theme is a capability or milestone, not a file or module. Examples of good themes:
-- "Carrier classification pipeline is production-ready"
-- "Portal coverage map is now accurate and scrapable"
-- "Batch scraping infrastructure is ready to execute"
+Use the **Work summaries** rule in CLAUDE.md for the report. The worked December 3 example in `.claude/reference/decision-only-output.md` shows the format.
 
-Each theme should map to one section of the report.
-
-## How to write the report
-
-### Opening line
-Lead with scale stats in a single line:
-```text
-Since [time reference]: [N] PRs merged, [K] open, ~[M] issues closed, ~[L] lines added / ~[D] removed (~[net] net)
-```
-- Lines = sum additions and deletions across merged PRs separately, then compute net
-
-### Body: themed sections
-
-For each business theme, write a short paragraph (2-5 sentences) that explains:
-1. **What the system can now do** that it couldn't before (lead with this)
-2. **Key concrete numbers** from the PR bodies — record counts, accuracy percentages, coverage stats, state counts, etc. These make the report credible and useful.
-3. **How it fits** into the broader goal or next step
-
-Name each theme with a bold one-liner that captures the business outcome, not the technical action. e.g., "**Carrier classification pipeline is production-ready**" not "**Added classification code**".
-
-### Open PRs
-Mention open PRs inline if they relate to a theme, or as a standalone line at the end:
-```text
-**Open PR:** #N (short description of what it does and why)
-```
-
-### Closing synthesis
-End with a 1-2 sentence "net effect" that answers: "What can the system do now that it couldn't at the start of this period?" This is the single most important line — it's what a PM or exec would read if they read nothing else.
-
-## Writing rules
-- Frame everything in terms of **business value and system capabilities**, not file names or technical implementation
-- **Include concrete numbers** from PR bodies — these are what make the report useful vs. generic. Counts, percentages, thresholds, coverage metrics.
-- Group related issues/PRs into a single theme — never list PRs individually unless there are fewer than 4 total
-- Write from the user's perspective ("I" / "we") for direct paste into standup
-- No word limit — let the report be as long as it needs to be to convey meaningful context, but stay concise. Typical range: 150-400 words depending on volume of work.
-- Do NOT mention CR review cycles, code review tooling, or process details — focus on outcomes
-- Do NOT pad with filler or repeat the same point in different words
+Write from the operator’s perspective so the report can be pasted into a standup. Open with the most important result since the cutoff. For a busy period, use two to five short sections. Include specific counts or measurements from the underlying evidence where they explain the result. Use open work to explain what is still pending. Give PR counts, line totals or other engineering activity metrics only when requested.
