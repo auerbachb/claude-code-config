@@ -140,7 +140,7 @@ def identity(machine, controller, runners):
 
 def publish(config, deadline, return_epoch):
     current = load("receipt.json")
-    if current:
+    if current and not current.get("returning"):
         if current.get("confirmed"):
             return "Runner downtime already sent for this Mac."
         # Retrying an uncertain write replays its exact identity and values.
@@ -194,6 +194,11 @@ def clear(deadline, automatic):
         return ""
     if automatic and not returned(receipt["wake"], wake_marker(), receipt["started"]):
         return ""
+    # A timeout can follow an accepted back. Mark that possibility durably before
+    # dispatch: another operator pause must supersede it with a fresh generation.
+    if not receipt.get("returning"):
+        receipt["returning"] = True
+        save("receipt.json", receipt)
     send(receipt, "back", deadline)
     (ROOT / "receipt.json").unlink()
     return "Runner downtime cleared for " + ", ".join(receipt["runners"]) + "."

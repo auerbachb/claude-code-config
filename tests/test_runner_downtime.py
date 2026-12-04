@@ -154,12 +154,20 @@ class TestDowntime(unittest.TestCase):
         receipt = json.loads(path.read_text())
         self.assertFalse(receipt["confirmed"])
         self.assertIn("incomplete", self.cli("identity", "m5", "example/control", '{"example/app":["m5-runner"]}'))
-        self.assertIn("incomplete", self.cli("back"))
-        self.assertTrue(path.exists())
+        # An uncertain down retries the original request with the same generation.
         (self.tmp / "fail").unlink()
         self.assertIn("sent", self.down())
-        self.assertIn("cleared", self.cli("back"))
         self.assertEqual(len({e["generation"] for e in self.events()}), 1)
+        # The return reaches the recipient but its acknowledgement is lost.
+        (self.tmp / "fail").touch()
+        self.assertIn("incomplete", self.cli("back"))
+        self.assertTrue(json.loads(path.read_text())["returning"])
+        self.assertEqual(json.loads((self.tmp / "availability").read_text())["m2"]["action"], "back")
+        (self.tmp / "fail").unlink()
+        self.assertIn("sent", self.down())
+        self.assertGreater(self.events()[-1]["generation"], receipt["generation"])
+        self.assertEqual(json.loads((self.tmp / "availability").read_text())["m2"]["action"], "down")
+        self.assertIn("cleared", self.cli("back"))
 
     def test_real_wake_only_and_retry_after_connectivity_returns(self):
         self.register()
