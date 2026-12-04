@@ -39,9 +39,9 @@ def read_sources(personal):
     # A personal skill may run outside this checkout. Embed the rule at publish
     # time so the chat-only recap never has to open a policy file or use a tool.
     guidance = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    paragraphs = [part.strip() for part in guidance.split("\n\n")
-                  if part.strip().startswith("**Work summaries.**")]
-    if len(paragraphs) != 1:
+    rules = [line.strip() for line in guidance.splitlines()
+             if line.strip().startswith("**Work summaries.**")]
+    if len(rules) != 1:
         raise ValueError("expected one Work summaries rule in CLAUDE.md")
     for skill in ("standup", "tldr"):
         path = "skills/" + skill + "/SKILL.md"
@@ -49,7 +49,7 @@ def read_sources(personal):
         pointer = WORK_SUMMARY_POINTER.encode()
         if content.count(pointer) != 1:
             raise ValueError("expected one Work summaries pointer in " + path)
-        files[path] = (content.replace(pointer, paragraphs[0].encode()), executable)
+        files[path] = (content.replace(pointer, rules[0].encode()), executable)
 
     profile = (ROOT / ".codex/profiles" / PROFILE).read_bytes()
     files[PROFILE] = (profile, False)

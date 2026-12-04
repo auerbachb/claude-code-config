@@ -43,8 +43,10 @@ class PublisherTests(unittest.TestCase):
             source = (ROOT / ".codex/skill-src" / name / "SKILL.md").read_text()
             if name in ("standup", "tldr"):
                 heading = "**Work summaries.**"
-                rule = heading + (ROOT / "CLAUDE.md").read_text().split(heading, 1)[1].split("\n\n", 1)[0]
+                rule = heading + (ROOT / "CLAUDE.md").read_text().split(heading, 1)[1].splitlines()[0]
                 self.assertEqual(installed.count(rule), 1)
+                self.assertNotIn("**Action first.**", installed)
+                self.assertNotIn("**Evidence survives silence.**", installed)
                 source = source.replace("Follow the **Work summaries** rule in the project guidance.", rule)
             self.assertEqual(installed, source)
         analyzer = self.personal / "markdown-audit/scripts/mdaudit.py"
