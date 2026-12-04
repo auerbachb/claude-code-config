@@ -105,11 +105,18 @@ if [[ -n "$repo_key" && -n "$state_file" && -f "$state_file" ]] && command -v jq
       def other_prs:
         [ .repos // {} | if type == "object" then to_entries[] else empty end
           | select(.key != $key) | .value.prs // {} | if type == "object" then keys[] else empty end ];
-      # An agent belongs to this repo when stamped with it, or, unstamped, when its
-      # PR is tracked here and by no other repo. Anything else is dropped.
+      # An agent belongs to this repo when a repo tag says so. .owner_repo wins
+      # over a legacy .repo (session-state schema; the board reads them in that
+      # order). Either tag is trimmed and compared lowercase. A tag that names
+      # another repo is dropped even when its PR number is tracked here. With
+      # neither tag, keep it only when its PR is tracked here and by no other repo.
+      def nonblank:
+        if type == "string" then gsub("^[[:space:]]+|[[:space:]]+$"; "") else "" end;
       def own_agent($mine; $others):
-        (.owner_repo | lc) as $o
-        | if $o != null and $o != "" then $o == $key
+        (.owner_repo | nonblank) as $o
+        | (.repo | nonblank) as $r
+        | if $o != "" then ($o | ascii_downcase) == $key
+          elif $r != "" then ($r | ascii_downcase) == $key
           else (.pr // null | if . == null then false else tostring end) as $p
             | $p != false and ($mine | index($p)) != null and ($others | index($p)) == null
           end;
