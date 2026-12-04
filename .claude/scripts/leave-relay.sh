@@ -40,8 +40,8 @@
 # copy is absent. Exit 4 is an unreadable state file.
 #
 # EXIT CODES
-#   0  status/recover/ack/complete/drop/prove succeeded
-#   1  prove or ack or complete rejected the generation; nothing was written
+#   0  requested operation succeeded
+#   1  prove, begin, ack or complete rejected the generation; nothing was written
 #   2  usage error
 #   4  state could not be read (not "no declaration")
 
@@ -57,12 +57,13 @@ usage_error() {
 }
 
 show_help() {
-  sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; n = 1; next } { exit } END { exit(n ? 0 : 1) }' "$0" ||
+    { printf 'leave-relay.sh: could not extract help header\n' >&2; return 70; }
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   show_help
-  exit 0
+  exit $?
 fi
 
 CMD="${1:-}"
