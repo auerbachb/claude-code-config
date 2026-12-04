@@ -45,3 +45,11 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 ---
 
 [← back to the index](../README.md)
+
+## Python helpers
+
+| Script | Purpose |
+|--------|---------|
+<!-- catalog:rows:begin kind=py -->
+| [runner-downtime.py](../runner-downtime.py) | Signal and clear planned downtime for locally registered CI runners |
+<!-- catalog:rows:end -->

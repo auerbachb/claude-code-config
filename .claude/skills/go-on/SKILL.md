@@ -12,6 +12,8 @@ argument-hint: "[--resume-options [--target LAUNCHER] | --resume-batch --target 
 
 Resume the work, whatever stopped it. Step 0 classifies the stoppage from recorded evidence and routes; Steps 0b–10 are the interrupted-review-workflow lane it routes to.
 
+On a live operator resume, run the installed [machine runner clear](../../reference/runner-downtime.md#return) before an empty-board or no-work exit. For an approved batch, clear when continuing after approval. Read-only options, previews, canceled batches, and automated resumes leave the signal alone. A failed clear does not stop the resume.
+
 ## Owner-approved Claude resume batch
 
 For exactly `--resume-batch --target LAUNCHER`, resolve only the trusted
@@ -133,6 +135,7 @@ These apply to Step 0 and to every module the lane reads.
 ---
 
 ## Step 0: Classify the stoppage (universal resume)
+
 
 Every stoppage leaves evidence. Read it, decide which class this is, and continue from the right place — the user never names the stoppage class. `/pause-resume` and `/end-resume` keep working and still own their restores; this step **routes into them** rather than reimplementing them (the "delegation, not reimplementation" rule in `/pause-resume` §Safety).
 

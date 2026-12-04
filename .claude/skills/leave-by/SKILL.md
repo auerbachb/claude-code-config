@@ -428,6 +428,8 @@ Scheduling a wake for a moment already past would fire instantly or never, and b
 
 ## Step 5: Persist the deadline and the leave block
 
+If this message gives a return as well as a departure, bind `LEAVE_RETURN_EPOCH` from the stated return using [the existing time parser](../../reference/runner-downtime.md#return-time). Otherwise leave it unset. A new declaration replaces the previous hint.
+
 Two blocks, one meaning. `.window` is the **only** home of the deadline — issue #1325's gate and
 Step 10's decline check both read `.window.deadline_epoch`, and a second copy is a second thing to
 go stale. `.leave` carries what is new: the lead time, the computed check-in, and the wind-down
@@ -449,6 +451,10 @@ esac
 if [[ "$ARM_RC" == 0 ]]; then
   WINDOW_VALUE="{\"deadline_epoch\":${DEADLINE_EPOCH},\"window_minutes\":${WINDOW_MINUTES},\"effective_window_min\":${EFFECTIVE_WINDOW_MIN},\"set_at\":\"${NOW_ISO}\"}"
   LEAVE_VALUE="{\"active\":true,\"declared_at\":\"${NOW_ISO}\",\"deadline_epoch\":null,\"checkin_epoch\":${CHECKIN_EPOCH},\"lead_minutes\":${LEAD_MIN},\"source_window_str\":$(printf '%s' "$WINDOW_STR" | jq -R .),\"winddown_task_id\":null,\"winddown_generation\":null,\"winddown_scheduled\":${WINDDOWN_SCHEDULED}}"
+  if [[ "${LEAVE_RETURN_EPOCH:-}" =~ ^[0-9]+$ ]] && [[ "$LEAVE_RETURN_EPOCH" -gt "$DEADLINE_EPOCH" ]]; then
+    LEAVE_VALUE=$(printf '%s' "$LEAVE_VALUE" | jq -c --argjson e "$LEAVE_RETURN_EPOCH" '. + {return_epoch:$e}')
+  fi
+  unset LEAVE_RETURN_EPOCH
   if [[ "$LEAVE_WRITE_MODE" == elicited ]]; then
     if [[ -n "${PROMPT_RESERVE_SH:-}" && -n "${LEAVE_PROMPT_GENERATION:-}" && -n "${ELICIT_BASELINE:-}" ]]; then
       "$PROMPT_RESERVE_SH" commit-leave --repo "$REPO_KEY" --kind leave \

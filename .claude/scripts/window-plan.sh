@@ -28,6 +28,7 @@
 # WINDOW FORMATS ACCEPTED
 #   "until H:MM AM/PM [ET]"     End clock time today in ET (tomorrow under
 #                               --next-occurrence once today's has passed)
+#   "until tomorrow H:MM [AM/PM]"  Explicit next ET calendar day, even if today's time is ahead
 #   "until H:MM"                End clock time today in ET (timezone implied)
 #   "N hours" / "N hour"        Duration in whole hours
 #   "N.5 hours"                 Duration with half-hour
@@ -112,11 +113,12 @@ if [[ "$w" == "overnight" ]]; then
   WINDOW_MINUTES=720   # 12 h default
   IS_UNATTENDED=true
 
-elif [[ "$w" =~ ^until[[:space:]]+([0-9]+):([0-9]{2})([[:space:]]*([ap]m)?)?([[:space:]]*(et|est|edt))?$ ]]; then
+elif [[ "$w" =~ ^until[[:space:]]+(tomorrow[[:space:]]+)?([0-9]+):([0-9]{2})([[:space:]]*([ap]m)?)?([[:space:]]*(et|est|edt))?$ ]]; then
   # "until H:MM AM/PM [ET]"
-  HR="${BASH_REMATCH[1]}"
-  MIN="${BASH_REMATCH[2]}"
-  AMPM="${BASH_REMATCH[4]}"
+  EXPLICIT_TOMORROW="${BASH_REMATCH[1]}"
+  HR="${BASH_REMATCH[2]}"
+  MIN="${BASH_REMATCH[3]}"
+  AMPM="${BASH_REMATCH[5]}"
 
   # Validate and convert to 24h
   HR_24=$((10#$HR))
@@ -160,24 +162,23 @@ elif [[ "$w" =~ ^until[[:space:]]+([0-9]+):([0-9]{2})([[:space:]]*([ap]m)?)?([[:
   TODAY_ET=$(TZ='America/New_York' date -j -f '%s' "$NOW_EPOCH" +'%Y-%m-%d' 2>/dev/null \
     || TZ='America/New_York' date -d "@$NOW_EPOCH" +'%Y-%m-%d' 2>/dev/null) \
     || { printf 'window-plan.sh: date error computing today in ET\n' >&2; exit 4; }
-  TARGET_SPEC="${TODAY_ET}T$(printf '%02d:%02d:00' "$HR_24" "$MIN_DEC")"
-  TARGET_EPOCH=$(TZ='America/New_York' date -j -f '%Y-%m-%dT%H:%M:%S' "$TARGET_SPEC" '+%s' 2>/dev/null \
-    || TZ='America/New_York' date -d "$TARGET_SPEC" '+%s' 2>/dev/null) \
-    || { printf 'window-plan.sh: could not compute target epoch for %s\n' "$TARGET_SPEC" >&2; exit 4; }
-
-  DIFF=$(( TARGET_EPOCH - NOW_EPOCH ))
-  if (( DIFF <= 0 )) && [[ "$NEXT_OCCURRENCE" == true ]]; then
-    # The stated clock time has passed today: use the same clock time on the
-    # next ET calendar day (calendar arithmetic, so a DST change is honoured).
+  clock_epoch() {
+    local spec="${1}T$(printf '%02d:%02d:00' "$HR_24" "$MIN_DEC")"
+    TZ='America/New_York' date -j -f '%Y-%m-%dT%H:%M:%S' "$spec" '+%s' 2>/dev/null \
+      || TZ='America/New_York' date -d "$spec" '+%s' 2>/dev/null \
+      || { printf 'window-plan.sh: could not compute target epoch for %s\n' "$spec" >&2; return 4; }
+  }
+  if [[ -z "$EXPLICIT_TOMORROW" ]]; then
+    TARGET_EPOCH=$(clock_epoch "$TODAY_ET") || exit 4
+  fi
+  if [[ -n "$EXPLICIT_TOMORROW" ]] || { [[ "$NEXT_OCCURRENCE" == true ]] && (( TARGET_EPOCH <= NOW_EPOCH )); }; then
+    # Use the next ET calendar day, even across a daylight-saving transition.
     TOMORROW_ET=$(TZ='America/New_York' date -j -v+1d -f '%Y-%m-%d' "$TODAY_ET" +'%Y-%m-%d' 2>/dev/null \
       || TZ='America/New_York' date -d "$TODAY_ET +1 day" +'%Y-%m-%d' 2>/dev/null) \
       || { printf 'window-plan.sh: date error computing tomorrow in ET\n' >&2; exit 4; }
-    TARGET_SPEC="${TOMORROW_ET}T$(printf '%02d:%02d:00' "$HR_24" "$MIN_DEC")"
-    TARGET_EPOCH=$(TZ='America/New_York' date -j -f '%Y-%m-%dT%H:%M:%S' "$TARGET_SPEC" '+%s' 2>/dev/null \
-      || TZ='America/New_York' date -d "$TARGET_SPEC" '+%s' 2>/dev/null) \
-      || { printf 'window-plan.sh: could not compute target epoch for %s\n' "$TARGET_SPEC" >&2; exit 4; }
-    DIFF=$(( TARGET_EPOCH - NOW_EPOCH ))
+    TARGET_EPOCH=$(clock_epoch "$TOMORROW_ET") || exit 4
   fi
+  DIFF=$(( TARGET_EPOCH - NOW_EPOCH ))
   if (( DIFF <= 0 )); then
     # Try next-day: maybe user said "until midnight" meaning tomorrow
     printf 'window-plan.sh: window deadline already passed (%s ET) — %d s ago\n' \

@@ -51,6 +51,11 @@ out=$(bash "$WP" --window "until 6:00 AM" --now "$NOW" --next-occurrence 2>/dev/
 check "passed clock time + --next-occurrence: tomorrow 06:00 ET" "$(field "$out" deadline_epoch)" "$(( NOW_EPOCH + 23 * 3600 ))"
 out=$(bash "$WP" --window "until 9:15 PM" --now "$NOW" --next-occurrence 2>/dev/null) || true
 check "future clock time + --next-occurrence: still today" "$(field "$out" deadline_epoch)" "$EXPECT_CLOCK"
+out=$(bash "$WP" --window "until tomorrow 9:15 PM" --now "$NOW" --next-occurrence 2>/dev/null) || true
+check "explicit tomorrow keeps its day when the time is still ahead today" "$(field "$out" deadline_epoch)" "$(( EXPECT_CLOCK + 86400 ))"
+out=$(bash "$WP" --window "until tomorrow 8:00 AM" --now "2026-03-07T12:00:00Z" 2>/dev/null) || true
+check "explicit tomorrow follows the Eastern DST change" "$(field "$out" deadline_epoch)" 1772971200
+
 # 2026-03-07T23:00:00Z is 18:00 EST; 08:00 the next day is EDT (DST starts 2026-03-08) == 12:00Z.
 out=$(bash "$WP" --window "until 8:00 AM" --now "2026-03-07T23:00:00Z" --next-occurrence 2>/dev/null) || true
 check "--next-occurrence across the DST change: 08:00 EDT" "$(field "$out" deadline_epoch)" 1772971200
