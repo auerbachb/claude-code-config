@@ -104,6 +104,7 @@ STATE_FILE="${HOME}/.claude/session-state.json"
 Q_DIR="${UNATTENDED_DIR:-${HOME}/.claude/unattended}"
 PRESENCE_SH="${UNATTENDED_PRESENCE_SH:-$HERE/presence.sh}"
 LIB_DIR="$HERE/lib"
+. "$LIB_DIR/saved-question-return.bash"
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 
 JQ=$(command -v jq 2>/dev/null) || JQ=""
@@ -333,7 +334,13 @@ cmd_on() {
 }
 
 cmd_off() {
-  "$SESSION_STATE_SH" --set ".unattended.active=false" >/dev/null || { printf 'unattended.sh: state write failed\n' >&2; return 1; }
+  local off_args=()
+  if saved_question_return_args; then
+    off_args=(--cas ".unattended.active=false" --expect "$SAVED_RETURN_ACTIVE" "${SAVED_RETURN_ARGS[@]}")
+  else
+    off_args=(--set ".unattended.active=false" --set ".unattended.menu_return=null")
+  fi
+  "$SESSION_STATE_SH" "${off_args[@]}" >/dev/null || { printf 'unattended.sh: state write failed\n' >&2; return 1; }
   # An at-computer window that ran out is "away handling" too: end it with the flag. After the flag
   # write, so a newer unattended window that was live no longer shields the older lapsed one. Best
   # effort and silent; it acts only on a lapsed window and never touches one still running.
