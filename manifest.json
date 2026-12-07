@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "pushed_at": "2026-12-02T19:49:49Z",
+  "pushed_at": "2026-12-07T17:33:29Z",
   "hostname": "Mac",
-  "log_lines": 1416,
-  "csv_rows": 56
+  "log_lines": 91,
+  "csv_rows": 24
 }
