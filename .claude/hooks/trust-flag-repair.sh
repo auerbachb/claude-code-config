@@ -2,7 +2,7 @@
 # Trust flag auto-repair — Stop hook (fires after each agent response)
 # Repairs all trust flags in ~/.claude.json so worktree-created project entries
 # don't trigger re-prompting on subsequent operations.
-# See .claude/rules/trust-dialog-fix.md for details.
+# See .claude/reference/trust-dialog-repair.md for details.
 
 # Consume stdin (required by hook protocol)
 cat > /dev/null

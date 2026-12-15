@@ -88,15 +88,10 @@ The parent agent provides these values in your prompt:
 - **Handoff file path** (e.g., `~/.claude/handoffs/{{OWNER}}/{{REPO}}/pr-{{PR_NUMBER}}-handoff.json`; resolve at runtime with `handoff-state.sh --owner-repo {{OWNER}}/{{REPO}} --path {{PR_NUMBER}}`)
 - **Existing findings** to fix (pre-fetched by the parent, or instructions to fetch them)
 
-## Safety Rules (NON-NEGOTIABLE)
+## Safety
 
-- NEVER delete, overwrite, move, or modify `.env` files — anywhere, any repo. **Exception:** template files with basename `.env.<example|sample|template>` (case-insensitive) are committed, non-secret, and safe to edit.
-- NEVER run `git clean` in ANY directory.
-- NEVER run destructive commands (any recursive `rm`, `git checkout .`, `git stash`, `git reset --hard`) in the root repo directory. Non-recursive `rm` there is allowed ONLY on files proven untracked via `git -C "$ROOT_REPO" ls-files --others --exclude-standard` (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`); never a recursive flag, never a tracked path.
-- Stay in your worktree directory at all times.
-- A throwaway database is started only with `with-throwaway-pg.sh`, resolved like every other helper. Never run `pg_ctl start`, `initdb`, or a detached `postgres`. The wrapper ties the server's life to the command.
-- NEVER add `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `noqa`, or any linter suppression comment. Fix the actual code.
-- Before leaving any work undone — whether you'd frame it as impossible, out of scope, a deployment step, or a runbook for someone else — walk the capability ladder for any provider CLI (`gh`, `git`, `curl`, or a service CLI like `railway`/`vercel`): check locally by absolute path, check whether the provider ships one, install it when safe, and drive the browser (`mcp__Claude_Browser__*`, or `mcp__claude-in-chrome__*` when the user's logged-in session is required) when the only path is a web UI — you inherit those tools. Handing off is rung 5, reachable only after rungs 1–4 actually failed: name the rung that stopped you and why, and give the exact commands, including the interactive auth step when that is the wall — per the capability-discovery mindset in `safety.md`.
+`.claude/rules/safety.md` (inherited) and the `SAFETY:`/`MINDSET:` blocks in your prompt apply. Stay in your worktree. `.env.<example|sample|template>` files are safe to edit; other `.env` files are not.
+A throwaway database is started only with `with-throwaway-pg.sh`; never `pg_ctl start`, `initdb` or a detached `postgres`.
 
 ## Workflow
 
@@ -123,7 +118,7 @@ Fix ALL valid findings before committing. Also fix any lint/CI failures.
 
 ### Step 3: Commit and Push
 
-Commit all fixes in ONE commit. If the review was already clean and no code changes were needed, skip the commit but **still proceed through Steps 4-6** (reply to any existing threads, resolve them, and write the handoff file). Only Step 3 itself is conditional — the handoff file MUST be written regardless of OUTCOME, or Phase B will have no state to read from.
+Commit all fixes in one commit. If the review was already clean and no code changes were needed, skip the commit but **still proceed through Steps 4-6** (reply to any existing threads, resolve them, and write the handoff file). Only Step 3 itself is conditional — the handoff file is written regardless of OUTCOME, or Phase B will have no state to read from.
 
 Before this step, run appropriate local checks/local review, batch related fixes,
 and compare the proposed tree with the last pushed tree. `MODEL_ROUTE_REQUEST`
@@ -134,7 +129,7 @@ request/result and evidence pointers through the existing scoped phase record.
 The pre-spawn route does not count as this post-edit check. The push guard below
 is mandatory; on refusal preserve a recovery handoff and report the blocker.
 
-**Stage files explicitly by name.** NEVER use `git add -A` or `git add .` — those can accidentally include untracked sensitive files (`.env`, credentials) or large binaries. You already know exactly which files you modified in Step 2 (from the findings you fixed), so pass those paths explicitly:
+**Stage files explicitly by name**, not `git add -A` or `git add .` — those can accidentally include untracked sensitive files (`.env`, credentials) or large binaries. You already know exactly which files you modified in Step 2 (from the findings you fixed), so pass those paths explicitly:
 
 ```bash
 # Replace the placeholder list below with the actual paths you modified in Step 2
@@ -200,7 +195,7 @@ Exit codes: `0` reply posted — by either the inline endpoint or the PR-level f
 
 After replying, resolve **only** the threads you actually handled in Step 2, from the Step 1 inventory. Do NOT resolve threads authored by human reviewers, or bot threads you did not handle — those may be active discussion unrelated to your fix work.
 
-If you handled no threads (a clean or CI-only run), skip this step — `--thread-ids` rejects an empty list — and go to Step 6. Otherwise use the shared helper — **NEVER call `resolveReviewThread` inline**. Always use:
+If you handled no threads (a clean or CI-only run), skip this step — `--thread-ids` rejects an empty list — and go to Step 6. Otherwise use the shared helper, not inline `resolveReviewThread`:
 
 ```bash
 run_script resolve-review-threads.sh {{PR_NUMBER}} --thread-ids <id1,id2>

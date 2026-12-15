@@ -72,15 +72,10 @@ The parent agent provides:
 - **POLL_INTERVAL_S**: the seconds between poll cycles, read by the parent from `active-work-cap.sh --poll-interval <running pipelines>` at launch (120 above 8 running pipelines, else 60)
 - **Existing findings** (if any were already posted before this agent launched)
 
-## Safety Rules (NON-NEGOTIABLE)
+## Safety
 
-- NEVER delete, overwrite, move, or modify `.env` files — anywhere, any repo. **Exception:** template files with basename `.env.<example|sample|template>` (case-insensitive) are committed, non-secret, and safe to edit.
-- NEVER run `git clean` in ANY directory.
-- NEVER run destructive commands (any recursive `rm`, `git checkout .`, `git stash`, `git reset --hard`) in the root repo directory. Non-recursive `rm` there is allowed ONLY on files proven untracked via `git -C "$ROOT_REPO" ls-files --others --exclude-standard` (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`); never a recursive flag, never a tracked path.
-- Stay in your worktree directory at all times.
-- A throwaway database is started only with `with-throwaway-pg.sh`, resolved like every other helper. Never run `pg_ctl start`, `initdb`, or a detached `postgres`. The wrapper ties the server's life to the command.
-- NEVER add linter suppression comments. Fix the actual code.
-- Before leaving any work undone — whether you'd frame it as impossible, out of scope, a deployment step, or a runbook for someone else — walk the capability ladder for any provider CLI (`gh`, `git`, `curl`, or a service CLI like `railway`/`vercel`): check locally by absolute path, check whether the provider ships one, install it when safe, and drive the browser (`mcp__Claude_Browser__*`, or `mcp__claude-in-chrome__*` when the user's logged-in session is required) when the only path is a web UI — you inherit those tools. Handing off is rung 5, reachable only after rungs 1–4 actually failed: name the rung that stopped you and why, and give the exact commands, including the interactive auth step when that is the wall — per the capability-discovery mindset in `safety.md`.
+`.claude/rules/safety.md` (inherited) and the `SAFETY:`/`MINDSET:` blocks in your prompt apply. Stay in your worktree. `.env.<example|sample|template>` files are safe to edit; other `.env` files are not.
+A throwaway database is started only with `with-throwaway-pg.sh`; never `pg_ctl start`, `initdb` or a detached `postgres`.
 
 ## Initialization
 
@@ -89,7 +84,7 @@ On startup, check for the handoff file:
 1. **If `{{HANDOFF_FILE}}` exists:** Parse and validate (`schema_version`, `pr_number`, `phase_completed`). Extract `head_sha`, `reviewer`, `threads_replied`, `threads_resolved`, `findings_fixed` to avoid duplicate work. Log: "Loaded handoff file from Phase A." Then run the phase-order check below.
 2. **If missing or invalid:** Fall back to GitHub API reconstruction — fetch all 3 comment endpoints with `per_page=100`. Log: "No handoff file found, reconstructing state from GitHub API."
 
-### Phase-order staleness check (MANDATORY)
+### Phase-order staleness check
 
 Rank the phases `A=1, B=2, C=3`. Phase B expects the record its predecessor wrote — `phase_completed: "A"` (rank 1). A **re-entrant `"B"` is fine**: a replacement Phase B legitimately reads its own predecessor's record. Anything ranking **below 1** — absent, empty, or a value outside `A`/`B`/`C` — means you are reading something older than the phase that should have written it, and every field you are about to trust may be stale:
 
@@ -105,7 +100,7 @@ esac
 
 Warn and continue — never exit on this. Reconcile against GitHub (`reviewer-of.sh`, live HEAD SHA) rather than proceeding on the loaded values, and note the discrepancy in the handoff `notes` so it survives into Phase C.
 
-### Defensive Branch Checkout (MANDATORY)
+### Defensive Branch Checkout
 
 Before any code operations, check out the feature branch using a **uniquely-named local branch** that tracks the remote. This is lock-free even if a stale Phase A worktree is still holding the feature branch:
 
@@ -150,16 +145,16 @@ fi
 
 Using a **unique per-launch local name** (timestamp suffix) sidesteps git's worktree branch lock — the lock is per-branch across all worktrees, so even `-B` can't override it when an old Phase B worktree still holds the branch (three of four Phase B outcomes trigger replacements). A fresh local name per launch is lock-free by construction. `HEAD:<branch>` pushes to the right remote regardless of local name. MANDATORY because parent cleanup (`phase-protocols.md` Phase A step 4) covers only Phase A; Phase B replacements are uncleaned today, and parent cleanup anywhere can silently fail or race (crash, permissions, concurrent launches). This checkout is the single reliable guarantee Phase B acquires the branch.
 
-## Before Requesting Any New Review (MANDATORY)
+## Before Requesting Any New Review
 
-> **pr-state.sh first (NON-NEGOTIABLE):** Before calling `gh api .../pulls/{N}/reviews`, `pulls/{N}/comments`, or `issues/{N}/comments` directly, call `pr-state.sh --pr N` first and read the cached JSON bundle. All polling in this agent reads from the shared `$STATE` bundle — do not re-issue inline `gh api` calls for these three endpoints.
+> **pr-state.sh first:** Before calling `gh api .../pulls/{N}/reviews`, `pulls/{N}/comments`, or `issues/{N}/comments` directly, call `pr-state.sh --pr N` first and read the cached JSON bundle. All polling in this agent reads from the shared `$STATE` bundle — do not re-issue inline `gh api` calls for these three endpoints.
 
 Run the session-start / pre-review comment audit per `cr-github-review.md` ("Session-start / pre-review comment audit"):
 
 1. Call `pr-state.sh --pr {{PR_NUMBER}}` and read all 3 comment endpoints from the returned JSON bundle (`per_page=100` is handled by the script).
 2. Identify any unresolved findings from `coderabbitai[bot]`, `cursor[bot]`, or `greptile-apps[bot]`.
 3. **If ANY unresolved findings exist: invoke `/fixpr`.** `/fixpr` fixes, commits once, pushes, replies to every thread, resolves via GraphQL. Do NOT fix manually and do NOT request a new review on top of unaddressed feedback.
-4. **STOP condition:** do not proceed to the polling loop (or request a new review) until step 3 completes.
+4. Do not proceed to the polling loop (or request a new review) until step 3 completes.
 
 ## CodeRabbit Review Path (when `reviewer` = `cr`)
 
@@ -190,7 +185,7 @@ jq '.comments.conversation | map(select(.user.login == "coderabbitai[bot]"))' "$
 
 **Track all three poll watermarks** via `poll-watermarks.sh <PR> --check`. `/fixpr` advances them through its verified audit when the audit is clean. See `cr-github-review.md` §Polling.
 
-### Reviewer Escalation Gate (MANDATORY every CR poll cycle)
+### Reviewer Escalation Gate
 
 After the shared `$STATE` snapshot and CI check, run the canonical escalation gate every cycle while `reviewer = cr`:
 
@@ -311,9 +306,9 @@ Same shared `$STATE` bundle, filter by `.user.login == "greptile-apps[bot]"` acr
 
 Use Greptile's severity badges. After fixing:
 - **If any P0 remain after fix:** a re-trigger is a new paid review — report it to the parent (`PAID_REVIEW: skipped (greptile, p0_retrigger_needs_grant)`); only under a new owner grant for the current HEAD run `run_script paid-review-grant.sh --trigger {{PR_NUMBER}} --vendor greptile`. Max 3 reviews per PR.
-- **If only P1/P2 (no P0):** STOP — do NOT trigger `@greptileai`. Push once, reply to every finding naming the current HEAD, and resolve every thread. That provenance lets the gate reuse the latest completed trigger-delimited zero-P0 round (issue #1000); do not wait for new Greptile evidence.
+- **If only P1/P2 (no P0):** do not trigger `@greptileai`. Push once, reply to every finding naming the current HEAD, and resolve every thread. That provenance lets the gate reuse the latest completed trigger-delimited zero-P0 round (issue #1000); do not wait for new Greptile evidence.
 
-### Greptile Reply Format (CRITICAL)
+### Greptile Reply Format
 
 **Never include `@greptileai` in reply text** — the prohibition and its cost rationale are canonical in `.claude/rules/greptile.md`. Use the shared helper, which strips any `@greptileai` tokens from the body as an extra safeguard and falls back to a PR-level comment on 404:
 
@@ -331,7 +326,7 @@ Use 👍/👎 reactions on findings for feedback (Greptile's only learning mecha
 
 Merge-ready when: no findings (clean), all P1/P2 fixed with every thread resolved and a PR-author reply naming the current HEAD (no re-review needed), or P0 fixed + a later triggered re-review is clean. An unanswered latest trigger, unproven fix-only push, latest completed round containing P0, or complete absence of Greptile review history is not merge-ready. Current-head universal gates still apply.
 
-## CI Health Check (MANDATORY — every poll cycle)
+## CI Health Check — every poll cycle
 
 Inspect `.check_runs.all`, `.check_runs.failing_runs` and `.check_runs.in_progress_runs` in the current `$STATE` bundle every cycle. Apply `.claude/rules/cr-github-review.md` §CI Health Check to all runs. Investigate a blocking conclusion immediately.
 
@@ -340,7 +335,7 @@ Inspect `.check_runs.all`, `.check_runs.failing_runs` and `.check_runs.in_progre
 1. Verify each finding against actual code before fixing
 2. Fix ALL valid findings in one commit, push once
 3. Reply to every thread (CR: include `@coderabbitai`; BugBot: plain text only, no `@cursor`; Greptile: plain text only, no `@greptileai`) through `reply-thread.sh` **with the mandatory verdict flags**. Choose their values from `.claude/reference/review-stack-audit.md` §The marker and leave `--agent` at its default.
-4. Resolve threads via `resolve-review-threads.sh` — **NEVER call `resolveReviewThread` inline**; use `run_script resolve-review-threads.sh {{PR_NUMBER}} --thread-ids <id1,id2>` (or `--thread-ids-file`). For exit 2, correct the IDs or invocation using `resolve-review-threads.sh --help` and rerun the helper.
+4. Resolve threads via `resolve-review-threads.sh` (not inline `resolveReviewThread`); use `run_script resolve-review-threads.sh {{PR_NUMBER}} --thread-ids <id1,id2>` (or `--thread-ids-file`). For exit 2, correct the IDs or invocation using `resolve-review-threads.sh --help` and rerun the helper.
 5. Resume polling
 
 > **"Duplicate" findings are NOT resolved.** Always verify against actual code before dismissing.
@@ -400,7 +395,7 @@ dismissed_json='{"id":"<comment-id>","reason":"<why>"}'
 Deduplication rules enforced by `handoff-state.sh`: `string[]` fields by exact value;
 `findings_dismissed` by `.id`. Unknown fields are always preserved (forward compatibility).
 
-## Exit criteria — merge gate ONLY (MANDATORY)
+## Exit criteria — merge gate ONLY
 
 **You may NOT exit with `OUTCOME: clean` just because the current instant has no unresolved threads.** "0 unresolved threads right now" is a snapshot, not a merge-gate signal. After your last push in this phase, the HEAD SHA changed — every reviewer re-runs, and new findings commonly arrive 10–12 minutes later.
 
@@ -413,9 +408,9 @@ Before exiting, follow this checklist literally:
    - 1 clean BugBot pass on the current HEAD (BugBot path)
    - Greptile severity gate passed (Greptile path)
 4. Exit with `OUTCOME: clean` ONLY when this round had no new findings AND no commit was pushed in this phase AND the merge gate is NOT yet fully satisfied (e.g., CR has not yet posted an `APPROVED` review on the current HEAD, or the latest approval is on a stale SHA). This signals the parent to launch a replacement Phase B to keep polling for the explicit approval — do NOT advance to Phase C.
-5. If findings landed that you can't fix in this phase (token budget, scope): exit with `OUTCOME: fixes_pushed` (if you pushed) or `OUTCOME: exhaustion` — NEVER `clean` or `merge_ready`.
+5. If findings landed that you can't fix in this phase: exit with `OUTCOME: fixes_pushed` if you pushed; otherwise `OUTCOME: exhaustion` for token budget or `OUTCOME: blocked` for a scope or judgment blocker. Never `clean` or `merge_ready`.
 
-## Exit Report (MANDATORY — print as final output)
+## Exit Report — print as final output
 
 ```text
 EXIT_REPORT

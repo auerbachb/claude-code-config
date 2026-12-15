@@ -185,7 +185,7 @@ PY
 # ------------------------------------------------------------------------------
 # 4. The rule carve-out exists, and the original prohibition is untouched
 # ------------------------------------------------------------------------------
-grep -q 'MUST NOT gate agent decisions' "$SAFETY" && ok "safety.md still carries the locally-estimated prohibition" || fail "safety.md's prohibition text is missing or altered"
+grep -q 'never gate agent decisions' "$SAFETY" && ok "safety.md still carries the locally-estimated prohibition" || fail "safety.md's prohibition text is missing or altered"
 grep -q 'Reserve carve-out (#1863)' "$SAFETY" && ok "safety.md carries the reserve carve-out" || fail "safety.md has no reserve carve-out"
 grep -q 'never an estimate' "$SAFETY" && ok "and it is limited to the provider-reported figure" || fail "the carve-out does not say it excludes estimates"
 

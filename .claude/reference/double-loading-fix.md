@@ -41,7 +41,7 @@ Every other repo loads the global copy **once** (it has no competing project
 copy of these files), so the duplication is unique to `claude-code-config`.
 
 This is the same symlink topology root cause noted in
-`.claude/rules/trust-dialog-fix.md` (external-includes detection) and
+`.claude/reference/trust-dialog-repair.md` (external-includes detection) and
 `.claude/rules/skill-symlinks.md` (worktree topology) — a different symptom of
 the same mechanism.
 
@@ -107,7 +107,7 @@ authoritative source.
   repo uses user/project scopes, not managed policy.
 - **Trust gate.** Project-scope settings that affect memory may be honored only
   after the workspace trust dialog is accepted (the same gate as hooks). This
-  repo already handles trust flags automatically (see `trust-dialog-fix.md`), so
+  repo already handles trust flags automatically (see `trust-dialog-repair.md`), so
   worktrees pick this up after the first response. A brand-new, never-trusted
   worktree could still double-load on its very first turn until trust is
   repaired — a transient, self-healing edge case.
@@ -139,6 +139,6 @@ repo-root `CLAUDE.md` and `.claude/rules/*.md` must appear exactly once.
 
 - Issue #461
 - `.claude/rules/skill-symlinks.md` — symlink/worktree topology (root cause)
-- `.claude/rules/trust-dialog-fix.md` — sibling symptom of the same topology
+- `.claude/reference/trust-dialog-repair.md` — sibling symptom of the same topology
 - Claude Code docs: memory, large-codebases, settings (`claudeMdExcludes`)
 - `claudeMdExcludes` does not apply to `.claude/skills/`; the skill-listing pair is `skill-double-listing.md` (#2609)

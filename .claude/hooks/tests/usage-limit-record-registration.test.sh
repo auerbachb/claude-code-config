@@ -59,7 +59,7 @@ if grep -nEi 'input_tokens|output_tokens|cache_read|used_percentage|spend|budget
 fi
 
 # --- 4. safety.md's quota prohibition is intact and unamended ---
-grep -q 'MUST NOT gate agent decisions' "$SAFETY_RULE" \
+grep -q 'never gate agent decisions' "$SAFETY_RULE" \
   || fail "safety.md quota prohibition text is missing or was altered"
 
 # --- 5. The gating finding doc exists and states the verdict ---

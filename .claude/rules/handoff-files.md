@@ -10,13 +10,13 @@
 - `~/.claude/handoffs/{owner}/{repo}/pr-{N}-handoff.json`: per-PR phase details for the next phase.
 - **Polling:** Parent runs `polling-state-gate.sh N --ensure-session` once, then `polling-state-gate.sh N` each cycle. Subagent handoffs overwrite the same file at phase end.
 
-**Writes.** Update `session-state.json` on phase transitions and key events (agent launched/completed, review received, dropped poll recovered). **All writes go through `.claude/scripts/session-state.sh --set <jq-path>=<value>`** (read with `--get`); it preserves siblings, writes atomically, and holds the lock. Handoff writes go through `handoff-state.sh`. Both exit **6** on lock timeout — retry.
+**Writes.** Update `session-state.json` on phase transitions and key events (agent launched/completed, review received, dropped poll recovered). All writes go through `.claude/scripts/session-state.sh --set <jq-path>=<value>` (read with `--get`), which preserves siblings, writes atomically and holds the lock. Handoff writes go through `handoff-state.sh`. Both exit **6** on lock timeout — retry.
 
 **Scope.** State lives at `.repos["<owner>/<name>"].prs["<N>"]` (always lowercase), auto-scoped from `--repo`, `$CLAUDE_SESSION_REPO`, or cwd origin. Account-level fields stay global. Repair with `session-state-audit.sh --apply --reattribute` if entries land in `_unknown`.
 
-**Read scope.** Use `session-state.sh --session-view` — **never `--get .`** (cross-repo leak). Cross-repo reporting is opt-in (`--all-repos`). Never write against a PR outside the invoking repo.
+**Read scope.** Use `session-state.sh --session-view`, not `--get .` (cross-repo leak). Cross-repo reporting is opt-in (`--all-repos`). Never write against a PR outside the invoking repo.
 
-**Field types.** Wrong `--set` type exits **4** (unmodified). **Never pass a raw jq filter as a `--set` value** — evaluate first.
+**Field types.** Wrong `--set` type exits **4** (unmodified). Evaluate a jq filter before passing it as a `--set` value.
 
 State migration: `.claude/reference/state-file-contracts.md`. Lock contract: `state-lock.sh` header.
 
@@ -24,7 +24,6 @@ State migration: `.claude/reference/state-file-contracts.md`. Lock contract: `st
 
 - **Naming:** `{owner}/{repo}/pr-{N}-handoff.json`. **`--owner-repo <owner>/<repo>` on every call** — resolution as well as creation (`handoff-state.sh --owner-repo <owner>/<repo> --path <N>`).
 - **Scope resolution:** omitting `--owner-repo` derives from `$CLAUDE_SESSION_REPO`, else the cwd's `origin`, and **exits 2 having written nothing** when neither resolves. The legacy flat path needs an explicit `--legacy-flat` (or `CLAUDE_HANDOFF_FLAT_OK=1`), only where intended (`/wrap` cleanup sweeps, migration tooling); an explicit `--owner-repo` overrides that variable. Why: `.claude/reference/handoff-missing-owner-repo-decision.md`.
-- **One file per PR per repo at any time** — two repos at the same PR number occupy different paths.
 - **Lifecycle:** A creates → B updates → C reads → **parent** deletes after `OUTCOME: merged` is confirmed by GitHub (`phase-protocols.md`) — so every update of an expected-existing record passes `--require-existing`; only creation may seed one.
 
 ### Phase Operations
@@ -41,5 +40,5 @@ Required and optional fields: `.claude/reference/handoff-file-schema.json` (sing
 
 ## Token Exhaustion Handoff
 
-Near exhaustion, write the token-exhaustion handoff fields to `session-state.json` (schema: `.claude/reference/session-state-schema.json` `_token_exhaustion_example`), then exit cleanly. Never ask whether to continue, exit without the handoff, or attempt one more task.
+Near exhaustion, write the token-exhaustion handoff fields to `session-state.json` (schema: `.claude/reference/session-state-schema.json` `_token_exhaustion_example`), then exit cleanly. Do not ask whether to continue or attempt one more task.
 

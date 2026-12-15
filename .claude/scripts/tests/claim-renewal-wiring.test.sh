@@ -155,7 +155,7 @@ has "/pm config prompt names the claim line"       "$PMCFG" 'the output of `pr-c
 
 # --- rule --------------------------------------------------------------------
 has "issue-planning step 0 names --renew --holder" "$RULE" '`--renew --holder <token>`'
-has "issue-planning step 0 names the exit-5 stop"  "$RULE" 'exit 5 → **STOP**, report lost ownership'
+has "issue-planning step 0 names the exit-5 stop"  "$RULE" 'exit 5 → stop and report lost ownership'
 
 echo
 echo "claim-renewal-wiring.test.sh: $PASS passed, $FAIL failed"

@@ -1,55 +1,46 @@
 # Local Review Loop — CodeRabbit + CodeAnt CLIs (Primary)
 
-> **Always:** Run both local CLI reviews (CodeRabbit + CodeAnt) before push; verify findings; exit after one clean pass on each available CLI (Timeout & fallback below governs dropping one).
-> **Ask first:** Never — review, fix, push, PR creation are automatic.
+> **Always:** Run both local CLI reviews (CodeRabbit + CodeAnt) before push; verify findings; exit after one clean pass on each available CLI.
+> **Ask first:** Never — review, fix, push and PR creation are automatic.
 > **Never:** Push before local review; treat local review as the merge gate; skip a healthy CLI because the other came back clean.
 
-Primary review workflow — catches issues before PR noise/quota; does not replace the GitHub merge gate. CLI quotas are independent of the Apps' (`ai-review-chain-roles-decision.md` §Repo variance).
+Local review catches issues before PR noise and quota; it does not replace the GitHub merge gate. CLI quotas are separate from the Apps' (`ai-review-chain-roles-decision.md` §Repo variance).
 
 ### Prerequisites
 
-- CodeRabbit CLI installed/authenticated (`coderabbit --version`); `.coderabbit.yaml` if the repo uses CR. `CODERABBIT_API_KEY` may live in shell config — never print or commit.
-- CodeAnt CLI installed/authenticated (`codeant --version`); never print or commit its key.
+`coderabbit --version` and `codeant --version` work and are signed in; `.coderabbit.yaml` if the repo uses CR. Never print or commit either key.
 
-### When/how to run
+### How to run
 
-After implementation, before push. Run from repo root via `.claude/scripts/local-review.sh` — it invokes the CLI, applies every false-clean check below, and returns one line:
+After implementation, before push, from the repo root:
 
 - `.claude/scripts/local-review.sh --tool coderabbit`
 - `.claude/scripts/local-review.sh --tool codeant`
-- Scoping: `--scope uncommitted|committed`. Base branch: `--base <branch>`. Idle-hang bound: `--timeout` (no-output seconds; script-owned default).
+- Options: `--scope uncommitted|committed`, `--base <branch>`, `--timeout <idle seconds>`.
 
 ### Fix loop
 
-1. Run both CLIs on the change set
-2. Union the findings — verify each against the actual code before fixing
-3. Fix **all valid findings**
-4. Run both CLIs again
-5. Repeat until **each available CLI** returns a verified-successful run with no findings, or stops contentless-only
+Run both CLIs, union the findings, verify each against the code, fix all valid ones, and rerun until each available CLI returns a verified clean run (or stops contentless-only).
 
-### A "clean" result may be a failed run (NON-NEGOTIABLE)
+### A "clean" result may be a failed run
 
-**Both CLIs exit `0` on total failure**, each hiding the error on a different stream. Do not hand-roll the capture-and-grep: `local-review.sh` applies every documented check and emits
+Both CLIs exit `0` on total failure. `local-review.sh` applies the false-clean checks and emits `{"ok":…,"findings":N,"verified_run":…,"failure_mode":…,"relevant_error":…,"log_path":…}`. A CLI counts as covered only on `verified_run == true && ok == true`. Findings with `failure_mode: null` go to the fix loop (contentless: flagged-scope review, no rerun); anything else is a failed run. Failure shapes, 403 triage, 15-file cap: `.claude/reference/local-review-cli-failure-modes.md`.
 
-`{"ok":…,"findings":N,"verified_run":…,"failure_mode":…,"relevant_error":…,"log_path":…}`
+On a CodeAnt 403, do not run `codeant logout`/`login`: the cause is a daily cap (`.claude/reference/pricing-matrix.md` §CodeAnt), not auth. Retry once, then drop it for the session and note it in the PR body. The CodeAnt GitHub App still satisfies the merge gate.
 
-with the raw capture at `log_path`. A CLI counts as covered **only** on `verified_run == true && ok == true`. Findings with `failure_mode: null` go to the fix loop (contentless: flagged-scope review, no rerun); anything else is a **failed run** (Timeout & fallback below). Exit codes, failure shapes, contentless findings, 403 triage, 15-file cap: `.claude/reference/local-review-cli-failure-modes.md`.
+### Never Suppress Linter Errors
 
-> **Never run `codeant logout`/`login` to clear a 403** — the cause is an undocumented daily cap (`.claude/reference/pricing-matrix.md` §CodeAnt), not auth. On a CodeAnt 403: one retry, then drop for the session and note it in the PR body. The CodeAnt GitHub App is unaffected and satisfies the merge gate alone.
-
-### Never Suppress Linter Errors (NON-NEGOTIABLE)
-
-Never add `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `noqa`, or equivalent just to pass CI. Read the lint/type errors and fix the code, even in a file you did not modify. Suppression is allowed only when the linter is provably wrong and the comment explains why.
+Fix the code instead of adding `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `noqa` or similar, even in a file you did not modify. Suppress only when the linter is provably wrong, with a comment saying why.
 
 ### Timeout & fallback
 
-- Per CLI: trips a `local-review.sh` bound (`failure_mode: timeout`; `heartbeat` + `complete` logged → one larger-bound retry first) or errors out twice → drop that CLI for the session and note it in the PR body. Preserve any findings it already emitted — the remaining CLI gates only after those are resolved or explicitly waived in the PR body. Do not retry a failed CLI more than once.
-- If both CLIs are down, run a **self-review** and document it.
+- A CLI that trips a `local-review.sh` bound (`failure_mode: timeout`; with `heartbeat` + `complete` logged, retry once with a larger bound) or errors twice is dropped for the session and noted in the PR body. Keep any findings it already emitted; resolve or waive them in the PR body before the remaining CLI gates.
+- With both CLIs down, self-review and say so.
 
-Classify verified clean coverage before each push using [Coverage enum](../reference/local-review-cli-failure-modes.md#coverage-enum--mapping-failure-states). This records local coverage only.
+Before each push, classify coverage with the [coverage enum](../reference/local-review-cli-failure-modes.md#coverage-enum--mapping-failure-states).
 
 ### Exit criteria
 
-- **One verified-successful clean pass on both CLIs** (or on the surviving CLI — a contentless-only stop counts as dropped — + PR-body note; one clean self-review if both are unavailable). "No findings" alone is not a clean pass.
-- **Record coverage** before committing/pushing: surface any degraded state (`none`, `cr-only`, or `codeant-only`) in-thread and in the PR body.
-- Once clean, **immediately** commit, push, create/update the PR (`Closes #N` + Test Plan checkboxes), and enter `cr-github-review.md`.
+- One verified clean pass on each available CLI (a dropped CLI gets a PR-body note; a self-review if both are down).
+- Surface degraded coverage (`none`, `cr-only`, `codeant-only`) in-thread and in the PR body.
+- Then commit, push, create or update the PR (`Closes #N` + Test Plan), and enter `cr-github-review.md`.
