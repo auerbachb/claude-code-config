@@ -854,7 +854,7 @@ invalid() {
   # A repo whose table declares a Go-ahead column opted into guardrail tiers;
   # an invalid policy there cannot say which files are guardrails, so every PR
   # needs the owner's go-ahead (issue #2812). Elsewhere it stays false.
-  if printf '%s\n' "$SECTION_BODY" | grep -qiE '^[[:space:]]*\|?(.*\|)?[[:space:]]*[`*_]*go-ahead[`*_]*[[:space:]]*(\||$)'; then
+  if grep -qiE '^[[:space:]]*\|?(.*\|)?[[:space:]]*[`*_]*go-ahead[`*_]*[[:space:]]*(\||$)' <<<"$SECTION_BODY"; then
     OWNER_GO_AHEAD=true
     warn "the invalid policy declares a Go-ahead column — every PR needs the owner's go-ahead until it is fixed"
   fi
