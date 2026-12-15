@@ -29,7 +29,7 @@ make_fixture() {
   # Minimal clean CLAUDE.md — no legacy model references.
   cat > "$dir/CLAUDE.md" <<'CLAUDE'
 # Claude configuration
-Fleet: Fable, Opus, Sonnet, Haiku 4.5
+Fleet: Fable, Opus 5.5, Sonnet 5.5, Haiku 5.5
 CLAUDE
   # Minimal clean rule file.
   cat > "$dir/.claude/rules/subagent-orchestration.md" <<'RULE'
@@ -152,10 +152,15 @@ expect "Opus 4.8 in reference dir is exempt (passes)" 0 \
   'model-drift-lint: OK' \
   noop
 
-# 8. Haiku 4.5 in a live file does NOT fire (Haiku excluded by design).
-expect "Haiku 4.5 in live surface passes (Haiku excluded)" 0 \
-  'model-drift-lint: OK' \
+# 8. Haiku 4.5 in a live file fails (Haiku 5.5 replaced it, issue #2813).
+expect "Haiku 4.5 in live surface fails (previous generation)" 1 \
+  'Legacy model version in live surface' \
   append_line CLAUDE.md 'Light tier: Haiku 4.5'
+
+# 8b. Current-generation names do NOT fire.
+expect "Opus 5.5 / Sonnet 5.5 / Haiku 5.5 in live surface pass" 0 \
+  'model-drift-lint: OK' \
+  append_line CLAUDE.md 'Tiers: Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2'
 
 # 9. Generational prose "Opus 4.x" does NOT fire (x is not a digit).
 # The base fixture already has "Opus 4.x" in the skills file — verify clean.
