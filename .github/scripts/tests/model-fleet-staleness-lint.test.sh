@@ -65,6 +65,12 @@ expect "a shorter limit makes a recent date stale" 0 '1 stale|2 stale' "$d" MODE
 d="$TMP_ROOT/bad-date"; make_fixture "$d" "last July" 2026-12-01
 expect "malformed date fails" 1 'not an ISO date' "$d"
 
+d="$TMP_ROOT/compact-date"; make_fixture "$d" 20261215 2026-12-01
+expect "compact date form fails" 1 'not an ISO date' "$d"
+
+d="$TMP_ROOT/future-date"; make_fixture "$d" 2027-03-01 2026-12-01
+expect "future date fails" 1 'in the future' "$d"
+
 d="$TMP_ROOT/no-date"; make_fixture "$d" "" 2026-12-01
 expect "empty date fails" 1 'no `verified` date' "$d"
 

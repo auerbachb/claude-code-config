@@ -13,8 +13,8 @@
 #   files are re-verified against the provider's model list and price page.
 #
 # What still fails (exit 1):
-#   A missing file, invalid JSON, or a `verified` value that is absent or not
-#   an ISO date (YYYY-MM-DD). Those are real defects in the files.
+#   A missing file, invalid JSON, or a `verified` value that is absent, not
+#   an ISO date (YYYY-MM-DD), or in the future. Those are real defects.
 #
 # Re-verifying:
 #   Check the ids at https://platform.claude.com/docs/en/about-claude/models/overview
@@ -104,12 +104,19 @@ for path in sys.argv[1:]:
         errors += 1
         continue
     try:
-        verified = datetime.date.fromisoformat(raw.strip())
+        # strptime, not fromisoformat: fromisoformat also takes 20261215 and
+        # week dates, and the files promise YYYY-MM-DD.
+        verified = datetime.datetime.strptime(raw.strip(), "%Y-%m-%d").date()
     except ValueError:
         print("::error file=%s::`verified` is not an ISO date (YYYY-MM-DD): %s" % (path, raw))
         errors += 1
         continue
     age = (today - verified).days
+    if age < 0:
+        # A future date would otherwise silence the warning for months.
+        print("::error file=%s::`verified` is in the future: %s" % (path, raw))
+        errors += 1
+        continue
     if age > max_age:
         print(
             "::warning file=%s::`verified` is %s, %d days old (limit %d). "

@@ -62,7 +62,7 @@ one-line reason when it departs. Retain cheap retries while progressing.
 Runtime routing requires verified Claude Code >=2.1.251 and no forced model override (see the reference); existing owner settings are never silently changed. Frontmatter uses the cheap fallback; every caller still runs routing and passes
 the decision's chosen alias explicitly. Permissions and tool restrictions stay unchanged.
 
-**Aliases:** the Agent tool's `model` parameter accepts exactly four values — `sonnet`, `opus`, `haiku`, `fable` — and each resolves to the newest non-legacy model of that family. Frontmatter intentionally uses these bare aliases, so agent definitions need no editing when Anthropic ships a new version. Write an explicit model ID (e.g. `claude-opus-5-5`) only where a tool literally consumes the string; if the runtime ever stops resolving bare aliases, switch frontmatter to explicit IDs and update this note.
+**Aliases:** the Agent tool's `model` parameter accepts exactly four values — `sonnet`, `opus`, `haiku`, `fable` — and on the Anthropic API each resolves to the newest model of that family (`.claude/model-fleet.json` `alias_resolution` records the mapping; Bedrock and some other providers resolve `sonnet` and `haiku` to older models, and `ANTHROPIC_DEFAULT_<FAMILY>_MODEL` overrides any of them). Frontmatter intentionally uses these bare aliases, so agent definitions need no editing when Anthropic ships a new version. Write an explicit model ID (e.g. `claude-opus-5-5`) only where a tool literally consumes the string; if the runtime ever stops resolving bare aliases, switch frontmatter to explicit IDs and update this note.
 
 ### Model naming — families, never versions (#791)
 
