@@ -200,16 +200,20 @@ trap 'rm -rf -- "$SUITE_TMP"' EXIT
 # every group at once like Linux, so a host with fewer cores needs the same room as
 # the 1-core Linux pass below (239s): it takes the 300s default, which still stops a hang.
 # GitHub-hosted macOS exhausted 180s with
-# groups still active (issue #2137) and keeps 240. The Linux default is 300
+# groups still active (issue #2137) and got 240. The Linux default is 300
 # (issue #2524). Run 46767883536 attempt 1 killed a passing batch at 180s:
 # zero assertion failures, with last-known, browser-resume, and claude-browser
 # still in their last checks. The same commit's rerun finished in 120s. A
 # 1-core run on a 4-core Linux host passed in 239s, so 180 sits inside a real
 # completion. 300 is that pass plus headroom. Every group exits; the slowest
 # idle group was 63s, and the batch has no unbounded wait.
+# GitHub-hosted macOS then kept failing at 240s with zero assertion failures on
+# every weekly run from 2026-11-23 (issue #2799): the 3-core runner shares the
+# hook-test pool, so the batch is CPU-starved, not hung. It gets 600s; every
+# group still exits on its own, so the bound only catches a real hang.
 SUITE_BUDGET=300
 if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == macOS ]]; then
-  SUITE_BUDGET=240
+  SUITE_BUDGET=600
 fi
 SUITE_RC=0
 run_bounded "$SUITE_BUDGET" "$BASH" "$TEST_FILE" --fixture-batch || SUITE_RC=$?
