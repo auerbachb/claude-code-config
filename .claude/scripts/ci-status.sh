@@ -177,7 +177,6 @@ fi
 # used only after a refusal (or with GH_REST_ONLY=1), so local output and exit
 # codes are unchanged. A missing library keeps the old behaviour.
 CI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
-# shellcheck source=./lib/gh-rest.sh
 if ! . "$CI_LIB_DIR/gh-rest.sh" 2>/dev/null; then
   gh_rest_only() { return 1; }
   gh_rest_is_refusal() { return 1; }

@@ -59,9 +59,10 @@ done
 
 # --- 2. refusal detection ----------------------------------------------------
 REFUSAL='HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...). (https://api.github.com/graphql)'
-if gh_rest_is_refusal "$REFUSAL"; then ok "proxy refusal recognised"; else bad "proxy refusal not recognised"; fi
-if gh_rest_is_refusal "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/pulls/1)"; then bad "plain REST 403 treated as a refusal"; else ok "plain REST 403 is not a refusal"; fi
-if gh_rest_is_refusal "HTTP 404: Not Found"; then bad "404 treated as a refusal"; else ok "404 is not a refusal"; fi
+gh_rest_is_refusal "$REFUSAL" && ok "proxy refusal recognised" || bad "proxy refusal not recognised"
+gh_rest_is_refusal "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/pulls/1)" \
+  && bad "plain REST 403 treated as a refusal" || ok "plain REST 403 is not a refusal"
+gh_rest_is_refusal "HTTP 404: Not Found" && bad "404 treated as a refusal" || ok "404 is not a refusal"
 
 # --- 3. owner/repo from the remote ------------------------------------------
 G="$TMP/remote"; git init -q "$G"
@@ -71,7 +72,7 @@ for url in https://github.com/Org/Repo.git git@github.com:Org/Repo.git ssh://git
   check_eq "Org/Repo" "$(gh_rest_owner_repo "$G")" "owner/repo from $url"
 done
 git -C "$G" remote set-url origin "https://example.com/nothing"
-if gh_rest_owner_repo "$G" >/dev/null 2>&1; then bad "non-GitHub remote resolved"; else ok "non-GitHub remote rejected"; fi
+gh_rest_owner_repo "$G" >/dev/null 2>&1 && bad "non-GitHub remote resolved" || ok "non-GitHub remote rejected"
 
 # --- 4. stub gh: refuses all but `gh api`, serves a small fixture -----------
 BIN="$TMP/bin"; mkdir -p "$BIN"
@@ -136,7 +137,8 @@ check_eq 250 "$COUNT" "gh_rest_paginate reads every page"
 PAGES=$(jq -r '.[1]' "$CALLS" | tr '\n' ' ')
 check_eq "repos/org/repo/things?state=all&per_page=100&page=1 repos/org/repo/things?state=all&per_page=100&page=2 repos/org/repo/things?state=all&per_page=100&page=3 " \
   "$PAGES" "pages requested as per_page=100&page=N, caller's per_page replaced"
-if GH_REST_MAX_PAGES=2 gh_rest_paginate "repos/org/repo/things" >/dev/null 2>&1; then bad "page cap passed silently"; else ok "page cap is an error, not a truncation"; fi
+GH_REST_MAX_PAGES=2 gh_rest_paginate "repos/org/repo/things" >/dev/null 2>&1 \
+  && bad "page cap passed silently" || ok "page cap is an error, not a truncation"
 
 # --- 6. the helpers against the refusing stub -------------------------------
 W="$TMP/work"; git init -q "$W"; git -C "$W" remote add origin https://github.com/org/repo.git
@@ -147,7 +149,7 @@ git -C "$W" checkout -q -b fixture
 OUT=$(cd "$W" && "$SCRIPTS/ci-status.sh" 7 --format summary 2>"$TMP/err"); RC=$?
 check_eq 0 "$RC" "ci-status.sh exits 0 when convenience commands are refused"
 check_eq "CI: 1/1 passed" "$OUT" "ci-status.sh summary over REST"
-if grep -q -- '--paginate' "$CALLS"; then bad "ci-status used --paginate after a refusal"; else ok "ci-status pages explicitly after a refusal"; fi
+grep -q -- '--paginate' "$CALLS" && bad "ci-status used --paginate after a refusal" || ok "ci-status pages explicitly after a refusal"
 
 : > "$CALLS"
 JSON=$(cd "$W" && "$SCRIPTS/pr-state.sh" --pr 7 --stdout 2>"$TMP/err"); RC=$?
@@ -162,7 +164,7 @@ check_eq "ccr:11 11 finding 11 coderabbitai[bot] finding 12" \
   "pr-state.sh thread nodes carry comment bodies"
 check_eq "1" "$(jq -r '.check_runs | [.. | objects | select(.name? == "ci")] | length | if . > 0 then 1 else 0 end' <<<"$JSON" 2>/dev/null)" \
   "pr-state.sh check-runs over REST"
-if grep -q -- '--paginate' "$CALLS"; then bad "pr-state used --paginate after a refusal"; else ok "pr-state pages explicitly after a refusal"; fi
+grep -q -- '--paginate' "$CALLS" && bad "pr-state used --paginate after a refusal" || ok "pr-state pages explicitly after a refusal"
 check_eq 1 "$(grep -c '"pr", "view"' "$CALLS")" "pr-state tries gh pr view once, then stays on REST"
 
 : > "$CALLS"
@@ -173,11 +175,11 @@ check_eq "0 7" "$RC $(jq -r '.pr.number' <<<"$JSON" 2>/dev/null)" "pr-state.sh f
 N="$TMP/noremote"; git init -q "$N"
 ERR=$(cd "$N" && "$SCRIPTS/ci-status.sh" 7 --format summary 2>&1); RC=$?
 check_eq 5 "$RC" "ci-status.sh exits 5 when refused with no usable remote"
-if grep -q 'refused by the GitHub proxy' <<<"$ERR"; then ok "ci-status error names the proxy refusal"; else bad "ci-status error: $ERR"; fi
-if grep -q 'not in a git repo' <<<"$ERR"; then bad "ci-status blamed the git repo for a refusal"; else ok "ci-status does not report 'not in a git repo' for a refusal"; fi
+grep -q 'refused by the GitHub proxy' <<<"$ERR" && ok "ci-status error names the proxy refusal" || bad "ci-status error: $ERR"
+grep -q 'not in a git repo' <<<"$ERR" && bad "ci-status blamed the git repo for a refusal" || ok "ci-status does not report 'not in a git repo' for a refusal"
 ERR=$(cd "$N" && "$SCRIPTS/pr-state.sh" --pr 7 --stdout 2>&1); RC=$?
 check_eq 5 "$RC" "pr-state.sh exits 5 when refused with no usable remote"
-if grep -q 'refused by the GitHub proxy' <<<"$ERR"; then ok "pr-state error names the proxy refusal"; else bad "pr-state error: $ERR"; fi
+grep -q 'refused by the GitHub proxy' <<<"$ERR" && ok "pr-state error names the proxy refusal" || bad "pr-state error: $ERR"
 
 echo
 echo "gh-rest: $PASS passed, $FAIL failed"
