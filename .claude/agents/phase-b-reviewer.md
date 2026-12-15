@@ -408,7 +408,7 @@ Before exiting, follow this checklist literally:
    - 1 clean BugBot pass on the current HEAD (BugBot path)
    - Greptile severity gate passed (Greptile path)
 4. Exit with `OUTCOME: clean` ONLY when this round had no new findings AND no commit was pushed in this phase AND the merge gate is NOT yet fully satisfied (e.g., CR has not yet posted an `APPROVED` review on the current HEAD, or the latest approval is on a stale SHA). This signals the parent to launch a replacement Phase B to keep polling for the explicit approval — do NOT advance to Phase C.
-5. If findings landed that you can't fix in this phase (token budget, scope): exit with `OUTCOME: fixes_pushed` (if you pushed) or `OUTCOME: exhaustion`, not `clean` or `merge_ready`.
+5. If findings landed that you can't fix in this phase: exit with `OUTCOME: fixes_pushed` if you pushed; otherwise `OUTCOME: exhaustion` for token budget or `OUTCOME: blocked` for a scope or judgment blocker. Never `clean` or `merge_ready`.
 
 ## Exit Report — print as final output
 
