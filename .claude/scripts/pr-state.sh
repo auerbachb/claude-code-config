@@ -396,10 +396,11 @@ done
 # REST-only reads for sessions whose GitHub proxy refuses `gh pr view`,
 # `gh repo view` and GraphQL (Issue #2816). The convenience call still runs
 # first; the REST path is taken only after a refusal (or with GH_REST_ONLY=1),
-# so local output and exit codes are unchanged.
-if [[ ! -r "$SCRIPT_DIR/lib/gh-rest.sh" ]] || ! . "$SCRIPT_DIR/lib/gh-rest.sh"; then
-  echo "ERROR: required library not readable: $SCRIPT_DIR/lib/gh-rest.sh" >&2
-  exit 5
+# so local output and exit codes are unchanged. A missing library keeps the old
+# behaviour (no REST fallback).
+if [[ ! -r "$SCRIPT_DIR/lib/gh-rest.sh" ]] || ! . "$SCRIPT_DIR/lib/gh-rest.sh" 2>/dev/null; then
+  gh_rest_only() { return 1; }
+  gh_rest_is_refusal() { return 1; }
 fi
 REST_OWNER_REPO=""
 rest_owner_repo() {
