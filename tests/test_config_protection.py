@@ -33,6 +33,7 @@ class ConfigProtectionPathTests(unittest.TestCase):
             '.github/scripts/rule-lint.sh',
             'foo/.github/scripts/rule-lint.sh',
             '.claude/rules/.budget-soft-cap',
+            '.github/shellcheck-baseline.tsv',
         ]
         for path in protected:
             with self.subTest(path=path):

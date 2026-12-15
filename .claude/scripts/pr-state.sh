@@ -107,6 +107,10 @@ run_gh() {
   local output status=0
   output=$(gh "$@" 2>&1) || status=$?
   if [[ $status -ne 0 ]]; then
+    if declare -F gh_rest_is_refusal >/dev/null && gh_rest_is_refusal "$output"; then
+      gh_rest_refusal_error "gh $1" "$output"
+      exit 5
+    fi
     echo "ERROR: gh command failed (exit $status): $output" >&2
     exit 5
   fi
@@ -389,6 +393,50 @@ for required_filter in "$PR_STATE_CR_SPLIT_JQ" "$PR_STATE_CLASSIFY_JQ" "$PR_STAT
   fi
 done
 
+# REST-only reads for sessions whose GitHub proxy refuses `gh pr view`,
+# `gh repo view` and GraphQL (Issue #2816). The convenience call still runs
+# first; the REST path is taken only after a refusal (or with GH_REST_ONLY=1),
+# so local output and exit codes are unchanged. A missing library keeps the old
+# behaviour (no REST fallback).
+if [[ ! -r "$SCRIPT_DIR/lib/gh-rest.sh" ]] || ! . "$SCRIPT_DIR/lib/gh-rest.sh" 2>/dev/null; then
+  gh_rest_only() { return 1; }
+  gh_rest_is_refusal() { return 1; }
+fi
+REST_OWNER_REPO=""
+rest_owner_repo() {
+  [[ -n "$REST_OWNER_REPO" ]] && return 0
+  if ! REST_OWNER_REPO=$(gh_rest_owner_repo); then
+    REST_OWNER_REPO=""
+    echo "ERROR: gh repo view was refused by the GitHub proxy and owner/repo could not be read from the git remote" >&2
+    exit 5
+  fi
+}
+# pr_view_rest [N] -> sets PR_JSON in `gh pr view --json` field names. No N:
+# the open PR for $BRANCH. Same exit contract as the gh path (4 not found, 5 other).
+pr_view_rest() {
+  local n="${1:-}" out
+  rest_owner_repo
+  if [[ -z "$n" ]]; then
+    if ! out=$(gh_rest_pr_for_branch "$REST_OWNER_REPO" "$BRANCH" 2>&1); then
+      if grep -qi 'no pull requests found' <<<"$out"; then
+        echo "ERROR: no PR found for branch $BRANCH" >&2
+        exit 4
+      fi
+      echo "ERROR: REST PR lookup failed: $out" >&2
+      exit 5
+    fi
+    n="$out"
+  fi
+  if ! PR_JSON=$(gh_rest_pr_view "$REST_OWNER_REPO" "$n" 2>&1); then
+    if grep -qiE 'HTTP 404|Not Found' <<<"$PR_JSON"; then
+      echo "ERROR: PR #$n not found" >&2
+      exit 4
+    fi
+    echo "ERROR: REST PR read failed: $PR_JSON" >&2
+    exit 5
+  fi
+}
+
 # ----------------------------------------------------------------------
 # 1. PR context
 # ----------------------------------------------------------------------
@@ -401,14 +449,21 @@ if [[ -n "$PR_ARG" ]]; then
     echo "ERROR: --pr value must be a positive integer (got: $PR_ARG)" >&2
     exit 2
   fi
-  if ! PR_JSON=$(gh pr view "$PR_ARG" --json number,headRefName,headRefOid,state,url,mergeStateStatus,mergeable,reviewDecision 2>&1); then
-    # Distinguish "not found" (404) from other gh errors
-    if grep -qiE 'not found|could not resolve|no pull request' <<<"$PR_JSON"; then
-      echo "ERROR: PR #$PR_ARG not found" >&2
-      exit 4
+  if gh_rest_only; then
+    pr_view_rest "$PR_ARG"
+  elif ! PR_JSON=$(gh pr view "$PR_ARG" --json number,headRefName,headRefOid,state,url,mergeStateStatus,mergeable,reviewDecision 2>&1); then
+    if gh_rest_is_refusal "$PR_JSON"; then
+      gh_rest_enable
+      pr_view_rest "$PR_ARG"
+    else
+      # Distinguish "not found" (404) from other gh errors
+      if grep -qiE 'not found|could not resolve|no pull request' <<<"$PR_JSON"; then
+        echo "ERROR: PR #$PR_ARG not found" >&2
+        exit 4
+      fi
+      echo "ERROR: gh pr view failed: $PR_JSON" >&2
+      exit 5
     fi
-    echo "ERROR: gh pr view failed: $PR_JSON" >&2
-    exit 5
   fi
   BRANCH=$(echo "$PR_JSON" | jq -r '.headRefName // ""')
 else
@@ -417,13 +472,20 @@ else
     echo "ERROR: not on a git branch and no --pr given (detached HEAD?)" >&2
     exit 3
   fi
-  if ! PR_JSON=$(gh pr view --json number,headRefName,headRefOid,state,url,mergeStateStatus,mergeable,reviewDecision 2>&1); then
-    if grep -qiE 'no pull requests|not found|could not resolve' <<<"$PR_JSON"; then
-      echo "ERROR: no PR found for branch $BRANCH" >&2
-      exit 4
+  if gh_rest_only; then
+    pr_view_rest
+  elif ! PR_JSON=$(gh pr view --json number,headRefName,headRefOid,state,url,mergeStateStatus,mergeable,reviewDecision 2>&1); then
+    if gh_rest_is_refusal "$PR_JSON"; then
+      gh_rest_enable
+      pr_view_rest
+    else
+      if grep -qiE 'no pull requests|not found|could not resolve' <<<"$PR_JSON"; then
+        echo "ERROR: no PR found for branch $BRANCH" >&2
+        exit 4
+      fi
+      echo "ERROR: gh pr view failed: $PR_JSON" >&2
+      exit 5
     fi
-    echo "ERROR: gh pr view failed: $PR_JSON" >&2
-    exit 5
   fi
 fi
 
@@ -463,9 +525,18 @@ if [[ "$PR_STATE" != "OPEN" ]]; then
   exit 4
 fi
 
-if ! OWNER_REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>&1); then
-  echo "ERROR: gh repo view failed: $OWNER_REPO" >&2
-  exit 5
+if gh_rest_only; then
+  rest_owner_repo
+  OWNER_REPO="$REST_OWNER_REPO"
+elif ! OWNER_REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>&1); then
+  if gh_rest_is_refusal "$OWNER_REPO"; then
+    gh_rest_enable
+    rest_owner_repo
+    OWNER_REPO="$REST_OWNER_REPO"
+  else
+    echo "ERROR: gh repo view failed: $OWNER_REPO" >&2
+    exit 5
+  fi
 fi
 OWNER="${OWNER_REPO%/*}"
 REPO="${OWNER_REPO#*/}"
@@ -477,13 +548,17 @@ REPO="${OWNER_REPO#*/}"
 if [[ -r "$SCRIPT_DIR/lib/pr-snapshot.sh" ]] && . "$SCRIPT_DIR/lib/pr-snapshot.sh" 2>/dev/null; then
   pr_snap_init "$OWNER/$REPO" "$PR_NUMBER" "$HEAD_SHA" || true
 else
-  pr_snap_list() { gh api --paginate "$2"; }
+  pr_snap_list() { if gh_rest_only; then gh_rest_paginate "$2"; else gh api --paginate "$2"; fi; }
 fi
 # run_gh for a snapshot-backed list read (same failure contract: exit 5).
 run_snap() {
   local output status=0
   output=$(pr_snap_list "$@" 2>&1) || status=$?
   if [[ $status -ne 0 ]]; then
+    if declare -F gh_rest_is_refusal >/dev/null && gh_rest_is_refusal "$output"; then
+      gh_rest_refusal_error "gh $1" "$output"
+      exit 5
+    fi
     echo "ERROR: gh command failed (exit $status): $output" >&2
     exit 5
   fi
@@ -514,11 +589,13 @@ trap 'rm -rf "$WORKDIR"' EXIT
 # ----------------------------------------------------------------------
 # 2. Review threads (GraphQL, paginated — authoritative for resolution)
 # Use -F cursor (not -f) so "null" is typed as GraphQL null on the first page.
+# REST-only sessions read them from the proxy's ccr route after section 5
+# instead (they need the inline comments for bodies) — see section 5a.
 # ----------------------------------------------------------------------
 THREAD_PAGES="$WORKDIR/thread-pages.jsonl"
 : > "$THREAD_PAGES"
 CURSOR="null"
-while :; do
+while ! gh_rest_only; do
   run_gh api graphql -f query='query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $pr) {
@@ -628,6 +705,18 @@ run_snap comments "repos/$OWNER/$REPO/pulls/$PR_NUMBER/comments?per_page=100" \
 run_snap issue-comments "repos/$OWNER/$REPO/issues/$PR_NUMBER/comments?per_page=100" \
   | jq -s "add // [] | [.[] | {id, node_id, user: $PROJECT_USER, body,
                                created_at, updated_at, url, html_url, author_association}]" > "$WORKDIR/convo.json"
+
+# ----------------------------------------------------------------------
+# 5a. Review threads for REST-only sessions (Issue #2816): the proxy's
+#     pulls/{n}/ccr/review_threads route, joined to the inline comments above
+#     and shaped like the GraphQL nodes (lib/gh-rest.sh gh_rest_review_threads).
+# ----------------------------------------------------------------------
+if gh_rest_only; then
+  if ! gh_rest_review_threads "$OWNER/$REPO" "$PR_NUMBER" "$WORKDIR/inline.json" > "$THREAD_PAGES" 2> "$WORKDIR/threads.err"; then
+    echo "ERROR: review threads unavailable over REST: $(head -n 1 "$WORKDIR/threads.err")" >&2
+    exit 5
+  fi
+fi
 
 # ----------------------------------------------------------------------
 # 5b. Advisory unmarked-reply count (issue #1842)
