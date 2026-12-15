@@ -6,6 +6,10 @@ The round ran before Issue #2816 landed. The `gh` convenience-command and GraphQ
 
 One round is thin evidence. Nothing here retires a piece of the harness. The verdicts say where to look next.
 
+## Round outcome (17:08 UTC)
+
+PR #2837 (Issue #2809, shellcheck CI) merged at 17:05 from a Project thread, through `gh api` and the proxy's merge route. Thirteen more thread PRs were open and three were closed unmerged. The round's PRs are on `claude/project-thread-*` branches. This log was closed at that point at the owner's request, so stalls in the remaining threads are not recorded here.
+
 ## What the Project gives a thread
 
 Observed from inside a thread, not from the docs:
