@@ -476,6 +476,46 @@ A vendor's paid on-demand review, credit purchase, cap raise, or metered add-on 
 
 Paid tools can still review a PR from their own account settings — BugBot's vendor auto-review, or Greptile's dashboard auto-trigger. This harness cannot see or change those. A separate dashboard check should confirm both are off.
 
+## Owner go-ahead (guardrail tiers)
+
+A table may carry an optional **`Go-ahead`** column (issue #2812). `owner` marks a **guardrail** tier; a blank cell (or `-`) means none. Any other value makes the policy invalid. The column is independent of `Gate`: the strictest gate still wins, and a guardrail row is normally `full`.
+
+A PR for which any candidate tier says `owner` reports `owner_go_ahead: true` in `review-tier.sh --json`. So does a PR whose file listing was truncated, when the policy declares any go-ahead tier, because unseen files may be guardrail files. Absent and invalid policies report `false`, so keep a repo's own policy covered by a test (this repo's is, in `review-tier.test.sh`).
+
+On such a PR `merge-gate.sh`:
+
+- adds a **hard stop** until the owner's go-ahead is present. It sits before the reviewer-coverage mark, so nothing waives it;
+- never evaluates the [no-review override](no-review-override.md): `no_review_override` stays `null`;
+- reports the check as `review_tier.owner_go_ahead_check` (`met`, `reason`, `labeled_at`, `labeled_by`, `head_committed_at`).
+
+**The go-ahead is the `owner-go-ahead` label.** A required approving review cannot work: agents open PRs as the owner, and GitHub does not allow self-approval. A required status check would need a new workflow and still could not tell the owner from an agent, which posts as the same login. A human-queue answer lives on one machine, where the gate on another cannot see it. The label is visible on GitHub and its event records who applied it and when. `lib/owner-go-ahead.sh` accepts it only when the newest `labeled`/`unlabeled` event for it is `labeled`, by a `User` whose login is the PR author, at or after HEAD's committer date. A push after the go-ahead therefore needs a fresh one: the owner removes and re-applies the label. Any read failure blocks.
+
+The label proves only that the owner's account applied it. **Agents never apply, re-apply or remove it.** When the gate reports the go-ahead missing, the agent asks the owner once, through the human queue (`human-queue.md`), naming the PR and what changed, and keeps polling. In an unattended run the question is recorded and the PR parks.
+
+## This repo's tiers
+
+`.claude/pm-config.md` `## Review policy` declares three rows (issue #2812):
+
+| Tier | Gate | What it covers |
+|---|---|---|
+| `guardrail` | `full` + owner go-ahead | The one list of guardrail paths: `CLAUDE.md`, the safety and merge-gate rules, both settings files, the env, config-protection and worktree guard hooks, `merge-gate.sh`, `admin-merge.sh`, `pr-authorship.sh`, `.github/workflows/**`, and the three files that enforce this tier (`.claude/pm-config.md`, `review-tier.sh`, `lib/owner-go-ahead.sh`). |
+| `docs` | `ci-only` | `.claude/reference/**`, `docs/**`, and the root Markdown files other than `CLAUDE.md` and `AGENTS.md` (listed by name, because `*` crosses `/`). |
+| `default` | `full` | Everything else, `AGENTS.md` and the rules included. |
+
+To add or remove a guardrail path, edit the `guardrail` row; nothing else lists them. The policy is read from the base branch, so the PR that edits it is judged by the old one.
+
+Sample resolutions, from `review-tier.sh --files-from - --json` against this table:
+
+| Changed files | `gate` / `tier` | `owner_go_ahead` |
+|---|---|---|
+| `README.md`, `.claude/reference/review-policy.md` | `ci-only` / `docs` | `false` |
+| `.claude/reference/review-policy.md`, `.claude/scripts/ci-status.sh` | `full` / `default` (strictest wins) | `false` |
+| `README.md`, `.claude/scripts/merge-gate.sh` | `full` / `guardrail` | `true` |
+
+**Reference files stay on `ci-only`.** Agents read them at decision time, so they are not zero-risk. The rules that cite them are on `full`, and a reference change that alters behaviour usually changes a script too, which lifts the PR to `full`. Revisit if a docs-only change ever loosens a gate.
+
+**GitHub auto-merge stays off** (`allow_auto_merge: false`). Every merge here goes through `/wrap`, which checks the Test Plan boxes against the code (`cr-merge-gate.md` Step 2) and records the merge. Auto-merge would merge a docs PR the moment CI turned green, before that check, and would also merge a guardrail PR the instant a required check passed. A docs PR already merges without waiting on a bot through the `ci-only` gate, so auto-merge would save only the polling tick.
+
 ## CLI
 
 ```bash
@@ -489,7 +529,7 @@ The plain output is the gate name. `--json` returns one line:
 {"policy":"present","gate":"full","tier":"core","source":"base:main","error":null,
  "matches":[{"tier":"core","gate":"full","via":"path","count":1,"examples":["src/ledger/x.ts"]},
             {"tier":"docs","gate":"ci-only","via":"path","count":1,"examples":["docs/a.md"]}],
- "escalation":"on"}
+ "escalation":"on", …, "owner_go_ahead":false}
 ```
 
 The `via` field is one of `path`, `label`, `default`, or `truncated`. `escalation` is the [switch](#turning-off-escalation), present on every line.

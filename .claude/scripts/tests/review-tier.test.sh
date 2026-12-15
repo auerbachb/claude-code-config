@@ -442,11 +442,12 @@ esc_err_lines() { grep -c . "$ESC_ERR" | tr -d ' '; }
 printf '# PM Config\n\n## Active work\n\n```ini\nACTIVE_WORK_CAP=6\n```\n' > "$POLICY"
 out="$(esc_json)"
 check "escalation: no Review policy section → on" "on" "$(jq -r .escalation <<<"$out")"
-check "escalation: follows every pre-#1807 key (#1899's window, #1849's cap and #2195's request keys come after it)" "escalation" "$(jq -r 'keys_unsorted | .[-5]' <<<"$out")"
-check "no_review_override_minutes: after escalation, default 10" "no_review_override_minutes=10" "$(jq -r '(keys_unsorted | .[-4]) as $k | "\($k)=\(.[$k])"' <<<"$out")"
-check "codeant_lifetime_cap_full: default 1" "codeant_lifetime_cap_full=1" "$(jq -r '(keys_unsorted | .[-3]) as $k | "\($k)=\(.[$k])"' <<<"$out")"
-check "review_request: absent section key → after-ci (#2195)" "review_request=after-ci" "$(jq -r '(keys_unsorted | .[-2]) as $k | "\($k)=\(.[$k])"' <<<"$out")"
-check "review_request_checks: absent → null (every non-reviewer check)" "review_request_checks=null" "$(jq -r '(keys_unsorted | last) as $k | "\($k)=\(.[$k])"' <<<"$out")"
+check "escalation: follows every pre-#1807 key (#1899's window, #1849's cap and #2195's request keys come after it)" "escalation" "$(jq -r 'keys_unsorted | .[-6]' <<<"$out")"
+check "no_review_override_minutes: after escalation, default 10" "no_review_override_minutes=10" "$(jq -r '(keys_unsorted | .[-5]) as $k | "\($k)=\(.[$k])"' <<<"$out")"
+check "codeant_lifetime_cap_full: default 1" "codeant_lifetime_cap_full=1" "$(jq -r '(keys_unsorted | .[-4]) as $k | "\($k)=\(.[$k])"' <<<"$out")"
+check "review_request: absent section key → after-ci (#2195)" "review_request=after-ci" "$(jq -r '(keys_unsorted | .[-3]) as $k | "\($k)=\(.[$k])"' <<<"$out")"
+check "review_request_checks: absent → null (every non-reviewer check)" "review_request_checks=null" "$(jq -r '(keys_unsorted | .[-2]) as $k | "\($k)=\(.[$k])"' <<<"$out")"
+check "owner_go_ahead: appended last (#2812)" "owner_go_ahead=false" "$(jq -r '(keys_unsorted | last) as $k | "\($k)=\(.[$k])"' <<<"$out")"
 check "codeant_lifetime_cap_full: no section → stderr silent" "0" "$(esc_err_lines)"
 printf '# PM Config\n\n## Review policy\n\n```ini\nCODEANT_LIFETIME_CAP_FULL=2\n```\n' > "$POLICY"
 check "codeant_lifetime_cap_full: integer 2" "2" "$(jq -r .codeant_lifetime_cap_full <<<"$(esc_json)")"
@@ -824,6 +825,43 @@ out="$(req_json 'REVIEW_REQUEST_CHECKS=')"
 check "review_request_checks: empty value is absent (null)" "null" "$(jq -r '.review_request_checks' <<<"$out")"
 out="$(printf '## Review policy\n\n```\nREVIEW_REQUEST=on-push\n```\n' > "$POLICY"; esc_json)"
 check "review_request: outside a live ini block is ignored (after-ci)" "after-ci" "$(jq -r .review_request <<<"$out")"
+
+# ------------------------------------------- owner go-ahead (issue #2812) --
+
+write_policy <<'EOF2'
+| Tier | Gate | Paths | Labels | Go-ahead |
+|------|------|-------|--------|----------|
+| guardrail | full | src/guard.sh, .github/workflows/** | | owner |
+| docs | ci-only | docs/** | tier:docs | |
+| default | full | | | |
+EOF2
+check "go-ahead: docs-only → false" "false" "$(json_for 'docs/a.md' | jq -r .owner_go_ahead)"
+check "go-ahead: guardrail path → true" "true" "$(json_for 'src/guard.sh' | jq -r .owner_go_ahead)"
+out="$(json_for $'docs/a.md\n.github/workflows/ci.yml')"
+check "go-ahead: mixed docs + guardrail → full (strictest wins)" "full" "$(jq -r .gate <<<"$out")"
+check "go-ahead: mixed docs + guardrail → true" "true" "$(jq -r .owner_go_ahead <<<"$out")"
+check "go-ahead: ordinary file → false" "false" "$(json_for 'src/app.ts' | jq -r .owner_go_ahead)"
+check "go-ahead: plain output is still the gate only" "full" "$(gate_for 'src/guard.sh')"
+write_policy <<'EOF2'
+| Tier | Gate | Paths | Go-ahead |
+|---|---|---|---|
+| docs | ci-only | docs/** | sure |
+EOF2
+expect_invalid "go-ahead: unknown value" "unknown Go-ahead"
+check "go-ahead: invalid policy → false" "false" "$(json_for 'docs/a.md' | jq -r .owner_go_ahead)"
+printf '# PM Config\n' > "$POLICY"
+check "go-ahead: absent policy → false" "false" "$(json_for 'src/a.ts' | jq -r .owner_go_ahead)"
+
+# This repo's own policy must stay valid: an invalid one silently drops the
+# guardrail go-ahead (invalid reports false).
+REPO_ROOT="$(cd "$(dirname "$SUT")/../.." && pwd)"
+repo_json() { printf '%s' "$1" | bash "$SUT" --files-from - --config "$REPO_ROOT/.claude/pm-config.md" --json 2>/dev/null; }
+check "repo policy: present" "present" "$(repo_json 'README.md' | jq -r .policy)"
+check "repo policy: docs-only → ci-only" "ci-only/false" "$(repo_json $'README.md\n.claude/reference/review-policy.md' | jq -r '.gate + "/" + (.owner_go_ahead|tostring)')"
+check "repo policy: merge-gate.sh → guardrail" "full/true" "$(repo_json '.claude/scripts/merge-gate.sh' | jq -r '.gate + "/" + (.owner_go_ahead|tostring)')"
+check "repo policy: CLAUDE.md → guardrail" "full/true" "$(repo_json 'CLAUDE.md' | jq -r '.gate + "/" + (.owner_go_ahead|tostring)')"
+check "repo policy: AGENTS.md → full, no go-ahead" "full/false" "$(repo_json 'AGENTS.md' | jq -r '.gate + "/" + (.owner_go_ahead|tostring)')"
+check "repo policy: reference + script → full" "full/false" "$(repo_json $'.claude/reference/x.md\n.claude/scripts/ci-status.sh' | jq -r '.gate + "/" + (.owner_go_ahead|tostring)')"
 
 echo
 echo "review-tier.test.sh: $PASS passed, $FAIL failed"

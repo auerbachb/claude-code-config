@@ -47,6 +47,11 @@
 #           also crosses `/`; `**/` also matches zero directories; a trailing
 #           `/` means "everything under". Brace lists are refused.
 #   Labels  comma-separated PR labels (case-insensitive).
+#   Go-ahead  optional (issue #2812): `owner` marks a guardrail tier, blank
+#           otherwise; any other value makes the policy invalid. A PR with any
+#           candidate go-ahead tier reports owner_go_ahead: true — merge-gate.sh
+#           then requires the owner's go-ahead label and disables the no-review
+#           override. Independent of Gate: the strictest gate still wins.
 #   A row named `default` classifies files no path matches; without one they
 #   are `full`. The table is found as GFM finds one (a header line followed
 #   by a delimiter row); edge pipes are optional; it runs to the first blank
@@ -107,6 +112,9 @@
 #   invitations a `full` PR may receive — CODEANT_LIFETIME_CAP_FULL from the
 #   same ```ini block, an integer 1-5; absent, invalid or misplaced → 1 (the
 #   last two with one stderr warning). review-triggers-allowed.sh applies it.
+#   owner_go_ahead (issue #2812) is appended last: true when a candidate tier
+#   has Go-ahead `owner`, or when the file listing was truncated and the policy
+#   declares any such tier; false otherwise, including absent and invalid.
 #   policy "absent"  — no section, or a section with no table → gate legacy:
 #                      every consumer keeps today's behaviour.
 #   policy "invalid" — unknown gate, missing Tier/Gate column, no header
@@ -711,6 +719,7 @@ if [[ $HAVE_POLICY -eq 1 && -s "$POLICY_COPY" ]]; then
   fi
 fi
 
+OWNER_GO_AHEAD=false   # issue #2812 — set only by a valid policy's go-ahead tier
 emit() {
   # emit <policy> <gate> <tier-or-empty> <error-or-empty> <matches-json>
   # `escalation` is appended last, after every pre-#1807 key.
@@ -719,6 +728,7 @@ emit() {
       --arg error "$4" --argjson matches "$5" --arg escalation "$ESCALATION" \
       --argjson nro "$NRO_MINUTES" --argjson cap_full "$CAP_FULL" \
       --arg req "$REQ_VALUE" --arg req_checks "$REQ_CHECKS" \
+      --argjson owner_go_ahead "$OWNER_GO_AHEAD" \
       '{policy: $policy, gate: $gate,
         tier: (if $tier == "" then null else $tier end),
         source: $source,
@@ -730,7 +740,8 @@ emit() {
         review_request: $req,
         review_request_checks: (if $req_checks == "" then null
           else ($req_checks | split(",") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))
-                | if length == 0 then null else . end) end)}'
+                | if length == 0 then null else . end) end),
+        owner_go_ahead: $owner_go_ahead}'
   else
     printf '%s\n' "$2"
   fi
@@ -756,7 +767,7 @@ if [[ -z "$SECTION_BODY" ]]; then
 fi
 
 # Parse the policy table out of the (already fence- and comment-free) section.
-# Emits one of:  NOTABLE | ERROR<US>reason | ROW<US>tier<US>gate<US>paths<US>labels
+# Emits one of:  NOTABLE | ERROR<US>reason | ROW<US>tier<US>gate<US>paths<US>labels<US>go-ahead
 # <US> is the ASCII unit separator (\037): a NON-whitespace IFS, so an empty
 # cell stays an empty field instead of collapsing into its neighbour the way
 # consecutive tabs do.
@@ -806,7 +817,8 @@ parse_table() {
         g = ("gate"   in col) ? c[col["gate"]]   : ""
         p = ("paths"  in col) ? c[col["paths"]]  : ""
         l = ("labels" in col) ? c[col["labels"]] : ""
-        rows[++nr] = t US g US p US l
+        o = ("go-ahead" in col) ? c[col["go-ahead"]] : ""
+        rows[++nr] = t US g US p US l US o
         next
       }
       # state 2: the table has ended. A row-shaped line or a second table
@@ -858,10 +870,11 @@ TIER_NAMES=()
 TIER_GATES=()
 TIER_PATHS=()
 TIER_LABELS=()
+TIER_OWNER=()
 DEFAULT_IDX=-1
 SEEN_NAMES=$'\n'
 
-while IFS=$'\037' read -r tag t g p l; do
+while IFS=$'\037' read -r tag t g p l o; do
   [[ "$tag" == "ROW" ]] || continue
   name="$(clean_cell "$t")"
   [[ -n "$name" ]] || invalid "a row has an empty Tier name"
@@ -872,6 +885,14 @@ while IFS=$'\037' read -r tag t g p l; do
   SEEN_NAMES="$SEEN_NAMES$lname"$'\n'
   gate="$(lower "$(clean_cell "$g")")"
   [[ "$(gate_rank "$gate")" != "0" ]] || invalid "tier '$name' has unknown gate '$(clean_cell "$g")'"
+  # Go-ahead (issue #2812): `owner` marks a guardrail tier — a PR touching it
+  # needs the owner's explicit go-ahead and never takes the no-review override.
+  owner_cell="$(lower "$(clean_cell "$o")")"
+  case "$owner_cell" in
+    ""|-) owner_req=0 ;;
+    owner) owner_req=1 ;;
+    *) invalid "tier '$name' has unknown Go-ahead '$(clean_cell "$o")' (use owner or leave it blank)" ;;
+  esac
 
   globs=""
   if [[ -n "$p" ]]; then
@@ -903,6 +924,7 @@ while IFS=$'\037' read -r tag t g p l; do
   TIER_GATES+=("$gate")
   TIER_PATHS+=("$globs")
   TIER_LABELS+=("$labels")
+  TIER_OWNER+=("$owner_req")
   [[ "$lname" == "default" ]] && DEFAULT_IDX=$(( ${#TIER_NAMES[@]} - 1 ))
 done <<<"$PARSED"
 
@@ -1028,6 +1050,18 @@ for (( i = 0; i < N_TIERS; i++ )); do
 done
 if (( IMPLICIT_DEFAULT == 1 && BEST < 3 )); then BEST=3; BEST_TIER="default"; fi
 if (( FORCE_FULL == 1 && BEST < 3 )); then BEST=3; BEST_TIER="(truncated)"; fi
+
+# Owner go-ahead (issue #2812): any candidate tier that demands it — matched by
+# path, label or as `default` — demands it for the PR. Files the resolver could
+# not see may be guardrail files, so a truncated or unreadable listing demands
+# it whenever the policy declares any go-ahead tier.
+ANY_OWNER_TIER=0
+for (( i = 0; i < N_TIERS; i++ )); do
+  [[ "${TIER_OWNER[$i]}" == "1" ]] || continue
+  ANY_OWNER_TIER=1
+  [[ "${CAND[$i]}" == "1" ]] && OWNER_GO_AHEAD=true
+done
+(( FORCE_FULL == 1 && ANY_OWNER_TIER == 1 )) && OWNER_GO_AHEAD=true
 
 case $BEST in
   1) GATE="ci-only" ;;

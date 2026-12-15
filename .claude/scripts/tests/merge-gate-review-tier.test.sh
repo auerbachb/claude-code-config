@@ -20,6 +20,9 @@
 #     defer; a bot reply, a PR number, another repo, a 404, and a failed
 #     lookup all keep the thread blocking; `deferred_thread_count` and
 #     `deferred_issues` shape; one lookup per number per run
+#   - owner go-ahead (issue #2812): a guardrail-tier PR needs the owner's
+#     owner-go-ahead label applied after HEAD, never takes the no-review
+#     override, and fails closed on unreadable events or HEAD date
 #
 # Built on tests/lib/merge-gate-test-fixtures.sh without editing it: the fixture's
 # fake gh is kept as gh.base, and a wrapper answers only the calls the tier
@@ -50,6 +53,15 @@ case "$ARGS" in
   *" repos/solo/repo/pulls/1/files?per_page=100 "*)
     case "$ARGS" in *" --paginate "*) ;; *) echo "fake gh: files call must paginate" >&2; exit 96 ;; esac
     jq -r "$(jq_arg "$@")" <<<"${FAKE_PR_FILES_JSON:-[]}"
+    exit 0 ;;
+  *" api repos/solo/repo/commits/"*" --jq "*)
+    # Owner go-ahead (issue #2812): HEAD committer date.
+    [[ "${FAKE_HEAD_DATE_FAIL:-0}" == "1" ]] && { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
+    echo "${FAKE_HEAD_DATE:-2026-07-21T09:59:00Z}"; exit 0 ;;
+  *" api repos/solo/repo/issues/1/events?per_page=100&page="*)
+    # Owner go-ahead (issue #2812): label events. One page.
+    [[ "${FAKE_EVENTS_FAIL:-0}" == "1" ]] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+    case "$ARGS" in *"&page=1 "*) printf '%s' "${FAKE_EVENTS:-[]}" ;; *) echo '[]' ;; esac
     exit 0 ;;
   *" api repos/solo/repo/issues/"*)
     # Follow-up-issue lookups (issue #1727). FAKE_ISSUE_KINDS maps a number to
@@ -334,6 +346,62 @@ check_eq "[12]" "$(field '.deferred_issues')"         "deferred: deferred_issues
 check_eq "12"   "$(lookups)"                          "deferred: each number is looked up once per run"
 check_eq '["deferred_thread_count","deferred_issues","no_review_override"]' "$(echo "$OUT" | jq -c 'keys_unsorted | .[-3:]')" \
   "deferred fields are appended after review_tier (issue #1899's no_review_override follows them)"
+
+# ------------------------------------ owner go-ahead (issue #2812) ---------
+# The guardrail row uses ci-only so the go-ahead is the only requirement left.
+GUARD_POLICY='# PM Config
+
+## Review policy
+
+| Tier | Gate | Paths | Labels | Go-ahead |
+|------|------|-------|--------|----------|
+| guard | ci-only | src/guard.sh | | owner |
+| docs | ci-only | docs/** | | |
+| default | full | | | |
+'
+GUARD_FILES='[{"filename":"src/guard.sh"}]'
+MIXED_GUARD_FILES='[{"filename":"src/guard.sh"},{"filename":"docs/guide.md"}]'
+WAIT_OWNER="waiting for the owner's go-ahead"
+ev() { # ev <event> <login> <type> <created_at>
+  jq -cn --arg e "$1" --arg l "$2" --arg t "$3" --arg c "$4" \
+    '{event:$e, actor:{login:$l, type:$t}, label:{name:"owner-go-ahead"}, created_at:$c}'
+}
+LABEL_OK="[$(ev labeled solouser User 2026-07-21T10:30:00Z)]"
+unset FAKE_THREADS FAKE_LABELS
+export FAKE_PM_CONFIG="$GUARD_POLICY"
+
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS='[]' run_gate
+check_eq "1"    "$RC"                                          "go-ahead: guardrail PR without the label is blocked"
+check_eq "yes"  "$(has_missing "$WAIT_OWNER")"                 "go-ahead: names the owner's go-ahead"
+check_eq "true" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead')" "go-ahead: review_tier.owner_go_ahead"
+check_eq "null" "$(echo "$OUT" | jq -c '.no_review_override')" "go-ahead: the no-review override is never evaluated"
+
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="$LABEL_OK" run_gate
+check_eq "0"    "$RC"                                          "go-ahead: owner label after HEAD → met"
+check_eq "true" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead_check.met')" "go-ahead: check reports met"
+
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="$LABEL_OK" FAKE_HEAD_DATE=2026-07-21T11:00:00Z run_gate
+check_eq "yes"  "$(has_missing "predates HEAD")"               "go-ahead: a label older than HEAD does not count"
+
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="[$(ev labeled 'helper[bot]' Bot 2026-07-21T10:30:00Z)]" run_gate
+check_eq "yes"  "$(has_missing "not the owner")"               "go-ahead: a bot's label does not count"
+
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="[$(ev labeled solouser User 2026-07-21T10:30:00Z),$(ev unlabeled solouser User 2026-07-21T10:40:00Z)]" run_gate
+check_eq "yes"  "$(has_missing "was removed")"                 "go-ahead: a removed label does not count"
+
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS_FAIL=1 run_gate
+check_eq "yes"  "$(has_missing "unreadable: issue events")"    "go-ahead: an unreadable event list blocks"
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="$LABEL_OK" FAKE_HEAD_DATE_FAIL=1 run_gate
+check_eq "yes"  "$(has_missing "unreadable: HEAD commit date")" "go-ahead: an unreadable HEAD date blocks"
+
+FAKE_PR_FILES_JSON="$MIXED_GUARD_FILES" FAKE_EVENTS='[]' run_gate
+check_eq "true" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead')" "go-ahead: a mixed PR touching a guardrail needs it"
+
+FAKE_PR_FILES_JSON="$DOCS_FILES" FAKE_EVENTS='[]' run_gate
+check_eq "0"     "$RC"                                         "go-ahead: a docs-only PR is untouched"
+check_eq "false" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead')" "go-ahead: docs PR reports false"
+check_eq "no"    "$(has_missing "$WAIT_OWNER")"                "go-ahead: docs PR has no go-ahead reason"
+unset FAKE_PM_CONFIG
 
 echo
 echo "merge-gate-review-tier.test.sh: $PASS passed, $FAIL failed"

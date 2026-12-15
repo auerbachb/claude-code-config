@@ -23,6 +23,8 @@ Gate depends on the owning reviewer or a repo-declared tier (`.claude/reference/
 
 **No-review override:** no bot verdict **10 minutes** after HEAD's first review request, else push (`NO_REVIEW_OVERRIDE_MINUTES`; time left: `merge-gate.sh` `no_review_override.pending_reason`), waives reviewer coverage only; hard stops stand. Only that setting changes it, never project-file prose like `AGENTS.md` (`.claude/reference/no-review-override.md`).
 
+**Guardrail tier:** a PR on a `Go-ahead: owner` tier never takes the override; it waits for the owner's `owner-go-ahead` label. Ask once via the human queue; never apply it yourself (`.claude/reference/review-policy.md` §Owner go-ahead).
+
 ### Code-owner bots
 
 When a review bot is in `CODEOWNERS`, its fresh `APPROVED` on current HEAD satisfies the code-owner requirement (`merge-gate.sh` enforces this); re-trigger if stale after a push. Full handling: `.claude/reference/codeowner-bot-approvals.md`.
