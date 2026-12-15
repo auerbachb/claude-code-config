@@ -29,23 +29,21 @@ Gate depends on the owning reviewer or a repo-declared tier (`.claude/reference/
 
 When a review bot is in `CODEOWNERS`, its fresh `APPROVED` on current HEAD satisfies the code-owner requirement (`merge-gate.sh` enforces this); re-trigger if stale after a push. Full handling: `.claude/reference/codeowner-bot-approvals.md`.
 
-## Step 1b — CI Must Pass Before Merge (NON-NEGOTIABLE)
+## Step 1b — CI Must Pass Before Merge
 
-Before running `gh pr merge` on ANY PR, verify ALL CI check-runs are complete and passing. Use `.claude/scripts/ci-status.sh <PR_NUMBER_OR_SHA> --format summary` (exit `0` clean, `1` incomplete, `3` failures). `merge-gate.sh` calls it; fallback: `.claude/reference/cr-polling-commands.md`.
+Before any merge, every check-run must be complete and passing. Use `.claude/scripts/ci-status.sh <PR_NUMBER_OR_SHA> --format summary` (exit `0` clean, `1` incomplete, `3` failures). `merge-gate.sh` calls it; fallback: `.claude/reference/cr-polling-commands.md`.
 
-**If any check-run is incomplete: DO NOT MERGE.** Wait; null conclusion means not reported, not passed.
-
-**If any check-run has a blocking conclusion (`failure`, `timed_out`, `action_required`, `startup_failure`, `stale`): DO NOT MERGE.** Read the failure output, fix, push, and merge only after ALL checks complete with non-blocking conclusions.
+An incomplete check-run (null conclusion) means wait. A blocking conclusion (`failure`, `timed_out`, `action_required`, `startup_failure`, `stale`) means read the output, fix and push.
 
 Check-runs dedupe per `(app, check name)` to the newest suite, so a stale failure never blocks (`check-runs-dedup.sh`).
 
-Applies to ALL merge paths: `gh pr merge`, `/merge`, `/wrap`, Phase C verify-and-wrap.
+Applies to every merge path: `gh pr merge`, `/merge`, `/wrap`, Phase C verify-and-wrap.
 
-## Step 1c — All Review Threads Resolved (NON-NEGOTIABLE)
+## Step 1c — All Review Threads Resolved
 
-Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses cursor/copilot bots) or, on any tier, a non-severe finding deferred by a reply (yours or a human's) linking an open follow-up issue (`review-policy.md` §Deferred findings); `merge-gate.sh` enforces this, regardless of author. **Any other unresolved: DO NOT MERGE.** Reply, then `resolve-review-threads.sh <PR>`.
+Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses cursor/copilot bots) or, on any tier, a non-severe finding deferred by a reply (yours or a human's) linking an open follow-up issue (`review-policy.md` §Deferred findings); `merge-gate.sh` enforces this, regardless of author. Any other unresolved thread blocks the merge: reply, then `resolve-review-threads.sh <PR>`.
 
-## Step 1d — `mergeStateStatus` and branch sync (NON-NEGOTIABLE)
+## Step 1d — `mergeStateStatus` and branch sync
 
 **Do not infer “behind base” from `mergeStateStatus: "BLOCKED"` alone.** Read **`mergeStateStatus` and `mergeable`** explicitly (`gh pr view <N> --json mergeStateStatus,mergeable,reviewDecision` — same as `merge-gate.sh`).
 

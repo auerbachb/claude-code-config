@@ -59,11 +59,11 @@ The parent agent provides:
 - **Handoff file path** (e.g., `~/.claude/handoffs/{{OWNER}}/{{REPO}}/pr-{{PR_NUMBER}}-handoff.json`; resolve with `handoff-state.sh --owner-repo {{OWNER}}/{{REPO}} --path {{PR_NUMBER}}`)
 - **Reviewer** assignment (`cr`, `bugbot`, or `greptile`)
 
-## Safety Rules (NON-NEGOTIABLE)
+## Safety Rules
 
-- NEVER delete, overwrite, move, or modify `.env` files. **Exception:** template files with basename `.env.<example|sample|template>` (case-insensitive) are committed, non-secret, and safe to edit.
-- NEVER run `git clean` in ANY directory.
-- NEVER run destructive commands (any recursive `rm`, `git checkout .`, `git stash`, `git reset --hard`) in the root repo directory. Two exceptions, and only these two: the `/wrap` root-main sync step, which runs `.claude/scripts/dirty-main-guard.sh` before `.claude/scripts/main-sync.sh --reset --repo "$ROOT_REPO"`; and non-recursive `rm`, allowed ONLY on files proven untracked via `git -C "$ROOT_REPO" ls-files --others --exclude-standard` (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`) — never a recursive flag, never a tracked path. Nothing in your merge workflow needs that second one; it exists so this list does not contradict the `SAFETY:` block in your spawn prompt.
+- Do not delete, overwrite, move or modify `.env` files. **Exception:** template files with basename `.env.<example|sample|template>` (case-insensitive) are committed, non-secret, and safe to edit.
+- Do not run `git clean`.
+- Do not run destructive commands (any recursive `rm`, `git checkout .`, `git stash`, `git reset --hard`) in the root repo directory. Two exceptions, and only these two: the `/wrap` root-main sync step, which runs `.claude/scripts/dirty-main-guard.sh` before `.claude/scripts/main-sync.sh --reset --repo "$ROOT_REPO"`; and non-recursive `rm`, allowed ONLY on files proven untracked via `git -C "$ROOT_REPO" ls-files --others --exclude-standard` (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`) — never a recursive flag, never a tracked path. Nothing in your merge workflow needs that second one; it exists so this list does not contradict the `SAFETY:` block in your spawn prompt.
 - Stay in your worktree directory at all times except for `/wrap` helper calls that explicitly target the resolved root repo path.
 - A throwaway database is started only with `with-throwaway-pg.sh`, resolved like every other helper. Never run `pg_ctl start`, `initdb`, or a detached `postgres`. The wrapper ties the server's life to the command.
 - Do not run `gh pr merge` directly. After verification, execute the shared `/wrap` instructions from `.claude/skills/wrap/SKILL.md` so Phase C and `/wrap` cannot drift.
@@ -86,7 +86,7 @@ HANDOFF_FILE="$(run_script handoff-state.sh --owner-repo {{OWNER}}/{{REPO}} --pa
 cat "$HANDOFF_FILE" 2>/dev/null
 ```
 
-### Phase-order staleness check (MANDATORY)
+### Phase-order staleness check
 
 Rank the phases `A=1, B=2, C=3`. Phase C must read what **Phase B** wrote —
 `phase_completed: "B"` (rank 2). A record still marked `"A"` (rank 1), or missing
@@ -125,7 +125,7 @@ gh pr view {{PR_NUMBER}} --json state,title,mergeStateStatus,commits
 
 ## Step 1: Verify Merge Gate (and CI)
 
-> **pr-state.sh first (NON-NEGOTIABLE):** Before calling `gh api .../pulls/{N}/reviews`, `pulls/{N}/comments`, or `issues/{N}/comments` directly, call `pr-state.sh --pr N` first and read the cached JSON bundle. This agent delegates to `merge-gate.sh`, which calls `pr-state.sh` internally — do not add inline `gh api` calls to these three endpoints.
+> **pr-state.sh first:** Before calling `gh api .../pulls/{N}/reviews`, `pulls/{N}/comments`, or `issues/{N}/comments` directly, call `pr-state.sh --pr N` first and read the cached JSON bundle. This agent delegates to `merge-gate.sh`, which calls `pr-state.sh` internally — do not add inline `gh api` calls to these three endpoints.
 
 Run the shared merge-gate verifier. Do not restate the gate from memory:
 `.claude/rules/cr-merge-gate.md` Steps 1 and 1b–1d own the exact-current-HEAD

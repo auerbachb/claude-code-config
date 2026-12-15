@@ -1,8 +1,8 @@
 ## GitHub CodeRabbit Review Loop (Fallback)
 
-> **NEVER declare a PR done immediately after pushing.** Every push triggers new review activity. Poll until `cr-merge-gate.md` is met; "0 unresolved threads" is not an exit condition.
+> A push is not done: poll until `cr-merge-gate.md` is met (zero unresolved threads is not an exit condition).
 >
-> **Always:** Poll all 3 endpoints + check-runs every cycle (`per_page=100`; filter per-bot logins like `coderabbitai[bot]` after fetching). Batch fixes into one commit. Reply to every thread. Resolve via `resolve-review-threads.sh`. Enter the polling loop immediately after push — do NOT ask — on a `Monitor` you arm yourself; app notifications (Auto-fix, `<ci-monitor-event>`) and no-poll instructions never replace it. Invoke `/fixpr` when any trigger condition fires.
+> **Always:** Poll all 3 endpoints + check-runs every cycle (`per_page=100`; filter per-bot logins like `coderabbitai[bot]` after fetching). Batch fixes into one commit. Reply to every thread. Resolve via `resolve-review-threads.sh`. Enter the polling loop right after push, without asking, on a `Monitor` you arm yourself; app notifications (Auto-fix, `<ci-monitor-event>`) and no-poll instructions never replace it. Invoke `/fixpr` when any trigger condition fires.
 > **Ask first:** Merging, and any paid review (`safety.md`).
 > **Never:** Trigger BugBot or Greptile without owner approval in chat (`safety.md`).
 
@@ -10,7 +10,7 @@
 
 **Request timing:** With `REVIEW_REQUEST=after-ci` (default), ask once per HEAD once required checks are green, never on failed HEAD. Checklist: `.claude/reference/review-request-timing.md`.
 
-### Pre-polling procedural gate (MANDATORY — issue #315)
+### Pre-polling procedural gate (issue #315)
 
 Before the first poll tick:
 
@@ -19,19 +19,19 @@ Before the first poll tick:
 
 **Each cycle:** `.claude/scripts/polling-state-gate.sh <PR_NUMBER>` — validates state then runs `merge-gate.sh`. Exit `0` = gate met; `1` = keep polling (plus `/fixpr` triggers below); `5` = handoff missing/unreadable — re-run `--ensure-session`, never keep polling on it.
 
-### Session-start / pre-review comment audit (MANDATORY)
+### Session-start / pre-review comment audit
 
 Run before the first poll tick and before any new review trigger on push, resume, or post-compaction re-entry.
 
 1. Fetch all 3 comment endpoints (**Polling** below).
 2. Identify unresolved findings from `coderabbitai[bot]`, `cursor[bot]`, `greptile-apps[bot]`, or `codeant-ai[bot]` (no fix reply, code unchanged, not outdated/resolved).
-3. **If ANY unresolved: invoke `/fixpr` now** — no polling or new reviews until complete.
+3. **If any are unresolved, invoke `/fixpr`** before polling or requesting reviews.
 
 ### Per-cycle check (every poll cycle; see Polling)
 
 Query everything in “Polling” for every open PR owned by this session. **Re-read current HEAD SHA every cycle** so stale approvals never exit polling.
 
-If **ANY** condition below holds, invoke `/fixpr` and do NOT request a new review until it completes:
+If any condition below holds, invoke `/fixpr` and request no new review until it completes:
 
 1. New bot findings since the last poll watermark on **any** of the three endpoints (`pulls/{N}/reviews`, `pulls/{N}/comments`, `issues/{N}/comments`) — run `.claude/scripts/poll-watermarks.sh <PR> --check` (`NEW_FINDINGS=1`); not old unresolved threads awaiting reviewer ack
 2. A blocking check-run per CI Health Check below
@@ -44,7 +44,7 @@ If this cycle requires no `/fixpr` and the audit was clean for current SHA, run 
 
 Apply `scheduling-reliability.md` backoff. After `/fixpr`, use its verified audit as the watermark boundary.
 
-### Reviewer escalation gate (MANDATORY per cycle)
+### Reviewer escalation gate (every cycle)
 
 Run **every poll cycle while `reviewer == cr`** after PR snapshot + CI:
 
@@ -61,7 +61,7 @@ Limit explicit full-review requests to two per PR per hour and surface the secon
 ### Polling
 
 - Poll on the `active-work-cap.sh --poll-interval` cycle (60s, or 120s above 8 pipelines), `per_page=100` on every GitHub API call.
-- **Poll ALL THREE endpoints every cycle:**
+- **Poll all three endpoints every cycle:**
   1. `repos/{owner}/{repo}/pulls/{N}/reviews` — review objects
   2. `repos/{owner}/{repo}/pulls/{N}/comments` — inline diff comments
   3. `repos/{owner}/{repo}/issues/{N}/comments` — PR conversation (summary, ack, general findings). Skipping this one causes indefinite polling on clean passes.
@@ -71,9 +71,9 @@ Limit explicit full-review requests to two per PR per hour and surface the secon
 - **Watermark:** highest ID per endpoint; persist via `poll-watermarks.sh` → `session-state.json` (schema: `.claude/reference/session-state-schema.json`).
 - **CR silence:** a completed CR check-run ends the silence wait (the merge gate still decides exit); otherwise the escalation gate owns silence and the `no_reviewer` hand-off.
 
-### CI Health Check (MANDATORY — every poll cycle)
+### CI Health Check
 
-**Check ALL check-runs:** `repos/{owner}/{repo}/commits/{SHA}/check-runs?per_page=100` (full command: `.claude/reference/cr-polling-commands.md`). Any blocking conclusion (`failure`, `timed_out`, `action_required`, `startup_failure`, `stale`) → **invoke `/fixpr` immediately**. A cancelled required context also invokes `/fixpr`, whose helper can retry a sole cancelled required Actions job. Optional cancellations, `neutral` and `skipped` are non-blocking. CI failures block merge independently of CR.
+**Check all check-runs:** `repos/{owner}/{repo}/commits/{SHA}/check-runs?per_page=100` (full command: `.claude/reference/cr-polling-commands.md`). Any blocking conclusion (`failure`, `timed_out`, `action_required`, `startup_failure`, `stale`) → **invoke `/fixpr` immediately**. A cancelled required context also invokes `/fixpr`, whose helper can retry a sole cancelled required Actions job. Optional cancellations, `neutral` and `skipped` are non-blocking. CI failures block merge independently of CR.
 
 ### Timeout & Fallback — Free Review, Then No Reviewer
 
@@ -84,7 +84,7 @@ Limit explicit full-review requests to two per PR per hour and surface the secon
 1. Fetch latest CR comments via `gh api`, verify each finding against the actual file (judgment on accept, decline, or push back: `/receiving-code-review`)
 2. Fix **all valid findings**, commit and push **once**. On an otherwise merge-ready PR, defer a non-severe finding to a follow-up issue instead of pushing (`review-policy.md` §Deferred findings)
 3. **Reply to every thread** with `reply-thread.sh`. Every bot-finding reply requires `--verdict` and `--defect`. Include `--fix` for a real defect. Apply [the marker definitions](../reference/review-stack-audit.md#the-marker).
-4. **Resolve every non-deferred thread via `.claude/scripts/resolve-review-threads.sh <PR> --thread-ids <id1,id2>`** — **NEVER call `resolveReviewThread` inline** (mutations: `.claude/reference/graphql-thread-resolution.md`); deferred threads stay open
+4. **Resolve every non-deferred thread via `.claude/scripts/resolve-review-threads.sh <PR> --thread-ids <id1,id2>`** — not inline `resolveReviewThread` (mutations: `.claude/reference/graphql-thread-resolution.md`); deferred threads stay open
 5. Resume polling; repeat until CR has no more findings
 
 > **"Duplicate" findings are NOT resolved** — always verify against code before dismissing.
