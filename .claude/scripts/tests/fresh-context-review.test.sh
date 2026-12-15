@@ -83,6 +83,7 @@ check "T1 cwd empty" 0 "$(find "$CWD1" -mindepth 1 2>/dev/null | wc -l | tr -d '
 check "T1 diff delimited" 1 "$(grep -c '^<diff>$' "$STUB_DIR/stdin.1")"
 check "T1 rules passed" 1 "$(grep -c 'Never divide by zero' "$STUB_DIR/stdin.1")"
 check "T1 verify sees source" 1 "$(grep -c '<source candidate="1"' "$STUB_DIR/stdin.2")"
+check "T1 verify sees issue block" 1 "$(grep -c '^<issue>$' "$STUB_DIR/stdin.2")"
 check "T1 verify has no rules" 0 "$(grep -c 'Never divide by zero' "$STUB_DIR/stdin.2")"
 
 # T2 clean: one pass, no_findings.

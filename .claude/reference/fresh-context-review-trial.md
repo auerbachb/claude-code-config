@@ -25,17 +25,21 @@ Runner: `.claude/scripts/fresh-context-review.sh`. One run is two `claude -p` se
 
 The authoring session's conversation, the PR discussion, other reviewers' findings and the backfill results are never passed. Text in the diff and issue is data; a planted instruction can at worst change the answer, since the session has no tool to act with.
 
-**The verify pass.** Pass 2 is a second isolated session. It gets the candidate list, the diff hunk for each candidate's file, and 40 lines of source on each side of the flagged line at the reviewed revision. It returns one verdict per candidate: `true` (the code shown demonstrates the defect), `false` (the code shows it is wrong or harmless), or `null` (cannot tell from the evidence). Only `true` counts as verified; `null` stays in the record as unverified.
+**The verify pass.** Pass 2 is a second isolated session. It gets the linked issue, the candidate list, the diff hunk for each candidate's file, and 40 lines of source on each side of the flagged line at the reviewed revision. It returns one verdict per candidate: `true` (the code shown demonstrates the defect), `false` (the code shows it is wrong or harmless), or `null` (cannot tell from the evidence). Only `true` counts as verified; `null` stays in the record as unverified.
 
 **Output shape.** One JSON line per run in `~/.claude/fresh-review-trial.jsonl` (`--record` / `FRESH_REVIEW_RECORD`): repo, PR, cohort, base and head SHAs, linked issue, model requested, CLI version, `status`, `findings[]` of `{id, file, line, side, finding, verified, evidence}`, `raised`, `verified`, `wall_seconds`, and per pass `{session_id, duration_ms, wall_seconds, usage, model_usage, total_cost_usd}`. Usage is copied from the CLI's own result object, never estimated; a pass that reported none records `null`.
 
 **Statuses.** `findings`, `no_findings`, `empty_diff`, `input_too_large` (over 400 kB of diff), `input_error`, `timeout`, `cli_error` (includes a signed-out CLI), `unparseable`, and the `verify_*` forms of the last three, plus `trial_full`. Every one exits 0. A failed attempt is an incomplete review, never a clean one.
 
+**Sign-in.** Both passes use the caller's `CLAUDE_CONFIG_DIR`, so a run inside a signed-in session works as is. A shell whose default profile is signed out gets `cli_error` on every run; point `FRESH_REVIEW_CONFIG_DIR` at a signed-in profile.
+
 **Model.** `sonnet` by default (`--model`, `FRESH_REVIEW_MODEL`). The record keeps the model the CLI reports per pass in `model_usage`, so a later cheaper tier can be compared against the same cohort.
 
 ## Cohorts
 
-**Calibration** (`--cohort calibration`, the Test Plan): a scratch commit with one seeded bug must come back raised and verified, and a docs-only PR must come back `no_findings`.
+**Calibration** (`--cohort calibration`, the Test Plan): a scratch commit with one seeded bug must come back raised and verified, and a docs-only PR must come back `no_findings`. Pick prose outside `.claude/rules/` (a README or reference page): rule files behave like code here, and the first control (PR 2797, two rule files) drew a real verified finding.
+
+**First results (2026-12-15).** Isolation check passed; the seeded bug was raised and verified. Historical cohort: 31 of 31 completed, 28 with no findings, 7 raised, 1 verified, and that one a false positive the excerpt hid (the requirement lives in another rule file). About 14 s and $0.13 per PR on Sonnet. Most candidates came back unverifiable because the verify pass lacked the issue's acceptance criteria, so the issue now goes to pass 2 as well.
 
 **Historical** (read-only): the 31 PRs that carried `merged-unreviewed` for merges between 2026-11-15 and 2026-12-15, frozen at planning time: 2135, 2470, 2476, 2480, 2481, 2489, 2490, 2503, 2506, 2516, 2535, 2548, 2550, 2551, 2552, 2557, 2566, 2568, 2570, 2576, 2591, 2593, 2599, 2683, 2744, 2748, 2750, 2753, 2769, 2772, 2796. Each run reviews the merge commit against its first parent, the same scope as the backfill. No missing slot is refilled with another PR.
 
