@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# catalog: tests — Active-day worktree cleanup (issue #2850) against a disposable repo, synthetic transcripts and a stubbed cwd census
+set -euo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+python3 - "$ROOT" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+
+source = Path(sys.argv[1])
+script = source / '.claude/scripts/stale-cleanup.sh'
+real_git = shutil.which('git')
+checks = 0
+
+
+def verify(value, message):
+    global checks
+    if not value:
+        raise SystemExit('FAIL: ' + message)
+    checks += 1
+
+
+with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
+    tmp = Path(directory).resolve()
+    home, root, bin_dir = tmp / 'home', tmp / 'repo', tmp / 'bin'
+    for p in (home, root, bin_dir):
+        p.mkdir()
+    census = tmp / 'census'
+    census.write_text('')
+    (bin_dir / 'lsof').write_text('#!/bin/sh\nprintf "p1\\nn%s\\n" "$ACTIVE_TEST_SAFE"\n'
+                                  'while read -r line; do [ -n "$line" ] && printf "p2\\nn%s\\n" "$line"; done < "$ACTIVE_TEST_CENSUS"\n')
+    (bin_dir / 'lsof').chmod(0o755)
+    env = dict(os.environ, HOME=str(home), TZ='UTC', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               ACTIVE_TEST_SAFE=str(tmp), ACTIVE_TEST_CENSUS=str(census),
+               PATH=str(bin_dir) + os.pathsep + os.environ['PATH'])
+    env.pop('CLAUDE_CONFIG_DIR', None)
+
+    def git(*args, cwd=root):
+        return subprocess.run([real_git, '-C', str(cwd), *args], env=env, text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    def day(n):  # fixture day n at noon UTC; "today" is day 40
+        return datetime(2026, 11, 1, 12, tzinfo=timezone.utc) + timedelta(days=n)
+
+    now = int(day(40).timestamp())
+
+    def age(path, n):
+        ts = day(n).timestamp()
+        for here, dirs, files in os.walk(path):
+            for name in dirs + files:
+                os.utime(os.path.join(here, name), (ts, ts), follow_symlinks=False)
+        os.utime(path, (ts, ts))
+
+    git('init', '-q', '-b', 'main')
+    git('config', 'user.email', 't@example.com')
+    git('config', 'user.name', 'T')
+    (root / '.gitignore').write_text('node_modules/\n.env\n')
+    (root / 'a.txt').write_text('a\n')
+    git('add', '.')
+    git('commit', '-qm', 'init')
+    wtdir = root / '.claude/worktrees'
+    wtdir.mkdir(parents=True)
+    (wtdir / 'lead-data-private').mkdir()  # plain folder, not a worktree
+    (wtdir / 'lead-data-private/notes.txt').write_text('keep\n')
+
+    names = ['old', 'recent', 'gap', 'dirty', 'envfile', 'live', 'lockheld', 'lockstale', 'cwdtouch']
+    for name in names:
+        git('worktree', 'add', '-q', '-b', 'b-' + name, str(wtdir / name))
+        nm = wtdir / name / 'node_modules/pkg'
+        nm.mkdir(parents=True)
+        (nm / 'index.js').write_text('x\n')
+    (wtdir / 'dirty/a.txt').write_text('changed\n')
+    (wtdir / 'envfile/.env').write_text('SECRET=1\n')
+    git('worktree', 'lock', '--reason', 'claude agent agent-x (pid %d)' % os.getpid(), str(wtdir / 'lockheld'))
+    git('worktree', 'lock', '--reason', 'claude agent agent-y (pid 999999)', str(wtdir / 'lockstale'))
+    common = root / '.git'
+    for name in names:
+        touched = {'recent': 33, 'gap': 22}.get(name, 5)
+        age(wtdir / name, touched)
+        age(common / 'worktrees' / name, touched)
+        for sub in ('logs/refs/heads', 'refs/heads'):
+            p = common / sub / ('b-' + name)
+            if p.exists():
+                os.utime(p, (day(touched).timestamp(),) * 2)
+    # node_modules churn is not a touch.
+    os.utime(wtdir / 'old/node_modules/pkg/index.js', (day(39).timestamp(),) * 2)
+
+    # Active days: 10..19 (ten days), then idle 20..33, then 34..39 (six days).
+    proj = home / '.claude/projects/-repo'
+    proj.mkdir(parents=True)
+    lines = []
+    for n in list(range(10, 20)) + list(range(34, 40)):
+        lines.append(json.dumps({'type': 'user', 'timestamp': day(n).strftime('%Y-%m-%dT%H:%M:%S.000Z'),
+                                 'cwd': str(root)}))
+    lines.append(json.dumps({'type': 'user', 'timestamp': day(38).strftime('%Y-%m-%dT%H:%M:%S.000Z'),
+                             'cwd': str(wtdir / 'cwdtouch/sub')}))
+    t = proj / 's1.jsonl'
+    t.write_text('\n'.join(lines) + '\n')
+    os.utime(t, (day(39).timestamp(),) * 2)
+    census.write_text(str(wtdir / 'live/node_modules') + '\n')
+    git('worktree', 'add', '-q', '-b', 'b-gone', str(wtdir / 'gone'))
+    shutil.rmtree(wtdir / 'gone')  # a vanished checkout must not block the others
+
+    def sweep(*args):
+        run = subprocess.run(['bash', str(script), *args, '--root', str(root), '--json'], cwd=str(tmp), env=dict(env, STALE_CLEANUP_NOW=str(now)),
+                             text=True, capture_output=True)
+        return run.returncode, (json.loads(run.stdout) if run.stdout.strip().startswith('{') else run.stdout + run.stderr)
+
+    index_before = (common / 'worktrees/old/index').stat().st_mtime
+    rc, rep = sweep('--check', '--max-active-days', '7', '--any-state')
+    verify((common / 'worktrees/old/index').stat().st_mtime == index_before, 'check never rewrites a worktree index')
+    verify(isinstance(rep, dict), 'check emits JSON: %r' % (rep,))
+    verify(rc == 1, 'check exits 1 with candidates, got %d' % rc)
+    verify(rep['active_days_scan'] == 'complete', 'scan complete: %r' % rep)
+    verify(rep['active_dates_total'] == 16, 'sixteen active dates, got %d' % rep['active_dates_total'])
+    cand = {Path(r['path']).name: r for r in rep['active_day_candidates']}
+    kept = {Path(r['path']).name: r['reason'] for r in rep['active_day_kept']}
+    verify(set(cand) == {'old', 'lockstale'}, 'candidates are old+lockstale: %r / kept %r' % (sorted(cand), kept))
+    verify(cand['old']['active_days'] == 16, 'idle days do not count: %r' % cand['old'])
+    verify(cand['old']['last_touch_source'] != 'files' or cand['old']['last_touch'].startswith('2026-11-06'),
+           'node_modules mtime ignored: %r' % cand['old'])
+    verify(kept.get('recent', '').startswith('recent:6'), 'six active days keeps recent: %r' % kept)
+    verify(kept.get('gap', '').startswith('recent:6'), 'idle gap does not age a worktree: %r' % kept)
+    verify(kept.get('dirty') == 'uncommitted_tracked_changes', 'dirty kept')
+    verify(kept.get('envfile') == 'protected_env_files', 'dotenv kept')
+    verify(kept.get('live') == 'live_process', 'live cwd kept')
+    verify(kept.get('lockheld') == 'locked', 'held lock kept')
+    verify(kept.get('cwdtouch', '').startswith('recent:1'), 'transcript cwd counts as a touch: %r' % kept)
+    verify(kept.get('repo') == 'main_worktree', 'main kept')
+    verify(kept.get('gone') == 'prunable_registration', 'vanished checkout is kept, not fatal: %r' % kept)
+    verify(not any('lead-data-private' in r['path'] for r in rep['active_day_kept'] + rep['active_day_candidates']),
+           'plain folder never considered')
+    verify((wtdir / 'old').is_dir(), 'check removes nothing')
+
+    heads = {n: git('rev-parse', 'refs/heads/b-' + n) for n in names}
+    rc, rep = sweep('--apply', '--max-active-days', '7', '--any-state')
+    verify(rc == 0, 'apply exits 0, got %d: %r' % (rc, rep))
+    outcomes = {Path(r['path']).name: r['outcome'] for r in rep['active_day_apply']}
+    verify(outcomes == {'old': 'removed', 'lockstale': 'removed'}, 'outcomes %r %s' % (outcomes, json.dumps(rep)[:3000]))
+    verify(not (wtdir / 'old').exists() and not (wtdir / 'lockstale').exists(), 'checkouts removed')
+    listed = git('worktree', 'list', '--porcelain')
+    verify(str(wtdir / 'old') not in listed, 'registration removed')
+    verify(all(git('rev-parse', 'refs/heads/b-' + n) == heads[n] for n in names), 'branch refs untouched')
+    verify((wtdir / 'lead-data-private/notes.txt').exists(), 'plain folder survives')
+    for n in ('recent', 'gap', 'dirty', 'envfile', 'live', 'lockheld', 'cwdtouch'):
+        verify((wtdir / n).is_dir(), n + ' survives apply')
+
+    # A missing activity source is incomplete evidence: nothing is removed.
+    shutil.move(str(home / '.claude/projects'), str(tmp / 'projects-away'))
+    census.write_text('')
+    rc, rep = sweep('--apply', '--max-active-days', '1', '--any-state')
+    verify(rc == 1 and rep['active_days_scan'] == 'incomplete', 'missing transcripts -> incomplete')
+    verify(all(r['outcome'] != 'removed' for r in rep.get('active_day_apply', [])), 'incomplete removes nothing')
+    verify((wtdir / 'recent').is_dir(), 'recent still present')
+
+    for bad in (['--check', '--max-active-days', '7'], ['--check', '--any-state'],
+                ['--apply-finished', '--max-active-days', '7', '--any-state'],
+                ['--check', '--max-active-days', '0', '--any-state']):
+        run = subprocess.run(['bash', str(script), *bad], cwd=str(root), env=env, capture_output=True)
+        verify(run.returncode == 3, 'usage error for %r' % bad)
+
+print('stale-cleanup-active-days: %d checks passed' % checks)
+PY

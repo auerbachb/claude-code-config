@@ -216,6 +216,46 @@ def record(base, row):
             stream.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
+def active_days_pass(base, root, key, mode, helper, row):
+    """Issue #2850: checkout-only removal after 7 active days, merged or not.
+    preview reports what would go; apply removes. Full report is kept beside
+    the run log; the run row carries counts only."""
+    flag = "--apply" if mode == "apply" else "--check"
+    env_cache = str(base / "active-days-cache.json")
+    previous = os.environ.get("STALE_CLEANUP_ACTIVITY_CACHE")
+    os.environ["STALE_CLEANUP_ACTIVITY_CACHE"] = env_cache
+    try:
+        rc, raw = command(["/bin/bash", helper, flag, "--max-active-days", "7", "--any-state",
+                           "--root", str(root), "--json"], cwd=root, timeout=1800, evidence=base)
+    finally:
+        if previous is None:
+            os.environ.pop("STALE_CLEANUP_ACTIVITY_CACHE", None)
+        else:
+            os.environ["STALE_CLEANUP_ACTIVITY_CACHE"] = previous
+    row["active_days_mode"] = mode
+    try:
+        report = json.loads(raw)
+        if not isinstance(report, dict) or report.get("active_days_scan") not in ("complete", "incomplete"):
+            raise ValueError
+    except ValueError:
+        row["active_days_removed"] = None
+        return ["active_days_report_unavailable"]
+    fd = private_open(base / ("active-days-" + key + ".json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    with os.fdopen(fd, "w") as stream:
+        json.dump(report, stream)
+    applied = report.get("active_day_apply", [])
+    row["active_days_candidates"] = len(report.get("active_day_candidates", []))
+    row["active_days_removed"] = sum(r.get("outcome") == "removed" for r in applied) if mode == "apply" else 0
+    row["active_days_deferred"] = sum(r.get("outcome") == "deferred" for r in applied)
+    row["active_days_scan"] = report["active_days_scan"]
+    action = []
+    if report["active_days_scan"] != "complete":
+        action.append("active_days_scan_incomplete")
+    if rc == 2 or any(r.get("outcome") == "failed" for r in applied):
+        action.append("active_days_removal_failed")
+    return action
+
+
 def sweep(base, path, args, now):
     row = {"at": now, "repo": str(path), "trigger": args.trigger,
            "removed": 0, "skipped_with_reason": 0}
@@ -326,6 +366,8 @@ def sweep(base, path, args, now):
                                   "orphan_checkout_work_state_unverifiable"}
             action += [r["reason"] for r in artifacts["artifacts"] if r["outcome"] == "unknown" and r["reason"] not in ordinary_artifacts]
             save(stamp, {"attempted_at": now, "artifact_cursor": artifacts["next_cursor"]})
+            if args.active_days != "off" and args.trigger == "daily":
+                action += active_days_pass(base, root, key, args.active_days, helper, row)
 
             row["action"] = sorted(set(action))
             record(base, row)
@@ -352,6 +394,8 @@ def main():
     group.add_argument("--configured", action="store_true")
     group.add_argument("--register-repo")
     parser.add_argument("--min-interval", type=int, default=3600)
+    parser.add_argument("--active-days", choices=("off", "preview", "apply"), default="off",
+                        help="daily only: 7-active-day checkout cleanup, merged or not (issue #2850)")
     parser.add_argument("--now", type=int, help="offline fixture clock")
     parser.add_argument("--report", action="store_true", help="show persisted latest-run counts and logical bytes; never sweep")
     parser.add_argument("--register-scratch", metavar="DIR")
