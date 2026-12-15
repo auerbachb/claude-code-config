@@ -54,3 +54,18 @@ gh api repos/{owner}/{repo}/branches/main/protection --jq '.required_status_chec
 ```
 
 Confirm the contexts you added are present *and* that everything that was there before still is. A remediation that removed a pre-existing requirement is a downgrade, not a fix.
+
+## 5. Rulesets, and what GitHub enforces on this repo
+
+Branch protection exempts repository administrators by default, and agents merge as the owner, so a rule that lives only in branch protection does not bind an `--admin` merge. A ruleset binds everyone who is not on its bypass list. `repo-bootstrap.sh` therefore lists each branch ruleset with its enforcement: `[OK]` active, `[OFF]` disabled, `[NONE]` when there are none, `[SKIP]` when the list cannot be read. The lines are a report only. They never change the exit code, and the script never edits a ruleset. Changing one needs the owner's approval in chat, like branch protection, and a cloud session cannot write it at all: the GitHub proxy refuses ruleset writes, so the change runs on the owner's machine.
+
+Owner decision for `auerbachb/claude-code-config`, 2026-12-15 (Issue #2810):
+
+| Stop | Enforced by GitHub? | Why |
+|---|---|---|
+| Changes reach `main` only through a squash-merged PR; no force-push, no deletion | Yes. The "no push to main" ruleset is active with an empty bypass list | A PR leaves a record and is easy to revert |
+| Required checks green (`rule-lint`, `hook-tests`, `hook-tests-py39`) and branch up to date | Branch protection only, so administrators are exempt | The clean-`BEHIND` path (`admin-merge.sh --auto-plain`) must keep working, and an override is needed on a day CI itself is broken |
+| Review threads resolved | No | A minor finding must be deferrable to a follow-up issue (Issue #2838) |
+| Test Plan boxes checked | No | The owner wants this check out of the merge path (Issue #1333) |
+
+The stops GitHub does not enforce stay with the agent-side gate in `.claude/rules/cr-merge-gate.md`. Do not propose moving them into the ruleset again without new evidence: in the 250 merges before the decision, none went through with a required check that was not green.

@@ -27,6 +27,7 @@
 # logic lives in `is_env_path`, `bash_targets_env`, and `DESTRUCTIVE_BINS`.
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -111,7 +112,20 @@ def bash_targets_env(cmd: str) -> bool:
     return has_env_token and has_write_op
 
 
+def _defer_to_user_scope(script_name: str) -> bool:
+    """Issue #2804: skip a project-scope run when ~/.claude/settings.json
+    already runs this guard. Any failure here runs the guard."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+        import hook_scope
+        return hook_scope.should_defer_to_user_scope(sys.argv[1:], script_name)
+    except Exception:
+        return False
+
+
 def main() -> int:
+    if _defer_to_user_scope('env-guard.py'):
+        return 0
     try:
         payload = json.load(sys.stdin)
     except Exception:
