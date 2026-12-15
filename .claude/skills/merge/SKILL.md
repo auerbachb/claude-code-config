@@ -132,7 +132,7 @@ If Step 2 reported `missing` entries about CI ("CI has N failing check-run(s): .
 
 ### Step 5: Squash merge
 
-**Merge execution:** After Steps 2–3 pass, run `gh pr merge --squash` with no pre-merge prompt — per `CLAUDE.md` "PR MERGE AUTHORIZATION" and `cr-merge-gate.md` Step 3. Gate/CI/worktree failures still stop as above. `/merge` skips `/wrap`'s follow-ups and lessons only.
+**Merge execution:** After Steps 2–3 pass, squash-merge through the ledger helper below (never a bare `gh pr merge`) with no pre-merge prompt — per `CLAUDE.md` "PR MERGE AUTHORIZATION" and `cr-merge-gate.md` Step 3. Gate/CI/worktree failures still stop as above. `/merge` skips `/wrap`'s follow-ups and lessons only.
 
 Bind the repository for both merge paths from the verified PR URL before running either command.
 
