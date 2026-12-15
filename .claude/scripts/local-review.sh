@@ -249,6 +249,18 @@ if [[ -z "$BIN" ]]; then
   emit false false not_installed 0 "$TOOL: command not found (checked /opt/homebrew/bin, ~/.local/bin, ~/bin, /usr/local/bin, PATH)" 0 5
 fi
 
+# Cloud sessions start signed out. The CLI never reads CODERABBIT_API_KEY by itself, so
+# when the key is in the environment and the CLI reports no sign-in, store it once.
+# `auth login --api-key` is the CLI's only non-browser sign-in and it takes the key as
+# an argument, visible in process listings while it runs. So this runs only in a Claude
+# Code cloud session (CLAUDE_CODE_REMOTE=true), a single-tenant throwaway container;
+# on a shared machine, sign in by hand. A failed sign-in is not fatal: the review then
+# reports the auth error itself. `timeout` exists in cloud containers (GNU coreutils).
+if [[ "$TOOL" == "coderabbit" && "${CLAUDE_CODE_REMOTE:-}" == "true" && -n "${CODERABBIT_API_KEY:-}" ]] \
+   && ! grep -q '"authenticated":true' <<<"$(timeout 30 "$BIN" auth status --agent </dev/null 2>/dev/null || true)"; then
+  timeout 60 "$BIN" auth login --api-key "$CODERABBIT_API_KEY" </dev/null >/dev/null 2>&1 || true
+fi
+
 # ----------------------------------------------------------------------
 # Run with a hang bound. No `timeout(1)` on stock macOS, so poll the child.
 #

@@ -172,6 +172,33 @@ fi
 # --------------------------------------------------------------------------
 # Resolve HEAD SHA (+ owner/repo only if we need to fetch check-runs ourselves)
 # --------------------------------------------------------------------------
+# REST-only reads for sessions whose GitHub proxy refuses `gh pr view` and
+# `gh repo view` (Issue #2816). The convenience call still runs first; REST is
+# used only after a refusal (or with GH_REST_ONLY=1), so local output and exit
+# codes are unchanged. A missing library keeps the old behaviour.
+CI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+if ! . "$CI_LIB_DIR/gh-rest.sh" 2>/dev/null; then
+  gh_rest_only() { return 1; }
+  gh_rest_is_refusal() { return 1; }
+fi
+REST_OWNER_REPO=""
+# rest_owner_repo -> sets REST_OWNER_REPO from the git remote, or exits 5.
+rest_owner_repo() {
+  [[ -n "$REST_OWNER_REPO" ]] && return 0
+  if ! REST_OWNER_REPO=$(gh_rest_owner_repo); then
+    REST_OWNER_REPO=""
+    echo "ERROR: gh repo view was refused by the GitHub proxy and owner/repo could not be read from the git remote" >&2
+    exit 5
+  fi
+}
+# pr_view_rest N -> PR_VIEW_OUT / PR_VIEW_RC in the shape the gh path produces:
+# {"headRefOid": …} on success; on a 404 the text carries "HTTP 404".
+pr_view_rest() {
+  rest_owner_repo
+  PR_VIEW_RC=0
+  PR_VIEW_OUT=$(gh_rest_pr_view "$REST_OWNER_REPO" "$1" 2>&1) || PR_VIEW_RC=$?
+}
+
 HEAD_SHA=""
 # The PR number when the input named one: lets check-runs-snapshot.sh share its
 # result with the other scripts of this poll cycle (issue #2444). Empty for a SHA.
@@ -188,7 +215,15 @@ if [[ "$INPUT" =~ ^[0-9]+$ ]] && [[ "${#INPUT}" -lt 10 ]]; then
   # "GraphQL: Could not resolve to a PullRequest") from other gh failures
   # (e.g. "HTTP 401", "connection refused", DNS resolver failures).
   PR_VIEW_RC=0
-  PR_VIEW_OUT=$(gh pr view "$INPUT" --json headRefOid 2>&1) || PR_VIEW_RC=$?
+  if gh_rest_only; then
+    pr_view_rest "$INPUT"
+  else
+    PR_VIEW_OUT=$(gh pr view "$INPUT" --json headRefOid 2>&1) || PR_VIEW_RC=$?
+    if [[ "$PR_VIEW_RC" -ne 0 ]] && gh_rest_is_refusal "$PR_VIEW_OUT"; then
+      gh_rest_enable
+      pr_view_rest "$INPUT"
+    fi
+  fi
   if [[ "$PR_VIEW_RC" -ne 0 ]] || [[ -z "$PR_VIEW_OUT" ]]; then
     if grep -qiE 'no pull requests found|could not resolve to a pullrequest|HTTP 404' <<<"$PR_VIEW_OUT"; then
       # Not a PR — treat as an abbreviated commit SHA. The check-runs API
@@ -230,7 +265,24 @@ if [[ "$CHECK_RUNS_STDIN" -eq 1 ]]; then
     exit 2
   fi
 else
-  OWNER_REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null || true)
+  if gh_rest_only; then
+    rest_owner_repo
+    OWNER_REPO="$REST_OWNER_REPO"
+  else
+    # stderr goes to a file, not into OWNER_REPO: gh can warn on stderr on success.
+    REPO_VIEW_RC=0
+    REPO_VIEW_ERR=$(mktemp "${TMPDIR:-/tmp}/ci-status-repo-view-XXXXXX")
+    OWNER_REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>"$REPO_VIEW_ERR") || REPO_VIEW_RC=$?
+    REPO_VIEW_ERR_TEXT=$(cat "$REPO_VIEW_ERR" 2>/dev/null || true)
+    rm -f "$REPO_VIEW_ERR"
+    if [[ "$REPO_VIEW_RC" -ne 0 ]] && gh_rest_is_refusal "$REPO_VIEW_ERR_TEXT"; then
+      gh_rest_enable
+      rest_owner_repo
+      OWNER_REPO="$REST_OWNER_REPO"
+    elif [[ "$REPO_VIEW_RC" -ne 0 ]]; then
+      OWNER_REPO=""
+    fi
+  fi
   if [[ -z "$OWNER_REPO" ]]; then
     echo "ERROR: gh repo view failed — not in a git repo or no remote" >&2
     exit 5

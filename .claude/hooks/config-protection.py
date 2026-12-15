@@ -77,6 +77,9 @@ PROTECTED_BASENAMES = frozenset({
 PROTECTED_RELATIVE_SUFFIXES = (
     '.github/scripts/rule-lint.sh',
     '.claude/rules/.budget-soft-cap',
+    # Shrink-only shellcheck baseline (issue #2809): rewritten only by
+    # `shellcheck-lint.sh --update`, which never adds a finding.
+    '.github/shellcheck-baseline.tsv',
 )
 
 DESTRUCTIVE_BINS = {
