@@ -1,7 +1,7 @@
 # Hook-test serial group: per-entry review (issue #2207)
 
 `SERIAL_GROUP` in `.github/scripts/run-hook-tests.sh` lists the suites that run one at a
-time after the parallel pool. This note records the decision for each of its 40 entries.
+time after the parallel pool. This note records the decision for each of its entries (40 at review time, plus later additions below).
 
 Decision rule (issue #2207 AC 3): an entry either keeps its serial slot with a stated
 reason, or returns to the pool because its timing bound was made load-independent or
@@ -59,6 +59,7 @@ load-sensitive and what would have to change before it can return.
 | 38 | `.claude/scripts/tests/park-wake-publish.test.sh` | - | - | Keep serial | Subprocess deadlines of 2-10 s | As row 34 |
 | 39 | `.claude/scripts/tests/pmm-pre-dispatch.test.sh` | 223 | 237 | Keep serial | Largest serial suite. Subprocess deadlines of 2-10 s, and its own timing assertions | First candidate to return: loosen the deadline assertions, then show 3 stable runs under load |
 | 40 | `.claude/scripts/tests/workspace-sweep.test.sh` | - | - | Keep serial | Subprocess deadline of 10 s or less | As row 34 |
+| 41 | `.claude/scripts/tests/execution-pause-status.test.sh` | - | 64 | Keep serial | `--status` latency under 1-2 s; failed at 1.3-3.8 s beside `ai-quotas` in PR CI (issue #2799) | Load-independent latency check |
 
 ## What this means for the targets
 

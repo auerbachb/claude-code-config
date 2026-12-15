@@ -129,7 +129,8 @@ shopt -s nullglob
 #    ai-account-ledger, estimate-log/rounds-bash, park-wake-publish, pmm-pre-dispatch,
 #    register-hooks, spend-telemetry-maintenance, spend-telemetry-tracker and workspace-sweep, and
 #    the 1-5 s desk deadlines in capture-offline, drilldown-offline, migrate, psql-bindings and
-#    psql-discovery. Lock-timeout environment knobs are not deadline assertions and stay pooled.
+#    psql-discovery, and execution-pause-status's 1-2 s status latency bounds (issue #2799).
+#    Lock-timeout environment knobs are not deadline assertions and stay pooled.
 #  - Per-entry review (issue #2207): .claude/reference/hook-test-serial-group.md records, for each
 #    entry, the reason it stays serial and what must change before it can return to the pool.
 SERIAL_GROUP="
@@ -172,6 +173,7 @@ desk/tests/drilldown-offline.test.sh
 desk/tests/migrate.test.sh
 desk/tests/psql-bindings.test.sh
 desk/tests/psql-discovery.test.sh
+.claude/scripts/tests/execution-pause-status.test.sh
 "
 
 JSON=0
