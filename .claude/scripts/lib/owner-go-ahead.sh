@@ -23,11 +23,11 @@
 #   - the newest `labeled`/`unlabeled` event for the label is `labeled`
 #     (so the label is on the PR now);
 #   - that event's actor is a User (not a Bot) whose login is the PR author;
-#   - it was applied at or after HEAD's committer date, so a push after the
-#     go-ahead needs a fresh one (remove and re-apply the label).
+#   - it was applied at or after HEAD's anchor — the latest of its committer
+#     date, the earliest check-run start on HEAD and the newest force-push
+#     event — so a push after the go-ahead needs a fresh one (remove and
+#     re-apply the label). head_committed_at reports that anchor.
 # Any read failure is met: false with reason "unreadable: …" — fail closed.
-# Known limit: the HEAD anchor is the committer date. A push of a commit
-# committed before the label (rare: a reset to an older commit) keeps it.
 #
 # OGA_LABEL overrides the label name for tests only.
 
@@ -59,22 +59,38 @@ oga_check() {
   fi
 
   # Issue events, oldest first. Page by hand (per_page=100&page=N): --paginate
-  # can stop after the first page. 30 pages = 3000 events, far past any PR here.
+  # can stop after the first page. Up to 3000 events; page 31 must be empty.
   local page=1 chunk events='[]' n
-  while (( page <= 30 )); do
+  while :; do
     if ! chunk=$(gh api "repos/$repo/issues/$pr/events?per_page=100&page=$page" 2>/dev/null) \
         || ! n=$(printf '%s' "$chunk" | jq -e 'if type == "array" then length else error end' 2>/dev/null); then
       oga_emit false "unreadable: issue events" "" "" "$head_ts"
+      return 0
+    fi
+    if (( page > 30 )); then
+      (( n == 0 )) && break
+      oga_emit false "unreadable: more than 3000 issue events" "" "" "$head_ts"
       return 0
     fi
     events=$(jq -cn --argjson a "$events" --argjson b "$chunk" '$a + $b')
     (( n < 100 )) && break
     page=$((page + 1))
   done
-  if (( page > 30 )); then
-    oga_emit false "unreadable: more than 3000 issue events" "" "" "$head_ts"
+
+  # A committer date can predate the push (an old commit pushed later), so the
+  # anchor is the LATEST of: the committer date, the earliest check-run start on
+  # HEAD (GitHub's clock, about push time for a new SHA), and the newest
+  # head_ref_force_pushed event (a reset to an older, already-built SHA needs a
+  # force-push). The go-ahead must be at or after it.
+  local runs_ts fp_ts
+  if ! runs_ts=$(gh api "repos/$repo/commits/$sha/check-runs?per_page=100" \
+        --jq '[.check_runs[]?.started_at // empty] | sort | first // ""' 2>/dev/null); then
+    oga_emit false "unreadable: HEAD check-runs" "" "" "$head_ts"
     return 0
   fi
+  fp_ts=$(printf '%s' "$events" | jq -r '[.[] | select(.event == "head_ref_force_pushed") | .created_at // empty] | sort | last // ""') || fp_ts=""
+  [[ -n "$runs_ts" && "$runs_ts" > "$head_ts" ]] && head_ts="$runs_ts"
+  [[ -n "$fp_ts" && "$fp_ts" > "$head_ts" ]] && head_ts="$fp_ts"
 
   local last
   last=$(printf '%s' "$events" | jq -c --arg label "$OGA_LABEL" '

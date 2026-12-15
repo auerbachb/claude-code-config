@@ -54,6 +54,9 @@ case "$ARGS" in
     case "$ARGS" in *" --paginate "*) ;; *) echo "fake gh: files call must paginate" >&2; exit 96 ;; esac
     jq -r "$(jq_arg "$@")" <<<"${FAKE_PR_FILES_JSON:-[]}"
     exit 0 ;;
+  *" api repos/solo/repo/commits/"*"/check-runs?per_page=100 --jq "*)
+    # Owner go-ahead (issue #2812): earliest HEAD check-run start.
+    jq -r "$(jq_arg "$@")" <<<"${FAKE_OGA_RUNS:-{\"check_runs\":[]\}}"; exit 0 ;;
   *" api repos/solo/repo/commits/"*" --jq "*)
     # Owner go-ahead (issue #2812): HEAD committer date.
     [[ "${FAKE_HEAD_DATE_FAIL:-0}" == "1" ]] && { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
@@ -382,6 +385,13 @@ check_eq "true" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead_check.met')"
 
 FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="$LABEL_OK" FAKE_HEAD_DATE=2026-07-21T11:00:00Z run_gate
 check_eq "yes"  "$(has_missing "predates HEAD")"               "go-ahead: a label older than HEAD does not count"
+
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="$LABEL_OK" FAKE_OGA_RUNS='{"check_runs":[{"started_at":"2026-07-21T10:45:00Z"},{"started_at":"2026-07-21T10:50:00Z"}]}' run_gate
+check_eq "yes"  "$(has_missing "predates HEAD")"               "go-ahead: an old-dated commit pushed after the label (check-runs start later) does not count"
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="$LABEL_OK" FAKE_OGA_RUNS='{"check_runs":[{"started_at":"2026-07-21T10:10:00Z"}]}' run_gate
+check_eq "0"    "$RC"                                          "go-ahead: check-runs that started before the label keep it valid"
+FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="[$(ev labeled solouser User 2026-07-21T10:30:00Z),{\"event\":\"head_ref_force_pushed\",\"actor\":{\"login\":\"solouser\",\"type\":\"User\"},\"created_at\":\"2026-07-21T10:40:00Z\"}]" run_gate
+check_eq "yes"  "$(has_missing "predates HEAD")"               "go-ahead: a force-push after the label needs a fresh one"
 
 FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS="[$(ev labeled 'helper[bot]' Bot 2026-07-21T10:30:00Z)]" run_gate
 check_eq "yes"  "$(has_missing "not the owner")"               "go-ahead: a bot's label does not count"
