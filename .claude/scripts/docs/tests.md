@@ -74,6 +74,7 @@ opt-in of issue #1544.
 | [dirty-main-guard.test.sh](../tests/dirty-main-guard.test.sh) | Tests for `dirty-main-guard.sh` |
 | [empty-array-expansion.test.sh](../tests/empty-array-expansion.test.sh) | Sibling-sweep regressions for the empty-array-under-`set -u` abort on bash 3.2 |
 | [end-pause-contract.test.sh](../tests/end-pause-contract.test.sh) | Contract tests binding the `/end` and `/pause` skills, their resume companions, and the hooks and scripts they drive |
+| [env-names.test.sh](../tests/env-names.test.sh) | Tests for `env-names.sh` — names never values, and `--has` treats empty, quoted-empty and comment-only values as unset |
 | [escalate-review-app-identity.test.sh](../tests/escalate-review-app-identity.test.sh) | Publishing-app identity and spoof-guard tests for `escalate-review.sh` |
 | [escalate-review-bugbot-classification.test.sh](../tests/escalate-review-bugbot-classification.test.sh) | BugBot failure and response-classification tests for `escalate-review.sh` |
 | [escalate-review-cr-path-stuck.test.sh](../tests/escalate-review-cr-path-stuck.test.sh) | Pins the CR-path stuck-state escalation in `escalate-review.sh` (comment-only CodeRabbit + unredeemable pre-run CodeAnt stub) and its parity with `merge-gate.sh` |

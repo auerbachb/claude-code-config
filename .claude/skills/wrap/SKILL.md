@@ -48,6 +48,7 @@ Autonomy does not mean filing blind: every candidate goes through the body-aware
 | Phase 3 per-PR follow-ups + full-session sweep processed | Begin Phase 4 | **Always do** |
 | Phase 4 lessons complete (or skipped as trivial) | Output final report | **Always do** |
 | Human `CHANGES_REQUESTED` on current HEAD (`human_changes_requested` non-empty in `merge-gate.sh` JSON) | Stop with reviewer names — **never** auto-dismiss | **Genuine block** |
+| Guardrail-tier PR without the owner's go-ahead (`review_tier.owner_go_ahead_check.met == false`) | Stop; ask the owner once via the human queue — **never** apply the `owner-go-ahead` label | **Genuine block** |
 | Recovery iteration cap or non-recoverable gate failure | Stop with full audit + last `missing` | **Stop and report** |
 | AC checkbox verification fails (Phase 2.2) | Stop and report | **Stop and report** |
 
@@ -316,6 +317,7 @@ Check `WRAP_STOP` right after the block: `1` (exit 5) is a **genuine block** —
 2. **Refresh gate** — run `wrap-capture-gate`, then `wrap-persist-recovery-audit` before routing. Invalid/empty/error or exit/verdict mismatch stops after durable recording. Exit `3` rechecks the native state with `wrap-confirm-merged-entry`; only `MERGED` reaches Phase 3; exit `2`/`4` stops with its raw evidence pointer. Only exit `0` plus `GATE_CLASS=valid_pass` and no pending findings reaches Step2.2; pending findings still dispatch BranchB.
 3. **Exit `1` — classify and dispatch** (first matching branch wins; full per-branch detail in `references/wrap-merge-gate-recovery.md`). Every B/C/D wait dispatch runs the claim renewal above first; its exit 5 stops here:
    - **`human_changes_requested` non-empty** → stop; name each login.
+   - **Owner go-ahead missing** (`review_tier.owner_go_ahead_check.met == false`, issue #2812) → stop; ask the owner once through the human queue to review the PR and apply the `owner-go-ahead` label. Never apply it yourself; no `/fixpr` or bot wait clears it.
    - **A. Stale bot `CHANGES_REQUESTED`** → invoke `"$DISMISS" "$PR_NUM"`.
    - **`mergeable == CONFLICTING`** → stop; recommend `/merge-conflict`.
    - **`BEHIND` is transparent to branch selection** (issue #1425) → classify on `REMAINDER` = `missing[]` **minus** the `BEHIND` entry, because Step 2.4 is what clears `BEHIND`. `REMAINDER` empty and no `WRAP_PHASE1_FINDINGS` pending → **break out to Step 2.2**, then Step 2.4's clean-`BEHIND` path; do not rebase. `REMAINDER` non-empty → match the branches below **against `REMAINDER`**, carrying `BEHIND` forward to be re-evaluated next iteration. Never leave a `BEHIND`-plus-something `missing[]` unclassified.
@@ -326,7 +328,7 @@ Check `WRAP_STOP` right after the block: `1` (exit 5) is a **genuine block** —
    - **`merge_state == UNKNOWN`** → re-run gate next iteration.
 4. **End of iteration** — if no branch matched, append "unclassified blocker" + `missing` to audit.
 
-**Loop exit:** gate exit `0` with no `WRAP_PHASE1_FINDINGS` → Step 2.2; gate exit `1` with `BEHIND` as the sole `missing[]` item and no `WRAP_PHASE1_FINDINGS` → Step 2.2, then the Step 2.4 clean-`BEHIND` path (issue #1425); gate exit `0` with `WRAP_PHASE1_FINDINGS` still pending → Branch B (findings unresolved despite clean gate). Iteration cap → stop with last `missing` + full `WRAP_RECOVERY_AUDIT`. Genuine block (human CR, `CONFLICTING`, rate-limit, hard `/fixpr` failure) → stop per branch above.
+**Loop exit:** gate exit `0` with no `WRAP_PHASE1_FINDINGS` → Step 2.2; gate exit `1` with `BEHIND` as the sole `missing[]` item and no `WRAP_PHASE1_FINDINGS` → Step 2.2, then the Step 2.4 clean-`BEHIND` path (issue #1425); gate exit `0` with `WRAP_PHASE1_FINDINGS` still pending → Branch B (findings unresolved despite clean gate). Iteration cap → stop with last `missing` + full `WRAP_RECOVERY_AUDIT`. Genuine block (human CR, missing owner go-ahead, `CONFLICTING`, rate-limit, hard `/fixpr` failure) → stop per branch above.
 
 **Re-entry from Step 2.4 (issue #1425).** Resume this loop after a rebase using [the same counter and cap](references/wrap-merge-gate-recovery.md#re-entry-from-step-24).
 
@@ -1166,6 +1168,7 @@ Print a **single short line** naming the reason. Under `--verbose`, also append 
 - **Merge gate not met after recovery cap** → `Merge blocked: {last missing summary}. Re-run /wrap or /fixpr.`
 - **`mergeable == CONFLICTING`** → `Merge blocked: merge conflicts — run /merge-conflict.`
 - **Human `CHANGES_REQUESTED` on HEAD** → `Merge blocked: changes requested by {login(s)}.`
+- **Owner go-ahead missing (guardrail tier)** → `Merge blocked: waiting for the owner's go-ahead — apply the owner-go-ahead label after reviewing.`
 - **AC checkbox verification failure (Step 2.2)** → `Merge blocked: AC item "{text}" not yet satisfied — fix the code first.`
 - **`/fixpr` delegation failure (Step 2.1 Branch B)** → `Merge blocked: /fixpr could not resolve {blocker} — {FIXPR_WRAP_STATUS}.`
 - **No PR found** → the Step 1.1f message verbatim.
