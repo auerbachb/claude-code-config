@@ -2497,9 +2497,9 @@ esac
 # Any helper failure leaves missing[] untouched (fail closed: nothing waived).
 # --------------------------------------------------------------------------
 NRO_JSON='null'
+# shellcheck source=./lib/no-review-override-apply.sh
 if [[ "$NO_OVERRIDE_TIER" -eq 1 ]]; then
   echo "[merge-gate] guardrail tier — no-review override off for this PR (issue #2812)" >&2
-# shellcheck source=./lib/no-review-override-apply.sh
 elif [[ -r "$SCRIPT_DIR/lib/no-review-override-apply.sh" ]] && source "$SCRIPT_DIR/lib/no-review-override-apply.sh"; then
   nro_apply
 else
