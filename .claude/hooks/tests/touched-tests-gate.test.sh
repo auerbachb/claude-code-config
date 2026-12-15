@@ -69,6 +69,7 @@ EOF
 cat > "$R/.github/scripts/run-python-tests.sh" <<EOF
 #!/bin/bash
 grep -v '^#' "\$3" > "$TMP/python-selection"
+[[ -n "\$(cat "$TMP/py-rc" 2>/dev/null)" ]] && exit "\$(cat "$TMP/py-rc")"
 echo '{"ok":true}'
 EOF
 chmod +x "$R/.github/scripts/"*.sh
@@ -82,7 +83,7 @@ printf '# Docs\n' > "$R/docs/guide.md"
 git -C "$R" add -A && git -C "$R" commit -qm base
 git -C "$R" checkout -qb feature
 
-reset_state() { rm -rf "$TMP/state" "$TMP/logs" "$TMP/selector-calls" "$TMP/runner-calls" "$TMP/python-selection" "$TMP/runner-rc" "$TMP/pause-state"; }
+reset_state() { rm -rf "$TMP/state" "$TMP/logs" "$TMP/selector-calls" "$TMP/runner-calls" "$TMP/python-selection" "$TMP/runner-rc" "$TMP/py-rc" "$TMP/pause-state"; }
 calls() { if [[ -f "$TMP/$1" ]]; then wc -l < "$TMP/$1" | tr -d ' '; else echo 0; fi; }
 
 # hook EVENT AGENT_TYPE [LAST_MSG] — sets RC, ERR, MS.
@@ -217,6 +218,27 @@ hook SubagentStop phase-a-fixer
 [[ $RC -eq 0 ]] || fail "runner exit 3 must not block (rc=$RC)"
 grep -q 'runner exited 3' "$LOG" || fail "runner error not recorded"
 ok "a runner error is deferred, never a block"
+
+# 13b. A known failure still blocks when a later runner cannot finish.
+reset_state; echo 3 > "$TMP/py-rc"
+hook SubagentStop phase-a-fixer
+[[ $RC -eq 2 ]] || fail "known hook failure must still block when python errors (rc=$RC err=$ERR)"
+grep -q 'tests/foo.test.sh' <<<"$ERR" || fail "known failing suite not named: $ERR"
+grep -q 'left to CI: python runner exited 3' <<<"$ERR" || fail "unfinished runner not noted: $ERR"
+grep -q $'\tpartial-defer\t' "$LOG" || fail "partial deferral not logged"
+ok "known failures block even when a later runner cannot finish"
+
+# 13c. The cap is part of the cache key: a new cap reruns the tree.
+git -C "$R" checkout -q -- foo.sh
+printf '\n' >> "$R/foo.sh"
+reset_state
+CLAUDE_TOUCHED_TESTS_CAP_SECS=60 hook SubagentStop phase-a-fixer
+[[ $RC -eq 0 ]] || fail "passing tree should pass (rc=$RC err=$ERR)"
+CLAUDE_TOUCHED_TESTS_CAP_SECS=60 hook SubagentStop phase-a-fixer
+[[ "$(calls selector-calls)" == 1 ]] || fail "same cap should hit the cache"
+CLAUDE_TOUCHED_TESTS_CAP_SECS=30 hook SubagentStop phase-a-fixer
+[[ "$(calls selector-calls)" == 2 ]] || fail "a different cap must not reuse the cached result"
+ok "a changed cap does not reuse a cached result"
 
 # 14. A repo without the selector: silent.
 NR="$TMP/plain"

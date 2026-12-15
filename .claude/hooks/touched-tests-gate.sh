@@ -170,6 +170,7 @@ UNTRACKED=$(git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null)
 KEY=$( {
   git -C "$ROOT" rev-parse HEAD 2>/dev/null
   printf '%s\n' "$MB"
+  printf 'cap=%s\n' "$CAP"
   git -C "$ROOT" diff HEAD --binary 2>/dev/null
   if [[ -n "$UNTRACKED" ]]; then
     printf '%s\n' "$UNTRACKED"
@@ -345,6 +346,13 @@ write_sel() { { printf '# reason: touched-tests-gate\n'; printf '%s\n' "$1"; pri
 
 FAILED=""
 TAILS=""
+# A runner that could not finish defers to CI, unless an earlier runner already
+# reported failures: then block on those and leave only the unfinished part to CI.
+stop_or_defer() {
+  [[ -n "$FAILED" ]] || defer "$1"
+  log_line "partial-defer" "$1"
+  TAILS="${TAILS}--- not finished, left to CI: ${1} ---"$'\n'
+}
 run_one() { # NAME RUNNER LIST
   local name=$1 runner=$2 list=$3 rc secs
   [[ -n "$list" ]] || return 0
@@ -356,9 +364,9 @@ run_one() { # NAME RUNNER LIST
   rc=$?
   case "$rc" in
     0) return 0 ;;
-    124) defer "the ${CAP}s cap was reached while running ${name} suites" ;;
+    124) stop_or_defer "the ${CAP}s cap was reached while running ${name} suites"; return 0 ;;
     1) ;;
-    *) defer "${name} runner exited ${rc} (not a test failure)" ;;
+    *) stop_or_defer "${name} runner exited ${rc} (not a test failure)"; return 0 ;;
   esac
   local f
   f=$(jq -r '(.failed_tests // [])[]' "$WORK/$name.json" 2>/dev/null)
