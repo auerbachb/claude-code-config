@@ -97,6 +97,24 @@ bash .claude/scripts/install-backfill-review.sh --repo-dir /absolute/path/to/che
 
 It registers `backfill-review.sh --repo-dir <checkout>` as a launchd LaunchAgent that fires every 30 minutes (`--interval SECONDS` to change it); the runner does work only inside its quiet window. The job's label is fixed, so one checkout is scheduled per machine: installing for a different checkout is refused unless you pass `--force`, which replaces the earlier job. Logs: `~/.claude/logs/backfill-review.log`. Remove it with `bash .claude/scripts/uninstall-backfill-review.sh`, which keeps the ledger. Details: [`.claude/reference/backfill-review.md`](.claude/reference/backfill-review.md) §Scheduling.
 
+## Cloud sessions
+
+Claude Code cloud sessions (claude.ai/code, Projects threads) clone this repo fresh into a
+container, so nothing from a laptop install (`~/.claude` symlinks, the skills worktree,
+shell init files) exists there.
+
+- **Loads:** the repo's `CLAUDE.md`, `.claude/rules/`, project skills in `.claude/skills/`
+  and agent definitions in `.claude/agents/`, because the session opens inside the repo.
+- **Does not load:** user settings (`~/.claude/settings.json`, so nothing from
+  `global-settings.json`) and, in Project threads, the hooks and permission rules in
+  settings files. Guard rules that should travel with the repo anyway: Issue #2804.
+- **Only `gh api` (REST) works** in a cloud session, so helpers built on `gh pr view` or
+  GraphQL fail there. Fix: Issue #2816.
+- **Tools and keys** come from the cloud environment's settings, filled in once from
+  [`cloud/README.md`](cloud/README.md): setup script, allowed domains and the
+  `CODERABBIT_API_KEY` secret. CodeAnt CLI cannot run behind the cloud proxy, so local
+  review there is CodeRabbit-only; the reason is in that file.
+
 ## Prerequisites
 
 - **Git** — the repo must be cloned (not downloaded as a zip)
@@ -105,7 +123,7 @@ It registers `backfill-review.sh --repo-dir <checkout>` as a launchd LaunchAgent
 
 Optional tools (for the full review workflow):
 - [CodeRabbit](https://coderabbit.ai) — AI code review on PRs
-- [CodeRabbit CLI](https://docs.coderabbit.ai/cli) — local pre-push reviews (`coderabbit review --agent`). Install via `brew install coderabbit` (macOS) or `curl -fsSL https://cli.coderabbit.ai/install.sh | sh` (cross-platform); auth via `coderabbit auth login` (browser OAuth) or the `$CODERABBIT_API_KEY` env var for non-interactive use
+- [CodeRabbit CLI](https://docs.coderabbit.ai/cli) — local pre-push reviews (`coderabbit review --agent`). Install via `brew install coderabbit` (macOS) or `curl -fsSL https://cli.coderabbit.ai/install.sh | sh` (cross-platform); auth via `coderabbit auth login` (browser OAuth) or, non-interactively, `coderabbit auth login --api-key` with an Agentic API key (`local-review.sh` does this from `$CODERABBIT_API_KEY` when the CLI is signed out)
 - [CodeAnt CLI](https://docs.codeant.ai/cli/setup.md) — local pre-push reviews, npm/Node.js required. Install via `npm install -g codeant-cli`; auth via `codeant login` (browser OAuth, key stored in `~/.codeant/config.json`)
 - [Greptile](https://greptile.com) — fallback reviewer when CodeRabbit is rate-limited
 

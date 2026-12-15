@@ -249,6 +249,14 @@ if [[ -z "$BIN" ]]; then
   emit false false not_installed 0 "$TOOL: command not found (checked /opt/homebrew/bin, ~/.local/bin, ~/bin, /usr/local/bin, PATH)" 0 5
 fi
 
+# Cloud sessions start signed out. The CLI never reads CODERABBIT_API_KEY by itself, so
+# when the key is in the environment and the CLI reports no sign-in, store it once.
+# A failed sign-in is not fatal here: the review then reports the auth error itself.
+if [[ "$TOOL" == "coderabbit" && -n "${CODERABBIT_API_KEY:-}" ]] \
+   && ! grep -q '"authenticated":true' <<<"$("$BIN" auth status --agent 2>/dev/null || true)"; then
+  "$BIN" auth login --api-key "$CODERABBIT_API_KEY" </dev/null >/dev/null 2>&1 || true
+fi
+
 # ----------------------------------------------------------------------
 # Run with a hang bound. No `timeout(1)` on stock macOS, so poll the child.
 #
