@@ -158,7 +158,7 @@ hook SubagentStop phase-a-fixer
 [[ $RC -eq 2 ]] && grep -q 'block 1/2' <<<"$ERR" || fail "count should restart after a pass (rc=$RC err=$ERR)"
 ok "a passing run resets the block count"
 
-# 8. The parent's Stop event is gated the same way.
+# 8. A Stop payload (not registered by default) is gated the same way.
 reset_state
 hook Stop ""
 [[ $RC -eq 2 ]] || fail "parent Stop with a failing suite should block (rc=$RC)"
@@ -228,11 +228,11 @@ set +e; printf '%s' "$payload" | bash "$HOOK" 2>"$TMP/err"; RC=$?; set -e
 [[ $RC -eq 0 && ! -s "$TMP/err" ]] || fail "repo without selector should be silent (rc=$RC)"
 ok "a repo without the selector is left alone"
 
-# 15. Registered on Stop and SubagentStop, with a timeout above the cap.
-for ev in Stop SubagentStop; do
-  t=$(jq -r --arg ev "$ev" '[.hooks[$ev][].hooks[] | select(.command | endswith("/touched-tests-gate.sh")) | .timeout] | first // empty' "$ROOT/global-settings.json")
-  [[ "$t" =~ ^[0-9]+$ && $t -gt 120 ]] || fail "$ev registration missing or timeout not above the 120s cap (got '$t')"
-done
-ok "registered on Stop and SubagentStop with a timeout above the cap"
+# 15. Registered on SubagentStop only (a parent Stop fires every turn), with a timeout above the cap.
+t=$(jq -r '[.hooks.SubagentStop[].hooks[] | select(.command | endswith("/touched-tests-gate.sh")) | .timeout] | first // empty' "$ROOT/global-settings.json")
+[[ "$t" =~ ^[0-9]+$ && $t -gt 60 ]] || fail "SubagentStop registration missing or timeout not above the 60s cap (got '$t')"
+[[ -z "$(jq -r '[.hooks.Stop[].hooks[] | select(.command | endswith("/touched-tests-gate.sh"))] | first // empty' "$ROOT/global-settings.json")" ]] \
+  || fail "must not be registered on Stop"
+ok "registered on SubagentStop only, with a timeout above the cap"
 
 echo "All touched-tests-gate tests passed."

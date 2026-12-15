@@ -1,7 +1,8 @@
 #!/bin/bash
-# touched-tests-gate.sh — run the test suites a change affects before an agent
-# may finish (issue #2808). Registered on SubagentStop (workers) and Stop (a
-# parent that edited files itself).
+# touched-tests-gate.sh — run the test suites a change affects before a worker
+# may finish (issue #2808). Registered on SubagentStop only. It also handles a
+# Stop payload, but is deliberately not registered there: a parent's Stop fires
+# every chat turn, and the operator's priority is speed (2026-12-15).
 #
 # WHY
 #   A worker could report done while a suite it had just broken was failing.
@@ -29,7 +30,7 @@
 #     the hook logs the unresolved failure, and the last block tells the agent
 #     to put a `TESTS_UNRESOLVED:` line in its EXIT_REPORT. A passing run
 #     resets the count.
-#   - A wall-clock cap, CLAUDE_TOUCHED_TESTS_CAP_SECS (default 120), covers
+#   - A wall-clock cap, CLAUDE_TOUCHED_TESTS_CAP_SECS (default 60), covers
 #     selection and both runs. The hook never runs the full suite: when the
 #     selector answers ALL, when the estimated run exceeds the cap, or when the
 #     cap is reached mid-run, it records "deferred to CI" and allows the stop.
@@ -113,8 +114,8 @@ BLOCKS_FILE="$STATE_DIR/blocks-$SAFE_SCOPE"
 STOOD_FILE="$STATE_DIR/stooddown-$SAFE_SCOPE"
 MAX_BLOCKS="${CLAUDE_TOUCHED_TESTS_MAX_BLOCKS:-2}"
 [[ "$MAX_BLOCKS" =~ ^[0-9]+$ ]] || MAX_BLOCKS=2
-CAP="${CLAUDE_TOUCHED_TESTS_CAP_SECS:-120}"
-[[ "$CAP" =~ ^[1-9][0-9]*$ ]] || CAP=120
+CAP="${CLAUDE_TOUCHED_TESTS_CAP_SECS:-60}"
+[[ "$CAP" =~ ^[1-9][0-9]*$ ]] || CAP=60
 TAIL_LINES="${CLAUDE_TOUCHED_TESTS_TAIL_LINES:-60}"
 [[ "$TAIL_LINES" =~ ^[1-9][0-9]*$ ]] || TAIL_LINES=60
 
