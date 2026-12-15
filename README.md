@@ -254,7 +254,7 @@ cp -R .claude/rules/. /path/to/your/project/.claude/rules/
 
 Claude Code loads project-level `CLAUDE.md` first, then falls back to `~/.claude/CLAUDE.md`. The same precedence applies to `.claude/rules/*.md`.
 
-> **Do not use project-level `.claude/settings.json` files for permissions.** They interfere with the global wildcard and cause more re-prompting, not less. See [Troubleshooting](#troubleshooting).
+> **Project `.claude/settings.json` files: deny rules and hooks only.** Claude Code merges permission lists across scopes, so a project file that holds only `deny` rules and hooks adds to the global wildcard instead of replacing it. Keep `allow` rules and `defaultMode` in `~/.claude/settings.json`: `bypassPermissions` and `auto` do not take effect from a project file. This repo commits its own safety set (secret-read and `git clean` denies, the `.env` and linter-config guards) so the guards travel into cloud sessions and fresh clones; what loads where is in [`.claude/reference/settings-load-scopes.md`](.claude/reference/settings-load-scopes.md).
 
 ---
 
@@ -286,17 +286,13 @@ A per-repo config bootstrapped by `/pm`. Stores team roster, OKRs, and infrastru
 
 Three independent causes — fix all that apply.
 
-**Cause 1: A project-level `.claude/settings.json` exists in the repo.**
+**Cause 1: A project-level `.claude/settings.json` sets permissions it should not.**
 
-Project-level settings files override (not merge with) global settings. Even with `"allow": ["*"]` in both, the project file's presence interferes.
+Claude Code merges `permissions.allow`, `deny` and `ask` across user, project and local files; a project file does not replace the global one. Prompts come from what the project file adds: an `ask` rule, a `defaultMode` other than the one you want (a project file cannot turn on `bypassPermissions` or `auto`), or `allow` rules that wait for workspace trust. Deny rules and hooks alone do not add prompts. This repo's own `.claude/settings.json` holds only those.
 
-**Fix:** Delete project-level settings files and rely on `~/.claude/settings.json`:
+**Fix:** Run `/status` to see which settings files loaded. Move `allow` rules and `defaultMode` from the project file into `~/.claude/settings.json`, and remove any `ask` rule you did not mean to add. Do not delete a project settings file wholesale: in this repo that removes the guards that protect cloud sessions.
 
-```bash
-find . -name "settings.json" -path "*/.claude/*" -not -path "*/.git/*" -delete
-```
-
-Related: [anthropics/claude-code#17017](https://github.com/anthropics/claude-code/issues/17017), [#13340](https://github.com/anthropics/claude-code/issues/13340), [#27139](https://github.com/anthropics/claude-code/issues/27139).
+Related: [anthropics/claude-code#17017](https://github.com/anthropics/claude-code/issues/17017), [#13340](https://github.com/anthropics/claude-code/issues/13340), [#27139](https://github.com/anthropics/claude-code/issues/27139) (older reports from before list merging was documented).
 
 **Cause 2: Trust dialog flags on new worktrees.**
 
