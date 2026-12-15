@@ -251,8 +251,12 @@ fi
 
 # Cloud sessions start signed out. The CLI never reads CODERABBIT_API_KEY by itself, so
 # when the key is in the environment and the CLI reports no sign-in, store it once.
-# A failed sign-in is not fatal here: the review then reports the auth error itself.
-if [[ "$TOOL" == "coderabbit" && -n "${CODERABBIT_API_KEY:-}" ]] \
+# `auth login --api-key` is the CLI's only non-browser sign-in and it takes the key as
+# an argument, visible in process listings while it runs. So this runs only in a Claude
+# Code cloud session (CLAUDE_CODE_REMOTE=true), a single-tenant throwaway container;
+# on a shared machine, sign in by hand. A failed sign-in is not fatal: the review then
+# reports the auth error itself.
+if [[ "$TOOL" == "coderabbit" && "${CLAUDE_CODE_REMOTE:-}" == "true" && -n "${CODERABBIT_API_KEY:-}" ]] \
    && ! grep -q '"authenticated":true' <<<"$("$BIN" auth status --agent 2>/dev/null || true)"; then
   "$BIN" auth login --api-key "$CODERABBIT_API_KEY" </dev/null >/dev/null 2>&1 || true
 fi

@@ -54,7 +54,9 @@ Store it as an environment variable, not a network secret. A network secret only
 a header at the proxy, and the CLI refuses to review until it holds a key itself:
 `coderabbit auth login --api-key` is the only non-browser sign-in it offers, and it
 does not read `CODERABBIT_API_KEY` on its own. `local-review.sh` signs the CLI in from
-that variable the first time it runs in a signed-out session.
+that variable the first time it runs in a signed-out session. That command takes the key
+as an argument, so `local-review.sh` runs it only in a cloud session
+(`CLAUDE_CODE_REMOTE=true`, a single-tenant container), never on a shared machine.
 
 This environment is personal, so only its owner's sessions can read the variable.
 CodeRabbit's docs warn against putting the key in an environment that other people

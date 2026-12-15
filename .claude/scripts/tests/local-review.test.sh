@@ -496,8 +496,8 @@ if printf '%s' "$RAW" | jq -e 'has("ok") and has("failed_tests") and has("releva
 else bad "contract is missing a required field"; fi
 
 # --------------------------------------------------------------------------
-# Cloud sign-in: with CODERABBIT_API_KEY set and the CLI signed out, the key is
-# stored once via `auth login --api-key`; signed in, or with no key, it is not.
+# Cloud sign-in: in a cloud session with CODERABBIT_API_KEY set and the CLI signed
+# out, the key is stored once via `auth login --api-key`; signed in, or with no key, it is not.
 AUTHLOG="$TMP/cr-auth.log"
 CR_AUTH="$STUBS/coderabbit-auth"
 cat > "$CR_AUTH" <<STUB
@@ -511,13 +511,16 @@ echo '{"type":"complete","status":"review_completed","findings":[]}'
 STUB
 chmod +x "$CR_AUTH"
 rm -f "$AUTHLOG" "$TMP/cr-signed-in"
-CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+CLAUDE_CODE_REMOTE=true CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
 check_eq "login --api-key" "$(cat "$AUTHLOG" 2>/dev/null)" "signed-out CLI with key in env signs in once"
-CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+CLAUDE_CODE_REMOTE=true CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
 check_eq 1 "$(wc -l < "$AUTHLOG" | tr -d ' ')" "signed-in CLI is not signed in again"
 rm -f "$AUTHLOG" "$TMP/cr-signed-in"
-env -u CODERABBIT_API_KEY "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+env -u CODERABBIT_API_KEY CLAUDE_CODE_REMOTE=true "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
 check_eq "" "$(cat "$AUTHLOG" 2>/dev/null)" "no key in env means no sign-in attempt"
+rm -f "$AUTHLOG" "$TMP/cr-signed-in"
+env -u CLAUDE_CODE_REMOTE CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+check_eq "" "$(cat "$AUTHLOG" 2>/dev/null)" "outside a cloud session the key is never passed on a command line"
 
 # --------------------------------------------------------------------------
 echo "----"
