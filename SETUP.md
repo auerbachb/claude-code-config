@@ -108,8 +108,9 @@ shell init files) exists there.
 - **Does not load:** user settings (`~/.claude/settings.json`, so nothing from
   `global-settings.json`) and, in Project threads, the hooks and permission rules in
   settings files. Guard rules that should travel with the repo anyway: Issue #2804.
-- **Only `gh api` (REST) works** in a cloud session, so helpers built on `gh pr view` or
-  GraphQL fail there. Fix: Issue #2816.
+- **GitHub CLI:** `gh` subcommands built on GraphQL (`gh pr view`, `gh issue`) are refused
+  in a cloud session; `gh api repos/{owner}/{repo}/...` REST calls work, as do git clone
+  and push. Helpers that call the refused subcommands fail there. Fix: Issue #2816.
 - **Tools and keys** come from the cloud environment's settings, filled in once from
   [`cloud/README.md`](cloud/README.md): setup script, allowed domains and the
   `CODERABBIT_API_KEY` secret. CodeAnt CLI cannot run behind the cloud proxy, so local
