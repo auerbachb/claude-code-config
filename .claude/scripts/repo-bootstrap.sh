@@ -3706,8 +3706,10 @@ fi
 # the exit code, and a failed read is a [SKIP] line, not an error.
 RS_STATE="unread"
 RS_LINES=""
-RS_BODY_FILE=$(mktemp)
-if gh api "repos/$OWNER_REPO/rulesets?per_page=100" >"$RS_BODY_FILE" 2>/dev/null; then
+# A failed mktemp must not end the run under `set -e`: this probe is report only.
+RS_BODY_FILE=$(mktemp 2>/dev/null) || RS_BODY_FILE=""
+if [[ -n "$RS_BODY_FILE" ]] \
+   && gh api "repos/$OWNER_REPO/rulesets?per_page=100" >"$RS_BODY_FILE" 2>/dev/null; then
   if RS_LINES=$(jq -r '
     if type != "array" then error("rulesets response is not an array") else
       .[] | select(.target == "branch")

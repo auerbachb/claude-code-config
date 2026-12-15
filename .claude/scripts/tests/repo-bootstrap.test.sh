@@ -6,7 +6,8 @@
 # a stale plan trigger left un-overwritten, write failure mid-set,
 # --help output, and exit-code contract.
 #
-# Requires: git, bash. Run from repo root:
+# Requires: git, bash, and a real jq for case 10 (the ruleset report parses
+# JSON; the earlier cases run on a jq stub). Run from repo root:
 #   bash .claude/scripts/tests/repo-bootstrap.test.sh
 set -uo pipefail
 
@@ -682,9 +683,10 @@ JSON_EOF
 
   # 10d: an enforcement value this script does not know is shown as is.
   printf '[{"id": 4, "name": "trial", "target": "branch", "enforcement": "evaluate"}]\n' > "$RS_FIXTURE"
-  OUT=$(cd "$REPO1" && PATH="$RS_BIN:$PATH" bash "$SUT" --check 2>&1)
+  OUT=$(cd "$REPO1" && PATH="$RS_BIN:$PATH" bash "$SUT" --check 2>&1); RC=$?
   check_contains "case10d: other enforcement values are shown" \
     '[INFO]      "trial" enforcement: evaluate' "$OUT"
+  check_eq "case10d: exit code unchanged" "$RC10_BASE" "$RC"
 fi
 
 # --------------------------------------------------------------------------
