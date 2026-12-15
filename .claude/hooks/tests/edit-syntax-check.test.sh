@@ -2,10 +2,12 @@
 # Tests for edit-syntax-check.sh (issue #2807): the PostToolUse hook that checks
 # the file an Edit/Write/MultiEdit/NotebookEdit just wrote.
 #
-# Covers: broken shell, broken Python (and no .pyc left behind), broken JSON, a
-# clean file of each kind, a Markdown file, a shebang-only script, a relative
-# path, a missing shellcheck, a shellcheck error-level finding when shellcheck is
-# installed, the global-settings.json registration, and a timing sample.
+# Covers: broken shell, broken Python (and no .pyc left behind), broken JSON
+# (including multi-value streams and empty files), a clean file of each kind, a
+# Markdown file, shebang-only scripts and dotfiles, a fish .sh file, relative
+# paths with and without cwd, machines without shellcheck, jq or a bounded
+# runner, a shellcheck error-level finding when shellcheck is installed, the
+# global-settings.json registration, and a timing sample.
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -18,13 +20,18 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok()   { echo "ok   — $*"; }
 
-# A PATH with the basics but no shellcheck: symlink the tools the hook needs.
-NOSC_BIN="$TMP_DIR/nosc-bin"
-mkdir -p "$NOSC_BIN"
-for t in bash jq perl python3 cat dirname; do
-  p=$(command -v "$t" 2>/dev/null) || continue
-  ln -s "$p" "$NOSC_BIN/$t"
-done
+# make_bin <dir> <tool>...: a PATH directory holding only the named tools.
+make_bin() {
+  local dir="$1" t p; shift
+  mkdir -p "$dir"
+  for t in "$@"; do
+    p=$(command -v "$t" 2>/dev/null) || continue
+    ln -s "$p" "$dir/$t"
+  done
+}
+NOSC_BIN="$TMP_DIR/nosc-bin";   make_bin "$NOSC_BIN" bash jq perl python3 cat sed
+NOJQ_BIN="$TMP_DIR/nojq-bin";   make_bin "$NOJQ_BIN" bash perl python3 cat sed
+NOBOUND_BIN="$TMP_DIR/nob-bin"; make_bin "$NOBOUND_BIN" bash jq python3 cat sed
 
 # run_hook <file> [tool] [path-key] [extra-json] -> sets RC, ERR, OUT
 run_hook() {
@@ -107,6 +114,27 @@ printf '{\n  // comments are allowed here\n  "compilerOptions": {}\n}\n' > "$TMP
 run_hook "$TMP_DIR/tsconfig.json"
 expect_silent_pass "JSON-with-comments tsconfig.json is skipped"
 
+printf '{"a": 1}\n{"b": 2}\n' > "$TMP_DIR/stream.json"
+run_hook "$TMP_DIR/stream.json"
+expect_block "two JSON values in one file block" "$TMP_DIR/stream.json" "exactly one JSON value"
+
+: > "$TMP_DIR/empty.json"
+run_hook "$TMP_DIR/empty.json"
+expect_block "empty JSON file blocks" "$TMP_DIR/empty.json" "found 0"
+
+printf '"just a string"\n' > "$TMP_DIR/scalar.json"
+run_hook "$TMP_DIR/scalar.json"
+expect_silent_pass "a single scalar JSON value passes"
+
+# --- shebang edge cases -------------------------------------------------------
+printf '#!/bin/bash\necho "dot\n' > "$TMP_DIR/.check-script"
+run_hook "$TMP_DIR/.check-script"
+expect_block "dotfile with a bash shebang is checked" "$TMP_DIR/.check-script" "bash -n"
+
+printf '#!/usr/bin/env fish\nif test -n "$x"\n  echo hi\nend\n' > "$TMP_DIR/setup.sh"
+run_hook "$TMP_DIR/setup.sh"
+expect_silent_pass "fish shebang on a .sh file is not checked with bash"
+
 # --- unsupported / degenerate input -------------------------------------------
 printf '# Title\n\n```bash\necho "unclosed\n```\n' > "$TMP_DIR/notes.md"
 run_hook "$TMP_DIR/notes.md"
@@ -120,6 +148,14 @@ OUT=$(printf 'not json' | bash "$HOOK" 2>"$TMP_DIR/err"); RC=$?
 set -e
 ERR=$(cat "$TMP_DIR/err")
 expect_silent_pass "unreadable hook input passes silently"
+
+mkdir -p "$TMP_DIR/proj/scripts"
+cp "$TMP_DIR/broken.sh" "$TMP_DIR/proj/scripts/nocwd.sh"
+set +e
+OUT=$(cd "$TMP_DIR/proj" && jq -cn '{tool_input:{file_path:"scripts/nocwd.sh"}}' | bash "$HOOK" 2>"$TMP_DIR/err"); RC=$?
+set -e
+ERR=$(cat "$TMP_DIR/err")
+expect_block "relative path without cwd resolves against the process cwd" "$TMP_DIR/proj/scripts/nocwd.sh" "bash -n"
 
 mkdir -p "$TMP_DIR/proj"
 cp "$TMP_DIR/broken.sh" "$TMP_DIR/proj/rel.sh"
@@ -137,6 +173,17 @@ run_hook "$TMP_DIR/sc-error.sh"
 expect_silent_pass "machine without shellcheck: bash -n alone, silent on a valid file"
 run_hook "$TMP_DIR/broken.sh"
 expect_block "machine without shellcheck: bash -n still blocks" "$TMP_DIR/broken.sh" "bash -n"
+HOOK_PATH_PREFIX=(env "PATH=$NOJQ_BIN")
+run_hook "$TMP_DIR/broken.sh"
+expect_block "machine without jq: payload read by python3, shell still checked" "$TMP_DIR/broken.sh" "bash -n"
+run_hook "$TMP_DIR/broken.json"
+expect_block "machine without jq: JSON checked by python3" "$TMP_DIR/broken.json" "python3"
+run_hook "$TMP_DIR/clean.json"
+expect_silent_pass "machine without jq: clean JSON passes"
+
+HOOK_PATH_PREFIX=(env "PATH=$NOBOUND_BIN")
+run_hook "$TMP_DIR/broken.sh"
+expect_silent_pass "no bounded runner (no perl/timeout/gtimeout): passes silently"
 HOOK_PATH_PREFIX=(env)
 
 if command -v shellcheck >/dev/null 2>&1; then
