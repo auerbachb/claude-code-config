@@ -110,13 +110,13 @@
 #   applies to every tier. A resolver failure adds its own `missing` reason and
 #   the full reviewer path still runs: never less strict than legacy.
 #
-# Deferred findings (issue #1727): on `ci-only` and `ci+codeant-one-round` only,
-#   an unresolved thread stops blocking when a human (GraphQL `User`) reply in
-#   it links an existing ISSUE of this repo — `#N`, `<owner>/<repo>#N`, or the
+# Deferred findings (issues #1727, #2838): on every tier, an unresolved
+#   thread stops blocking when a GraphQL `User` reply in it (the owner, or an
+#   agent posting as the owner) links an open ISSUE of this repo — `#N`, `<owner>/<repo>#N`, or the
 #   issue URL; a PR number or another repo never counts. Each number is looked
 #   up once; a lookup failure other than 404/410 keeps the thread blocking and
 #   adds its own `missing` reason. Emitted as `deferred_thread_count` and
-#   `deferred_issues`; `full`/`legacy` never defer anything.
+#   `deferred_issues` on every tier.
 #
 # Usage:
 #   merge-gate.sh <pr_number> [--reviewer cr|bugbot|greptile] [--allow-nonauthor]
@@ -168,7 +168,7 @@
 #     "human_changes_requested": ["login", ...],
 #     "stale_bot_changes_requested_count": N,
 #     "unresolved_thread_count": N,  # BLOCKING threads — excludes deferred ones
-#     "deferred_thread_count": N,    # issue #1727; always 0 off the deferred tiers
+#     "deferred_thread_count": N,    # issues #1727/#2838; every tier
 #     "deferred_issues": [N, ...],   # issue #1727; sorted, unique; [] when none
 #     "primary_review_met": true|false,
 #     "authorship": "mine"|"not_mine"|"unknown",
@@ -229,10 +229,9 @@
 # "N unresolved review thread(s)" entry in `missing` — orchestrators (e.g.
 # /wrap Step 2.1 Branch B) should key the threads-only decision off this field
 # (and `missing | length`) rather than string-matching the prose (#455 / #479).
-# On the deferred tiers it counts only BLOCKING threads — a thread deferred to a
-# follow-up issue is in `deferred_thread_count` instead (issue #1727), so it can
-# never send a merge-ready PR to /fixpr. Elsewhere it counts every unresolved
-# thread, exactly as before.
+# It counts only BLOCKING threads — a thread deferred to a follow-up issue is in
+# `deferred_thread_count` instead (issues #1727, #2838), so it can never send a
+# merge-ready PR to /fixpr.
 #
 # `primary_review_met`: true when CodeRabbit OR CodeAnt has a valid
 # (non-retracted, fresh, and — since issue #875 — SUBSTANTIVE) APPROVED review
@@ -438,7 +437,7 @@ emit_json() {
   local review_tier="${18:-}"
   if [[ -z "$review_tier" ]]; then review_tier='null'; fi
   # deferred_thread_count / deferred_issues (issue #1727) — args 19 and 20.
-  # 0 and [] everywhere except a deferred tier that deferred something.
+  # 0 and [] unless a thread was deferred to a follow-up issue (any tier).
   local deferred_thread_count="${19:-0}"
   local deferred_issues="${20:-}"
   if [[ -z "$deferred_issues" ]]; then deferred_issues='[]'; fi
@@ -1194,13 +1193,13 @@ UNRESOLVED_TOTAL=$(echo "$THREADS_JSON" | jq -r '
     | select(.isResolved == false)]
   | length')
 
-# Deferred findings (issue #1727). On the `ci-only` and `ci+codeant-one-round`
-# tiers ONLY, an unresolved thread stops blocking when a human reply in it links
-# a follow-up ISSUE in this repo. It is then counted in DEFERRED_TOTAL instead,
-# and UNRESOLVED_TOTAL becomes the BLOCKING count — so /wrap's threads-only
-# branch, which keys off `unresolved_thread_count`, never sends a deferred
-# thread to /fixpr. `full`, `legacy`, and an unresolved tier skip this block
-# entirely: no lookups, and the count means exactly what it always has.
+# Deferred findings (issue #1727; every tier since issue #2838). An unresolved
+# thread stops blocking when a `User` reply in it links an open follow-up ISSUE
+# in this repo. It is then counted in DEFERRED_TOTAL instead, and
+# UNRESOLVED_TOTAL becomes the BLOCKING count — so /wrap's threads-only branch,
+# which keys off `unresolved_thread_count`, never sends a deferred thread to
+# /fixpr. Whether a finding is minor enough to defer is the replier's judgment
+# (review-policy.md "Deferred findings"); the gate checks only the link.
 #
 # Every doubt keeps the thread blocking. A qualifying reply is a comment AFTER
 # the first (the first is the finding itself) whose GraphQL author is a `User`
@@ -1214,7 +1213,8 @@ UNRESOLVED_TOTAL=$(echo "$THREADS_JSON" | jq -r '
 # lookup. Quoted lines (`> …`) are ignored, so a reply that quotes a bot's
 # finding cannot defer the thread on a number the bot wrote. Each distinct number is then looked up once: it must be an issue of
 # this repo (no `pull_request` key; `repository_url` naming this repo, which
-# also rejects a transferred issue). A 404/410 or a PR simply does not qualify.
+# also rejects a transferred issue) and `state` "open". A 404/410, a PR, or a
+# closed issue simply does not qualify; a missing or unknown state is an error.
 # Any OTHER lookup failure also does not qualify, and — so it cannot read as
 # "no such issue" — adds its own `missing` reason when it leaves a thread
 # blocking. Raw THREADS_JSON is untouched: RESOLVED_COMMENT_IDS and the Greptile
@@ -1222,83 +1222,80 @@ UNRESOLVED_TOTAL=$(echo "$THREADS_JSON" | jq -r '
 DEFERRED_TOTAL=0
 DEFERRED_ISSUES_JSON='[]'
 DEFER_LOOKUP_CAP=25
-case "$REVIEW_TIER_GATE" in
-  ci-only|ci+codeant-one-round)
-    if [[ "$UNRESOLVED_TOTAL" -gt 0 ]]; then
-      # One array per unresolved thread: the same-repo numbers its human
-      # replies reference. The link parser itself lives in
-      # lib/deferred-refs.jq, shared with the review-stack-audit ledger
-      # (issue #1810) so the two can never disagree on what a follow-up link
-      # is. A jq failure — the module missing included — leaves it empty →
-      # nothing defers.
-      DEFER_REFS_JSON=$(printf '%s' "$THREADS_JSON" | jq -c -L "$SCRIPT_DIR/lib" --arg repo "$OWNER/$REPO" '
-        include "deferred-refs";
-        [ .data.repository.pullRequest.reviewThreads.nodes[]?
-          | select(.isResolved == false)
-          | [ ((.comments.nodes // [])[1:])[]?
-              | select((.author.__typename // "") == "User")
-              | select(((.author.login // "") | endswith("[bot]")) | not)
-              | (.body // "") | strings
-              | deferred_refs($repo)[] ]
-          | unique ]' 2>/dev/null) || DEFER_REFS_JSON=""
-      if [[ -z "$DEFER_REFS_JSON" ]]; then
-        echo "[merge-gate] could not parse review-thread replies for follow-up links — every unresolved thread stays blocking (issue #1727)" >&2
-        DEFER_REFS_JSON='[]'
-      fi
-      DEFER_OK=""      # space-separated numbers verified as issues of this repo
-      DEFER_ERR=""     # numbers whose lookup failed for a reason other than 404/410
-      DEFER_LOOKUPS=0
-      DEFER_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-gate-defer.XXXXXX" 2>/dev/null) || DEFER_ERR_FILE=""
-      for DEFER_N in $(printf '%s' "$DEFER_REFS_JSON" | jq -r '[.[][]] | unique | .[]' 2>/dev/null); do
-        if [[ "$DEFER_LOOKUPS" -ge "$DEFER_LOOKUP_CAP" ]]; then
-          DEFER_ERR="$DEFER_ERR $DEFER_N"   # past the cap: unverified, never assumed
-          continue
-        fi
-        DEFER_LOOKUPS=$((DEFER_LOOKUPS + 1))
-        DEFER_RC=0
-        DEFER_BODY=$(gh api "repos/$OWNER/$REPO/issues/$DEFER_N" 2>"${DEFER_ERR_FILE:-/dev/null}") || DEFER_RC=$?
-        if [[ "$DEFER_RC" -ne 0 ]]; then
-          # Without a stderr capture a 404 cannot be told apart — report it.
-          if [[ -z "$DEFER_ERR_FILE" ]] || ! grep -qE 'HTTP 404|HTTP 410' "$DEFER_ERR_FILE" 2>/dev/null; then
-            DEFER_ERR="$DEFER_ERR $DEFER_N"
-          fi
-          continue
-        fi
-        DEFER_KIND=$(printf '%s' "$DEFER_BODY" | jq -r --argjson n "$DEFER_N" --arg repo "$OWNER/$REPO" '
-          if type != "object" or .number != $n or ((.repository_url // null) | type) != "string" then "error"
-          elif has("pull_request") then "pr"
-          elif (.repository_url | ascii_downcase | endswith("/repos/" + ($repo | ascii_downcase))) then "issue"
-          else "elsewhere" end' 2>/dev/null) || DEFER_KIND="error"
-        case "$DEFER_KIND" in
-          issue) DEFER_OK="$DEFER_OK $DEFER_N" ;;
-          pr|elsewhere) ;;
-          *) DEFER_ERR="$DEFER_ERR $DEFER_N" ;;
-        esac
-      done
-      [[ -n "$DEFER_ERR_FILE" ]] && rm -f "$DEFER_ERR_FILE"
-      DEFER_RESULT=$(printf '%s' "$DEFER_REFS_JSON" | jq -c \
-          --argjson ok "[$(printf '%s' "${DEFER_OK# }" | tr ' ' ',')]" \
-          --argjson err "[$(printf '%s' "${DEFER_ERR# }" | tr ' ' ',')]" '
-        def has_any($set): any(.[]; . as $n | any($set[]; . == $n));
-        { count:  [ .[] | select(has_any($ok)) ] | length,
-          issues: [ .[] | select(has_any($ok)) | .[] | . as $n | select(any($ok[]; . == $n)) ] | unique,
-          unverified: [ .[] | select(has_any($ok) | not) | .[] | . as $n | select(any($err[]; . == $n)) ] | unique }' 2>/dev/null) || DEFER_RESULT=""
-      if [[ -n "$DEFER_RESULT" ]]; then
-        DEFERRED_TOTAL=$(printf '%s' "$DEFER_RESULT" | jq -r '.count')
-        DEFERRED_ISSUES_JSON=$(printf '%s' "$DEFER_RESULT" | jq -c '.issues')
-        UNRESOLVED_TOTAL=$((UNRESOLVED_TOTAL - DEFERRED_TOTAL))
-        for DEFER_N in $(printf '%s' "$DEFER_RESULT" | jq -r '.unverified[]'); do
-          MISSING+=("follow-up issue #$DEFER_N could not be verified — its review thread stays blocking (issue #1727)")
-        done
-        if [[ "$DEFERRED_TOTAL" -gt 0 ]]; then
-          echo "[merge-gate] $DEFERRED_TOTAL unresolved review thread(s) deferred to follow-up issue(s) $(printf '%s' "$DEFERRED_ISSUES_JSON" | jq -r 'map("#\(.)") | join(", ")') on review tier $REVIEW_TIER_GATE (issue #1727)" >&2
-        fi
-      else
-        echo "[merge-gate] could not classify follow-up links — every unresolved thread stays blocking (issue #1727)" >&2
-      fi
+if [[ "$UNRESOLVED_TOTAL" -gt 0 ]]; then
+  # One array per unresolved thread: the same-repo numbers its human
+  # replies reference. The link parser itself lives in
+  # lib/deferred-refs.jq, shared with the review-stack-audit ledger
+  # (issue #1810) so the two can never disagree on what a follow-up link
+  # is. A jq failure — the module missing included — leaves it empty →
+  # nothing defers.
+  DEFER_REFS_JSON=$(printf '%s' "$THREADS_JSON" | jq -c -L "$SCRIPT_DIR/lib" --arg repo "$OWNER/$REPO" '
+    include "deferred-refs";
+    [ .data.repository.pullRequest.reviewThreads.nodes[]?
+      | select(.isResolved == false)
+      | [ ((.comments.nodes // [])[1:])[]?
+          | select((.author.__typename // "") == "User")
+          | select(((.author.login // "") | endswith("[bot]")) | not)
+          | (.body // "") | strings
+          | deferred_refs($repo)[] ]
+      | unique ]' 2>/dev/null) || DEFER_REFS_JSON=""
+  if [[ -z "$DEFER_REFS_JSON" ]]; then
+    echo "[merge-gate] could not parse review-thread replies for follow-up links — every unresolved thread stays blocking (issue #1727)" >&2
+    DEFER_REFS_JSON='[]'
+  fi
+  DEFER_OK=""      # space-separated numbers verified as issues of this repo
+  DEFER_ERR=""     # numbers whose lookup failed for a reason other than 404/410
+  DEFER_LOOKUPS=0
+  DEFER_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-gate-defer.XXXXXX" 2>/dev/null) || DEFER_ERR_FILE=""
+  for DEFER_N in $(printf '%s' "$DEFER_REFS_JSON" | jq -r '[.[][]] | unique | .[]' 2>/dev/null); do
+    if [[ "$DEFER_LOOKUPS" -ge "$DEFER_LOOKUP_CAP" ]]; then
+      DEFER_ERR="$DEFER_ERR $DEFER_N"   # past the cap: unverified, never assumed
+      continue
     fi
-    ;;
-esac
+    DEFER_LOOKUPS=$((DEFER_LOOKUPS + 1))
+    DEFER_RC=0
+    DEFER_BODY=$(gh api "repos/$OWNER/$REPO/issues/$DEFER_N" 2>"${DEFER_ERR_FILE:-/dev/null}") || DEFER_RC=$?
+    if [[ "$DEFER_RC" -ne 0 ]]; then
+      # Without a stderr capture a 404 cannot be told apart — report it.
+      if [[ -z "$DEFER_ERR_FILE" ]] || ! grep -qE 'HTTP 404|HTTP 410' "$DEFER_ERR_FILE" 2>/dev/null; then
+        DEFER_ERR="$DEFER_ERR $DEFER_N"
+      fi
+      continue
+    fi
+    DEFER_KIND=$(printf '%s' "$DEFER_BODY" | jq -r --argjson n "$DEFER_N" --arg repo "$OWNER/$REPO" '
+      if type != "object" or .number != $n or ((.repository_url // null) | type) != "string" then "error"
+      elif has("pull_request") then "pr"
+      elif (.repository_url | ascii_downcase | endswith("/repos/" + ($repo | ascii_downcase))) then
+        (if .state == "open" then "issue" elif .state == "closed" then "closed" else "error" end)
+      else "elsewhere" end' 2>/dev/null) || DEFER_KIND="error"
+    case "$DEFER_KIND" in
+      issue) DEFER_OK="$DEFER_OK $DEFER_N" ;;
+      pr|elsewhere|closed) ;;
+      *) DEFER_ERR="$DEFER_ERR $DEFER_N" ;;
+    esac
+  done
+  [[ -n "$DEFER_ERR_FILE" ]] && rm -f "$DEFER_ERR_FILE"
+  DEFER_RESULT=$(printf '%s' "$DEFER_REFS_JSON" | jq -c \
+      --argjson ok "[$(printf '%s' "${DEFER_OK# }" | tr ' ' ',')]" \
+      --argjson err "[$(printf '%s' "${DEFER_ERR# }" | tr ' ' ',')]" '
+    def has_any($set): any(.[]; . as $n | any($set[]; . == $n));
+    { count:  [ .[] | select(has_any($ok)) ] | length,
+      issues: [ .[] | select(has_any($ok)) | .[] | . as $n | select(any($ok[]; . == $n)) ] | unique,
+      unverified: [ .[] | select(has_any($ok) | not) | .[] | . as $n | select(any($err[]; . == $n)) ] | unique }' 2>/dev/null) || DEFER_RESULT=""
+  if [[ -n "$DEFER_RESULT" ]]; then
+    DEFERRED_TOTAL=$(printf '%s' "$DEFER_RESULT" | jq -r '.count')
+    DEFERRED_ISSUES_JSON=$(printf '%s' "$DEFER_RESULT" | jq -c '.issues')
+    UNRESOLVED_TOTAL=$((UNRESOLVED_TOTAL - DEFERRED_TOTAL))
+    for DEFER_N in $(printf '%s' "$DEFER_RESULT" | jq -r '.unverified[]'); do
+      MISSING+=("follow-up issue #$DEFER_N could not be verified — its review thread stays blocking (issue #1727)")
+    done
+    if [[ "$DEFERRED_TOTAL" -gt 0 ]]; then
+      echo "[merge-gate] $DEFERRED_TOTAL unresolved review thread(s) deferred to follow-up issue(s) $(printf '%s' "$DEFERRED_ISSUES_JSON" | jq -r 'map("#\(.)") | join(", ")') on review tier ${REVIEW_TIER_GATE:-unresolved} (issues #1727, #2838)" >&2
+    fi
+  else
+    echo "[merge-gate] could not classify follow-up links — every unresolved thread stays blocking (issue #1727)" >&2
+  fi
+fi
 
 if [[ "$UNRESOLVED_TOTAL" -gt 0 ]]; then
   MISSING+=("$UNRESOLVED_TOTAL unresolved review thread(s) — resolve via GraphQL before merge")

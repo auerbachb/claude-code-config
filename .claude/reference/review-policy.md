@@ -74,11 +74,13 @@ CRLF line endings are stripped before parsing, so a Windows checkout reads the s
 
 ## Deferred findings
 
-On the `ci-only` and `ci+codeant-one-round` tiers, a non-severe finding can be answered with a follow-up issue instead of a fix. Reply in the review thread with a link to the issue, for example `Deferred to #1234 — not severe.` The merge gate then stops counting that thread as a blocker (#1727).
+On **every** tier, `full` and `legacy` included, a non-severe finding can be answered with a follow-up issue instead of a fix. Reply in the review thread with a link to the issue, for example `Deferred to #1234 — not severe.` The merge gate then stops counting that thread as a blocker. This started on the two lighter tiers (#1727) and was opened to every tier by #2838: holding a merge for a minor fix costs a push, a CI run and a re-review, while the owner's time and merge cadence are the scarce things. The same holds when the tier could not be resolved.
 
-On `full` and `legacy`, a follow-up link changes nothing: resolve the thread or it blocks. The same holds when the tier could not be resolved. On those tiers the gate makes no issue lookups at all.
+"Severe" stays the agent's judgment. Fix a failing test, a security or data-integrity finding, or a contradiction with a design doc; never defer it. The gate only checks that a finding left unfixed points at a real, open issue.
 
-"Severe" stays the agent's judgment. Fix a failing test, a security or data-integrity finding, or a contradiction with a design doc; never defer it. The gate only checks that a finding left unfixed points at a real issue.
+**Who defers, and when.** The agent defers on its own; no human reply is needed. Its replies post as the owner's account, which the gate accepts as a `User`. Defer when the finding is not severe and fixing it would need a new push on a PR that is otherwise ready to merge. Fix it instead when a push is happening anyway. There is no per-PR cap.
+
+**Filing the follow-up.** File the issue through the normal issue path (`/issue-maker` or `gh issue create`), naming the PR and quoting the finding, then reply with its link. The deferred thread stays open on the merged PR, so it remains visible next to the code it is about.
 
 ### What counts as a follow-up reply
 
@@ -99,23 +101,23 @@ Two read limits apply, both on the blocking side. Only the first 100 comments of
 
 ### How a link is verified
 
-Each distinct number is looked up once per gate run through `repos/<owner>/<repo>/issues/N`, with at most 25 lookups per run. A number counts only when the object exists, has no `pull_request` key (so it is an issue, not a PR), and its `repository_url` names this repo, which rules out an issue since transferred elsewhere. The issue's open or closed state is not checked.
+Each distinct number is looked up once per gate run through `repos/<owner>/<repo>/issues/N`, with at most 25 lookups per run. A number counts only when the object exists, has no `pull_request` key (so it is an issue, not a PR), its `repository_url` names this repo, which rules out an issue since transferred elsewhere, and its `state` is `open`. A closed issue cannot be tracking work still owed (#2838).
 
 | Lookup result | Thread | Extra `missing` reason |
 |---|---|---|
 | An issue of this repo | Deferred | None |
-| A PR, a 404 or 410, or a transferred issue | Blocks | None |
-| Any other failure, a malformed response, or a number past the 25-lookup cap | Blocks | `follow-up issue #N could not be verified — its review thread stays blocking (issue #1727)` |
+| A PR, a 404 or 410, a transferred issue, or a closed issue | Blocks | None |
+| Any other failure, a malformed response (a missing or unknown `state` included), or a number past the 25-lookup cap | Blocks | `follow-up issue #N could not be verified — its review thread stays blocking (issue #1727)` |
 
 A thread with several links is deferred as soon as one of them verifies, and a failed lookup on another link then adds no reason. Every doubt keeps the thread blocking, and a lookup failure never reads as "no such issue".
 
 ### What the gate reports
 
-- `unresolved_thread_count` counts only the **blocking** threads on these two tiers. `/wrap`'s threads-only branch keys off it, so a deferred thread never sends a merge-ready PR to `/fixpr`. On `full` and `legacy` it still counts every unresolved thread.
+- `unresolved_thread_count` counts only the **blocking** threads. `/wrap`'s threads-only branch keys off it, so a deferred thread never sends a merge-ready PR to `/fixpr`.
 - The `missing` reason keeps its exact text, `N unresolved review thread(s) — resolve via GraphQL before merge`, with N the blocking count.
-- `deferred_thread_count` is the number of deferred threads, always `0` off these tiers.
+- `deferred_thread_count` is the number of deferred threads, on every tier.
 - `deferred_issues` is the sorted, de-duplicated list of the verified issue numbers that deferred a thread, and `[]` when there are none.
-- A stderr line names the deferred issues, so the deferral is never silent.
+- A stderr line names the deferred issues, and `/wrap`'s merge line appends them (`merged PR #N (deferred: Issue #A)`), so a deferral is never silent.
 
 Only the blocker count changes. The Greptile P0 check still sees a deferred thread as unresolved, and so does the list of resolved comments that `review-substance.sh` reads. A deferral clears a blocker; it is never review evidence.
 
@@ -168,7 +170,7 @@ The run never ends up less strict than legacy.
 
 The later increments cover the rest:
 
-- **#1727** (landed): a follow-up-issue reply clears a deferred finding in the `ci-only` and `ci+codeant-one-round` tiers. See [Deferred findings](#deferred-findings).
+- **#1727** (landed): a follow-up-issue reply clears a deferred finding, first on the `ci-only` and `ci+codeant-one-round` tiers and on every tier since #2838. See [Deferred findings](#deferred-findings).
 - **#1728** (landed): BugBot is invited only on `full` and `legacy`. See [BugBot triggering](#bugbot-triggering).
 - **#1729** (landed): a repo sets its own per-thread pipeline ceiling with `PIPELINE_CEILING` in the `## Active work` section of its `.claude/pm-config.md`, which `/subagent`, `/pm` and `/wave` honour; it stays subordinate to `ACTIVE_WORK_CAP` (`min()`, never `max()`). See [`active-work-cap.md` §Subordination](active-work-cap.md#subordination--min-never-max).
 

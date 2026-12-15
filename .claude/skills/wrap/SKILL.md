@@ -1105,7 +1105,7 @@ Memory writes happen in both modes. Record `WRAP_LESSONS_COUNT`. Verbose mode pr
 
 #### Silent default
 
-On a clean run, print exactly one line — `merged PR #N`, plus `$NRO_SUFFIX` when the no-review override merged it (`merged PR #N (no AI review — logged)`, issue #1899) — then the close-hint line from the block below when it is non-empty, and nothing else: no follow-up list, no lessons ack, no sweep summary. All of it is already recorded (GitHub, `WRAP_FILED_ISSUES`, `session-state.json` `wrap_sweep`, memory) and re-renders in full under `--verbose` or on request.
+On a clean run, print exactly one line — `merged PR #N`, plus `$NRO_SUFFIX` when the no-review override merged it (`merged PR #N (no AI review — logged)`, issue #1899), plus ` (deferred: Issue #A, Issue #B)` when the last `merge-gate.sh` JSON's `deferred_issues` is non-empty (issue #2838: review findings left to follow-up issues) — then the close-hint line from the block below when it is non-empty, and nothing else: no follow-up list, no lessons ack, no sweep summary. All of it is already recorded (GitHub, `WRAP_FILED_ISSUES`, `session-state.json` `wrap_sweep`, memory) and re-renders in full under `--verbose` or on request.
 
 **Close hint (issue #2605).** After a verified merge, record it and check whether this thread is idle. Resolve `thread-boundary.sh` with `resolve_script`. Skip the block when the script is missing or none of `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, and `CLAUDE_BGCEILING_SESSION_ID` is set — do not mention the skip, and do not assign `CLAUDE_SESSION_ID`. Reuse Step 3.1's `ISSUE_N` (the issue this PR closes); if this shell does not still have it, resolve it again with `pr-issue-ref.sh --first`. Count in-flight work with `safe-close-inventory.sh --json` when it resolves. `verdict` `safe` covers only the shell-readable categories. `--in-flight 0` requires that verdict and `needs_agent_checks` literally `false` (missing counts as in flight). When `needs_agent_checks` is true, inspect each `agent_checks` entry the way `/safe-close` does, then set `IN_FLIGHT=0` and run `close-hint` only if every one is clear. Any other verdict, a check you cannot finish, or a missing or failed inventory means `--in-flight 1` (unverified is not idle).
 
@@ -1127,7 +1127,7 @@ if [[ -n "$THREAD_BOUNDARY" && -n "$THREAD_SESSION_ID" ]]; then
 fi
 ```
 
-Print `merged PR #N` first (with `$NRO_SUFFIX` when it applies). If `CLOSE_HINT` is non-empty, print that line next, exactly as the script wrote it: `Safe to close this thread — nothing else is in flight.` Do not ask, do not wait, and do not print it on a later `/wrap`. `/pm` and `/subagent` threads get no line; the script already suppresses it. A non-zero exit does not stop `/wrap`.
+Print `merged PR #N` first (with `$NRO_SUFFIX` and the deferred suffix when they apply). If `CLOSE_HINT` is non-empty, print that line next, exactly as the script wrote it: `Safe to close this thread — nothing else is in flight.` Do not ask, do not wait, and do not print it on a later `/wrap`. `/pm` and `/subagent` threads get no line; the script already suppresses it. A non-zero exit does not stop `/wrap`.
 
 This bounds `/wrap`'s **own** output only. The thread's single end-of-task wrap-up (`.claude/reference/final-wrapup-format.md`) is a task-level always-emit exception under `CLAUDE.md` #3 — it is not `/wrap` output, and it does not violate this default. Its trigger is the **task** reaching terminal state, never a `/wrap` return: a fleet loop such as `/pr-monitor-and-manage`, which calls `/wrap` once per merge-ready PR and keeps managing the fleet, emits no wrap-up on those returns — only one when the fleet run itself ends.
 
@@ -1147,7 +1147,7 @@ Print this block first:
 ```
 ## Wrapped up
 
-**Merged:** PR #{N} ({title}){$NRO_SUFFIX — no-review override only} — {≤3 sentences on the gist of what changed}.{ Only when main-sync was noteworthy — an `aborted:` outcome or a quarantine actually ran: " Main: {one-line status}."}
+**Merged:** PR #{N} ({title}){$NRO_SUFFIX — no-review override only}{ (deferred: Issue #A, …) — only when `deferred_issues` is non-empty} — {≤3 sentences on the gist of what changed}.{ Only when main-sync was noteworthy — an `aborted:` outcome or a quarantine actually ran: " Main: {one-line status}."}
 
 **Follow-ups:** {either "Opened [#{a}](url) — {one line}; [#{b}](url) — {one line}." listing every WRAP_FILED_ISSUES entry (≤3 sentences), or "No follow-ups opened."}{ When any filing was suppressed as a duplicate: " {M} finding(s) appended to existing issues."}
 
