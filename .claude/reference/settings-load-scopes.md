@@ -61,7 +61,7 @@ differ, so Claude Code's same-handler de-duplication does not merge them.
 
 **Choice:** the project registration passes `--project-scope`. With that flag a
 guard exits 0 at once when `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`)
-registers an existing copy of the same guard under `PreToolUse`
+registers an existing copy of the same guard under `PreToolUse`, with a matcher that covers every guarded tool
 (`.claude/hooks/lib/hook_scope.py`). The user-scope copy then does the blocking.
 
 **Why not gate on `CLAUDE_CODE_REMOTE`:** that variable is only set in cloud

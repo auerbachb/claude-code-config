@@ -19,11 +19,11 @@ assert spec.loader is not None
 spec.loader.exec_module(hook_scope)
 
 
-def settings_with(commands, **extra):
+def settings_with(commands, matcher="Write|Edit|MultiEdit|NotebookEdit|Bash", **extra):
     data = {
         "hooks": {
             "PreToolUse": [
-                {"matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+                {"matcher": matcher,
                  "hooks": [{"type": "command", "command": c, "timeout": 5}]}
                 for c in commands
             ]
@@ -77,6 +77,14 @@ class HookScopeTests(unittest.TestCase):
             f"{HOOKS / 'env-guard.py'} --project-scope",
         ]))
         self.assertFalse(self.check())
+
+    def test_narrower_user_matcher_runs_guard(self):
+        self.write(settings_with([str(HOOKS / "env-guard.py")], matcher="Bash"))
+        self.assertFalse(self.check())
+
+    def test_wildcard_user_matcher_defers(self):
+        self.write(settings_with([str(HOOKS / "env-guard.py")], matcher="*"))
+        self.assertTrue(self.check())
 
     def test_disable_all_hooks_runs_guard(self):
         self.write(settings_with([str(HOOKS / "env-guard.py")], disableAllHooks=True))

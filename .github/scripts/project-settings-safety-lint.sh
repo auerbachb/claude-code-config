@@ -55,10 +55,14 @@ errors = []
 def load(path):
     try:
         with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+            data = json.load(fh)
     except Exception as exc:  # report, never crash silently
         errors.append(f"{path}: cannot parse JSON ({exc})")
         return None
+    if not isinstance(data, dict):
+        errors.append(f"{path}: top level is not a JSON object")
+        return None
+    return data
 
 project = load(".claude/settings.json")
 template = load("global-settings.json")

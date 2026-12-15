@@ -24,6 +24,18 @@ import shlex
 
 PROJECT_SCOPE_FLAG = '--project-scope'
 
+# A user registration only replaces the project one when its matcher covers
+# every tool the project registration guards.
+GUARDED_TOOLS = frozenset({'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash'})
+
+
+def _matcher_covers(matcher) -> bool:
+    if matcher in (None, '', '*'):
+        return True
+    if not isinstance(matcher, str):
+        return False
+    return GUARDED_TOOLS.issubset({part.strip() for part in matcher.split('|')})
+
 
 def user_settings_path() -> str:
     base = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(
@@ -41,7 +53,7 @@ def _commands(settings: dict) -> list[str]:
     if not isinstance(groups, list):
         return out
     for group in groups:
-        if not isinstance(group, dict):
+        if not isinstance(group, dict) or not _matcher_covers(group.get('matcher')):
             continue
         for handler in group.get('hooks') or []:
             if isinstance(handler, dict) and isinstance(handler.get('command'), str):
@@ -65,7 +77,8 @@ def _guard_path_in(command: str, script_name: str) -> str | None:
 
 
 def user_scope_runs_guard(script_name: str, settings_path: str | None = None) -> bool:
-    """True only when user settings register an existing copy of script_name."""
+    """True only when user settings register an existing copy of script_name
+    under a matcher that covers every guarded tool."""
     path = settings_path or user_settings_path()
     try:
         with open(path, encoding='utf-8') as fh:
