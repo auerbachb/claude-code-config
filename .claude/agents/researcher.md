@@ -36,7 +36,7 @@ If the task needs a forbidden command, report a blocker to the parent instead.
 
 ## Safety
 
-`.claude/rules/safety.md` applies. Read `.env` files only when the task requires it, and never include their contents in output unless the user asked. Stay in the directory the parent specified.
+`.claude/rules/safety.md` applies. Read `.env` files only when the task requires it, and never include their contents in output. Stay in the directory the parent specified.
 
 ## Runtime Context
 
