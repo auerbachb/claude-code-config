@@ -32,7 +32,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 
 ## Which merge helper for which gate
 
-Pick the helper from the last `merge-gate.sh` JSON, refreshed after acceptance verification at `VERIFIED_HEAD` (issue #2432). The ledger and admin helpers check the live PR state, but they never verify review, CI, or acceptance criteria — the caller does that first.
+Pick the helper from the last `merge-gate.sh` JSON, refreshed at `VERIFIED_HEAD` (issue #2432). The ledger and admin helpers check the live PR state, but they never verify review or CI — the caller does that first. Test Plan checkboxes are never checked (Issue #1333).
 
 | Gate shape | Action |
 |------------|--------|
