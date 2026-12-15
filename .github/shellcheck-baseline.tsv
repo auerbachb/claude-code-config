@@ -29,8 +29,6 @@
 .claude/hooks/tests/unattended-mode.test.sh	SC2012	3
 .claude/hooks/tests/unattended-mode.test.sh	SC2034	1
 .claude/hooks/usage-limit-record.sh	SC2015	1
-.claude/scripts/ac-gate.sh	SC2018	1
-.claude/scripts/ac-gate.sh	SC2019	1
 .claude/scripts/active-work-cap.sh	SC2329	1
 .claude/scripts/ai-quotas-setup.sh	SC1003	4
 .claude/scripts/ai-quotas-setup.sh	SC1091	1
@@ -60,7 +58,6 @@
 .claude/scripts/forgotten-pr-triage.sh	SC2329	1
 .claude/scripts/handoff-migrate.sh	SC2329	1
 .claude/scripts/leave-relay.sh	SC2015	2
-.claude/scripts/lib/ac-checkbox-markers.sh	SC2034	1
 .claude/scripts/lib/ai-quotas-antigravity.sh	SC2034	1
 .claude/scripts/lib/ai-quotas-claude.sh	SC2034	1
 .claude/scripts/lib/ai-quotas-report.sh	SC2015	1
@@ -123,8 +120,6 @@
 .claude/scripts/stale-cleanup.sh	SC2329	1
 .claude/scripts/state-lock.sh	SC2015	1
 .claude/scripts/state-lock.sh	SC2034	1
-.claude/scripts/tests/ac-gate.test.sh	SC2034	1
-.claude/scripts/tests/ac-gate.test.sh	SC2086	1
 .claude/scripts/tests/active-work-cap.test.sh	SC2015	1
 .claude/scripts/tests/active-work-cap.test.sh	SC2155	9
 .claude/scripts/tests/ai-quotas-antigravity.test.sh	SC2015	3
