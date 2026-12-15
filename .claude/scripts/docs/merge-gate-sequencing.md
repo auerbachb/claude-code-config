@@ -19,6 +19,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | [ci-status.sh](../ci-status.sh) | Summarize CI check-run health for a commit or PR |
 | [clean-behind-check.sh](../clean-behind-check.sh) | Decide whether a BEHIND PR is safe for /admin-merge (hunk-level overlap check) vs a rebase |
 | [dismiss-stale-bot-changes.sh](../dismiss-stale-bot-changes.sh) | Dismiss stale bot CHANGES_REQUESTED reviews on old SHAs after a push |
+| [fresh-context-review.sh](../fresh-context-review.sh) | Advisory two-pass review of a diff by isolated Claude sessions (discover, then verify); appends one trial record per run, never gates a merge |
 | [merge-closing-refs.sh](../merge-closing-refs.sh) | Refuse a merge when commit messages, the title, or the body close an issue that is not a native closing link |
 | [merge-gate.sh](../merge-gate.sh) | Verify the full merge gate (reviewer approval, CI, threads, mergeStateStatus) |
 | [merge-sequence.sh](../merge-sequence.sh) | Overlap-aware merge dispatch planner to avoid conflict rounds across a PR fleet |

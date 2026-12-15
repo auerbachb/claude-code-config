@@ -401,9 +401,20 @@ MERGE_STATE=$(printf '%s' "$GATE_JSON" | jq -r '.merge_state // empty')
 `printf '%s'`, never `echo` — zsh's builtin corrupts the JSON payload (issue #574).
 
 - **`CLEAN`** (override not applied) → resolve the ledger helper, then run `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$AC_VERIFIED_HEAD"`. It clears unused override evidence and runs a head-pinned squash under the same lock. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Ledger exit `10`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
-- **No-review override** (issue #1899) → after AC verification, run `wrap-capture-gate` and `wrap-persist-recovery-audit` again. Use the new full `GATE_JSON` only when the refreshed classification is `valid_pass`, the override still applies, and its refreshed `merge_state` still passes this same test (`CLEAN`, or `UNSTABLE` with nonempty `excluded_reviewer_checks`). Otherwise re-enter Step 2.1. An override on `BEHIND` never uses the admin path. Use /fixpr and return to Step 2.1 for the new HEAD.
+- **No-review override** (issue #1899) → after AC verification, first run the advisory `wrap-fresh-review-trial` block below (issue #2811), then run `wrap-capture-gate` and `wrap-persist-recovery-audit` again. Use the new full `GATE_JSON` only when the refreshed classification is `valid_pass`, the override still applies, and its refreshed `merge_state` still passes this same test (`CLEAN`, or `UNSTABLE` with nonempty `excluded_reviewer_checks`). Otherwise re-enter Step 2.1. An override on `BEHIND` never uses the admin path. Use /fixpr and return to Step 2.1 for the new HEAD.
 - **`BEHIND`** → the clean-`BEHIND` path below. A plain squash is **rejected** here by `required_status_checks.strict`.
 - **Anything else** → **not merge-ready** per `cr-merge-gate.md` Step 1d — stop with the state and the last `missing[]`. Never merge on an unenumerated state: `BLOCKED` and `UNSTABLE` add no `missing[]` entry, so a gate exit `0` does not by itself clear them.
+
+**Fresh-context review trial (issue #2811, advisory).** Before the refreshed gate capture on an override, run this once. It records a two-pass review by an isolated Claude session and changes nothing: ignore its outcome for routing, post nothing, and continue to the refreshed gate either way. It goes quiet by itself (`status=trial_full`) after 20 PRs. Procedure: `.claude/reference/fresh-context-review-trial.md`.
+
+<!-- test-anchor: wrap-fresh-review-trial -->
+```bash
+FRESH_REVIEW_SH=$(resolve_script fresh-context-review.sh || true)
+if [[ -n "$FRESH_REVIEW_SH" ]]; then
+  "$FRESH_REVIEW_SH" --repo-dir "$(git rev-parse --show-toplevel)" --repo "$CURRENT_REPO" \
+    --pr "$PR_NUM" --cohort prospective --timeout 180 || true
+fi
+```
 
 For an eligible override, execute the following as one Bash call after the fresh gate and audit. Use the complete refreshed gate and retain `AC_VERIFIED_HEAD` from Step 2.2. If they name different commits, rerun acceptance verification before any merge attempt.
 

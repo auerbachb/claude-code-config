@@ -39,6 +39,7 @@ Back to the [reference index](../README.md).
 - `diff-survival-guard.md` — mechanism and rationale for `diff-survival-check.sh`; the failure mode where clean conflict markers hide a silently dropped fix (#757)
 - `merge-gate-reviewer-paths.md` — per-reviewer merge-gate path details (CR/CodeAnt, BugBot, Greptile)
 - `backfill-review.md` — overnight backfill of no-review merges (issue #1900): merged-diff review method and why not a draft PR, free-only channel allowlist, fail-closed capacity rules, verification against main, marker dedup, ledger outcomes and label swap, launchd scheduling
+- `fresh-context-review-trial.md` — fresh-context Claude review trial (issue #2811): what the isolated reviewer receives and inherits, the verify pass, record shape, calibration/historical/prospective cohorts, backfill comparison, and the decision criteria
 - `no-review-override.md` — no-reviewer merge override (issue #1899): verdict inventory, HEAD anchor, window config, waived vs never-waived reasons, `/wrap` routing, and the `~/.claude/unreviewed-merges.json` ledger the backfill reads
 - `quota-reserve.md` — pausing autonomous work on a Claude account once its provider-reported weekly usage reaches the owner's threshold (#1863): the owner's decisions, how the marker and the two hooks work, exactly what is blocked and what never is, every fail-open path, and what is deliberately not covered (Codex, Cursor)
 - `ai-quotas-test-hotspot-decision.md` — KEEP the quota test dispatcher and its 30 fixture groups (Issue #1902); nine counted changes and the existing split
