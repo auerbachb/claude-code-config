@@ -9,7 +9,9 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 SCRIPT="$ROOT/.claude/scripts/thread-boundary.sh"
 TMP="$(mktemp -d)"
-trap 'if [[ -f "$TMP/holder.pid" ]]; then kill -9 "$(cat "$TMP/holder.pid")" 2>/dev/null || true; fi; rm -rf "$TMP"' EXIT
+# A killed note-merge waiter's children can still be writing under $TMP when the
+# trap runs; one retry after they exit keeps cleanup from failing a passing run.
+trap 'if [[ -f "$TMP/holder.pid" ]]; then kill -9 "$(cat "$TMP/holder.pid")" 2>/dev/null || true; fi; rm -rf "$TMP" 2>/dev/null || { sleep 1; rm -rf "$TMP"; }' EXIT
 
 export HOME="$TMP/home"
 export TMPDIR="$TMP"
