@@ -16,11 +16,11 @@
 
 ## Format contract
 
-Any offer to start a new coding thread via the **live card tool** or a click-to-launch **task chip** MUST follow `.claude/reference/chip-launching.md`. Schema parameters may be passed; neither preset is reliable.
+Any offer to start a new coding thread via the **live card tool** or a click-to-launch **task chip** follows `.claude/reference/chip-launching.md`. Schema parameters may be passed; neither preset is reliable.
 
 1. **`**Model:** {MODEL} — {REASON}`** as the **first line** of the chip `prompt` payload (and of any fallback/printed block). `{MODEL}` is a bare family name — `Opus`, `Sonnet`, `Haiku`, `Fable` — never a version number.
 2. **`**Effort:** {LEVEL} — {REASON}`** on the very next line. `{LEVEL}` is a picker label — **Low**, **Medium**, **High**, **Extra**, **Max** — never a bare API token.
 3. **MODEL GUARD preamble** immediately after those lines — verbatim from `chip-launching.md`, no blank line between the three.
 4. **Both lines** in the visible short summary.
 
-The four canonical chip emitters are listed in `chip-launching.md`. When the parent thread is on Fable and the chip recommends a different model, emitters MUST add the pre-click warning from `chip-launching.md` "Upstream requirement" in the short summary.
+The four canonical chip emitters are listed in `chip-launching.md`. When the parent thread is on Fable and the chip recommends a different model, emitters add the pre-click warning from `chip-launching.md` "Upstream requirement" in the short summary.

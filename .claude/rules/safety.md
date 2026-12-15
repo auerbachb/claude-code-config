@@ -11,13 +11,13 @@
 2. **NEVER run `git clean` in ANY directory** — it deletes untracked files, including gitignored `.env`.
 3. **NEVER run destructive commands in the root repo:** any recursive `rm`, `git checkout .`, `git stash` (drops untracked), `git reset --hard`.
    - **Untracked-only exception:** non-recursive `rm` is allowed on paths `git -C "$ROOT_REPO" ls-files --others --exclude-standard` emits (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`) — untracked and non-ignored, so a gitignored `.env` is unselectable. Never recursive, never a tracked path.
-4. **NEVER `cd` to the root repo and run file operations.** Safe root operations are read-only: `git worktree list`, `find`, file reads — plus the `rm` above.
+4. **Do not `cd` to the root repo for file operations.** Safe root operations are read-only: `git worktree list`, `find`, file reads — plus the `rm` above.
 
 ## Secrets & Credentials
 
 1. **NEVER commit secrets** — API keys, tokens, private keys, OAuth secrets, DB URLs with passwords, signing keys. If you spot one in a diff, fail the commit and rotate out-of-band before pushing.
 2. **NEVER paste raw credentials into subagent prompts, issue/PR bodies, comments, commits, or logs.** Reference by name. Never echo, log or inline the value.
-3. **NEVER weaken `.gitignore` to commit a "just-this-once" config.** Move the secret to `.env` and commit a `.env.example` instead.
+3. **Do not weaken `.gitignore` to commit a config.** Move the secret to `.env` and commit a `.env.example` instead.
 
 **Provisioning is not committing.** Set generated secrets through provider CLI stdin where available (`vercel env add`, `railway variable set KEY --stdin`). Use a shell-variable argument only when stdin is unavailable. See MINDSET below.
 
@@ -35,7 +35,7 @@ Every automated PR flow may **write only to PRs authored by the authenticated us
 
 **Enforcement.** `.claude/scripts/pr-authorship.sh <pr>` is the gate — **only exit 0 (mine) authorizes a write**; 1/3/4 all refuse. Same check in `polling-state-gate.sh --ensure-session` and `admin-merge.sh`; all three accept `--allow-nonauthor` only under explicit user override. Per-script detail: `.claude/reference/authorship-guard.md`.
 
-## Subagent Warning (MANDATORY)
+## Subagent Warning
 
 Include in every subagent prompt (`subagent-orchestration.md`):
 
@@ -86,7 +86,7 @@ No paid AI review (BugBot, Greptile, a vendor's on-demand review), credit purcha
 
 ## Anthropic Quota & Spend Authority
 
-Anthropic's in-app usage UI is **authoritative**; locally-computed spend estimation **MUST NOT gate agent decisions** — never pause, downgrade, defer, or refuse work over a locally-tracked figure, and do not re-implement local quota tracking without an upstream Anthropic signal.
+Anthropic's in-app usage UI is **authoritative**; locally-computed spend estimates never gate agent decisions: never pause, downgrade, defer, or refuse work over a locally-tracked figure, and do not re-implement local quota tracking without an upstream Anthropic signal.
 
 **Budget carve-out:** a user-configured `daily_credit_budget_usd` (`pm-config.md` `## Budget`, read by `credit-budget.sh`) **may gate autonomous dispatch** — day mode and refill only — when evaluated **exclusively against authoritative usage data**. Locally-estimated gating stays banned. Unknown budget state → conservative posture: finish in-flight work, start nothing new. Explicit user requests in chat always proceed with a one-line budget note. Authoritative sources, probe order, degradation contract: `.claude/reference/budget-source-probe.md`.
 

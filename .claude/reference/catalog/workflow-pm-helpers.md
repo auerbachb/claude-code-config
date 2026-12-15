@@ -60,7 +60,7 @@ Back to the [reference index](../README.md).
 - `presence-windows.md` — the operator's here-or-away state (issue #2293, increment 1 of 4): the global `.presence` record, how an active unattended window reads as away, closing the laptop routed through `/leave-by`, the one-asker dialog claim (`prompt-reservation.sh --kind presence`), and the source rule. Expiry, pushes and planning are later increments.
 - `phone-push-wait.md` — phone push for a parked step that waits on the operator: why a hook or a stopped menu cannot push, the `phone-push-wait.sh` arm/watch/answer/sent/missed flow, what was ruled out, and the open gaps (#2291)
 - `ask-menu-pause-points.md` — the named `AskUserQuestion` pause points and menu conventions moved out of `ask-menu.md` for the word budget (#2283)
-- `trust-dialog-repair.md` — why `~/.claude.json` re-prompts per worktree, the three flags, and repair-script behavior (`trust-dialog-fix.md`)
+- `trust-dialog-repair.md` — why `~/.claude.json` re-prompts per worktree, the three flags, and repair-script behavior and the repair commands
 - `double-loading-fix.md` — decision record for suppressing the duplicate global CLAUDE.md + rules copy via project-local `claudeMdExcludes` (#461)
 - `skill-double-listing.md` — decision record for the skill listing that shows each skill twice in this repo (personal symlink plus the repo tree); `claudeMdExcludes` does not apply, and the client fix is upstream (#2609)
 - `budget-cap-raise-decision.md` — decision record: the `.budget-soft-cap` ratchet is a visibility mechanism raisable with a PR-body justification line; the 12,000/13,000 word limits are the actual gate (#879)

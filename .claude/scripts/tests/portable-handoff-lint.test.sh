@@ -863,7 +863,7 @@ LC_ALL=C grep -q '[[:cntrl:]]' <<<"$out" \
 # #901; the human reads the authoritative usage view and invokes /end. A
 # silent contradiction between that rule and shipped behavior is the failure
 # this block exists to prevent.
-grep -q 'MUST NOT gate agent decisions' "$SAFETY_RULE" \
+grep -q 'never gate agent decisions' "$SAFETY_RULE" \
   || fail "safety.md quota prohibition text is missing or was altered"
 
 BANNED='input_tokens|output_tokens|cache_read|used_percentage|tokens_remaining|budget_remaining|spend|estimate'

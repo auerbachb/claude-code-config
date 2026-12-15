@@ -22,6 +22,6 @@ Once triggered, Greptile owns the PR permanently (`cr-github-review.md`) — sti
 
 Poll per the shared cadence/endpoints (`cr-github-review.md` §Polling); filter `greptile-apps[bot]`. **Completion:** 👍 or review comments = done; 😕 = failed; no signal after **10 min** = timeout. Classify by severity (Greptile badges only), verify against code, fix all valid findings in one commit, push once, reply to every thread naming the current HEAD, resolve via `resolve-review-threads.sh` (never inline GraphQL). 👍/👎 reactions are Greptile's only learning channel.
 
-> **CRITICAL: plain text only in replies** — every `@greptileai` mention triggers a new review.
+Replies are plain text: any `@greptileai` mention triggers a paid review.
 
 Reply commands and CR-vs-Greptile comparison: `greptile-reply-format.md`.

@@ -26,11 +26,11 @@ Verify `$HOME/.claude/skills-worktree/.claude/skills` exists; if missing, run `s
 
 ## After Creating a New Skill
 
-**Do all three, every time:**
+In order:
 
 1. Create the skill in the repo: `.claude/skills/<name>/SKILL.md`
 2. Commit and ensure it reaches `main` (via PR merge)
-3. **Only then** update the worktree (`fetch` + `reset --hard origin/main`) and `ln -s` the skill into `~/.claude/skills/`
+3. Then update the worktree (`fetch` + `reset --hard origin/main`) and `ln -s` the skill into `~/.claude/skills/`
 
 ## After Retiring a Skill
 

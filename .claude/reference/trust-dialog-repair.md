@@ -1,6 +1,6 @@
 # Trust Dialog Re-Prompting — Background and Repair Detail
 
-Expanded detail for `.claude/rules/trust-dialog-fix.md`. The binding rule and the repair commands are there; this file explains the mechanism.
+When the user reports trust-dialog re-prompting, check the three per-project flags in `~/.claude.json`; all three must be `true`. Repair with `bash .claude/scripts/repair-trust-single.sh /path/to/project`, or `bash .claude/scripts/repair-trust-all.sh` for every entry. Never delete `~/.claude.json` (Claude Code recreates it with `false` defaults). The `trust-flag-repair.sh` Stop hook already repairs all flags after every response, so this is rarely needed by hand. (This was the auto-loaded rule `trust-dialog-fix.md` until 2026-12.)
 
 ## Why it happens
 

@@ -300,7 +300,7 @@ Related: [anthropics/claude-code#17017](https://github.com/anthropics/claude-cod
 
 **Cause 2: Trust dialog flags on new worktrees.**
 
-Each worktree path gets its own project entry in `~/.claude.json`. The docs say worktrees use the main checkout's trust root, but a live fresh-worktree check is still unverified; see `.claude/rules/trust-dialog-fix.md`.
+Each worktree path gets its own project entry in `~/.claude.json`. The docs say worktrees use the main checkout's trust root, but a live fresh-worktree check is still unverified; see `.claude/reference/trust-dialog-repair.md`.
 
 **Fix:** The `trust-flag-repair.sh` hook auto-repairs flags after every response. For manual repair:
 
@@ -324,7 +324,7 @@ else: print('All flags already set.')
 
 **Cause 3: Worktree-symlink topology (this repo only).**
 
-This repo's global symlinks point back into itself, so worktrees see them as "external includes." The `trust-flag-repair.sh` hook mitigates this after the first response. See `.claude/rules/trust-dialog-fix.md` for full details.
+This repo's global symlinks point back into itself, so worktrees see them as "external includes." The `trust-flag-repair.sh` hook mitigates this after the first response. See `.claude/reference/trust-dialog-repair.md` for full details.
 
 Upstream issues: [#34437](https://github.com/anthropics/claude-code/issues/34437), [#23109](https://github.com/anthropics/claude-code/issues/23109), [#28506](https://github.com/anthropics/claude-code/issues/28506), [#9113](https://github.com/anthropics/claude-code/issues/9113).
 

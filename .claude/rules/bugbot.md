@@ -28,8 +28,6 @@ Only a PR already sticky on BugBot (`.claude/scripts/reviewer-of.sh <PR_NUMBER> 
 
 Verify all findings against actual code. Fix all valid findings in one commit, push once, reply to every thread with the same verdict flags (`cr-github-review.md` §Processing CR Feedback step 3), then resolve via `resolve-review-threads.sh <PR> --thread-ids <id1,id2>`.
 
-**Reply format:** plain text only, no `@cursor`.
-
 ## Merge Gate
 
 **A clean BugBot pass on current HEAD satisfies the merge gate alone** (`cr-merge-gate.md` Step 1). Full conditions and accepted shapes: `.claude/reference/merge-gate-reviewer-paths.md` §BugBot path.
