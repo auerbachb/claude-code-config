@@ -2,5 +2,90 @@
   "claudeMdExcludes": [
     "**/skills-worktree/CLAUDE.md",
     "**/skills-worktree/.claude/rules/**"
-  ]
+  ],
+  "permissions": {
+    "deny": [
+      "Read(//**/.env)",
+      "Read(//**/.env.)",
+      "Read(//**/.env.[!eEsStT]*)",
+      "Read(//**/.env.[eE])",
+      "Read(//**/.env.[eE][!xX]*)",
+      "Read(//**/.env.[eE][xX])",
+      "Read(//**/.env.[eE][xX][!aA]*)",
+      "Read(//**/.env.[eE][xX][aA])",
+      "Read(//**/.env.[eE][xX][aA][!mM]*)",
+      "Read(//**/.env.[eE][xX][aA][mM])",
+      "Read(//**/.env.[eE][xX][aA][mM][!pP]*)",
+      "Read(//**/.env.[eE][xX][aA][mM][pP])",
+      "Read(//**/.env.[eE][xX][aA][mM][pP][!lL]*)",
+      "Read(//**/.env.[eE][xX][aA][mM][pP][lL])",
+      "Read(//**/.env.[eE][xX][aA][mM][pP][lL][!eE]*)",
+      "Read(//**/.env.[eE][xX][aA][mM][pP][lL][eE]?*)",
+      "Read(//**/.env.[sS])",
+      "Read(//**/.env.[sS][!aA]*)",
+      "Read(//**/.env.[sS][aA])",
+      "Read(//**/.env.[sS][aA][!mM]*)",
+      "Read(//**/.env.[sS][aA][mM])",
+      "Read(//**/.env.[sS][aA][mM][!pP]*)",
+      "Read(//**/.env.[sS][aA][mM][pP])",
+      "Read(//**/.env.[sS][aA][mM][pP][!lL]*)",
+      "Read(//**/.env.[sS][aA][mM][pP][lL])",
+      "Read(//**/.env.[sS][aA][mM][pP][lL][!eE]*)",
+      "Read(//**/.env.[sS][aA][mM][pP][lL][eE]?*)",
+      "Read(//**/.env.[tT])",
+      "Read(//**/.env.[tT][!eE]*)",
+      "Read(//**/.env.[tT][eE])",
+      "Read(//**/.env.[tT][eE][!mM]*)",
+      "Read(//**/.env.[tT][eE][mM])",
+      "Read(//**/.env.[tT][eE][mM][!pP]*)",
+      "Read(//**/.env.[tT][eE][mM][pP])",
+      "Read(//**/.env.[tT][eE][mM][pP][!lL]*)",
+      "Read(//**/.env.[tT][eE][mM][pP][lL])",
+      "Read(//**/.env.[tT][eE][mM][pP][lL][!aA]*)",
+      "Read(//**/.env.[tT][eE][mM][pP][lL][aA])",
+      "Read(//**/.env.[tT][eE][mM][pP][lL][aA][!tT]*)",
+      "Read(//**/.env.[tT][eE][mM][pP][lL][aA][tT])",
+      "Read(//**/.env.[tT][eE][mM][pP][lL][aA][tT][!eE]*)",
+      "Read(//**/.env.[tT][eE][mM][pP][lL][aA][tT][eE]?*)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gh/**)",
+      "Read(~/.netrc)",
+      "Read(~/.git-credentials)",
+      "Read(~/.npmrc)",
+      "Read(~/.pypirc)",
+      "Read(~/.docker/config.json)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.kube/config)",
+      "Bash(git clean)",
+      "Bash(git clean *)",
+      "Bash(git -C * clean -*)",
+      "Bash(git -c * clean -*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/env-guard.py --project-scope",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/config-protection.py --project-scope",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
 }
