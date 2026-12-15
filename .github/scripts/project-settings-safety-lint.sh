@@ -20,7 +20,8 @@
 #      output ...) are context hygiene (issue #2606) and stay template-only.
 #   4. .claude/settings.json registers env-guard.py and config-protection.py as
 #      PreToolUse hooks through "$CLAUDE_PROJECT_DIR" with --project-scope,
-#      and both scripts exist and are executable.
+#      and both scripts exist and are executable. Each guard's matcher equals
+#      its matcher in global-settings.json, so both scopes guard the same tools.
 #
 # Reference: .claude/reference/settings-load-scopes.md
 # CI wiring: auto-discovered by .github/scripts/run-doc-lints.sh.
@@ -100,10 +101,23 @@ if project is not None and template is not None:
         for handler in group.get("hooks") or []:
             commands.append(str(handler.get("command", "")))
 
+    def matchers(settings, guard):
+        found = []
+        for group in ((settings.get("hooks") or {}).get("PreToolUse") or []):
+            for handler in group.get("hooks") or []:
+                if str(handler.get("command", "")).split(" --")[0].endswith(f"/.claude/hooks/{guard}"):
+                    found.append(group.get("matcher", ""))
+        return found
+
     for guard in ("env-guard.py", "config-protection.py"):
         want = f'"$CLAUDE_PROJECT_DIR"/.claude/hooks/{guard} --project-scope'
         if want not in commands:
             errors.append(f".claude/settings.json: PreToolUse does not register {want!r}")
+        if sorted(matchers(project, guard)) != sorted(matchers(template, guard)):
+            errors.append(
+                f"{guard}: matcher in .claude/settings.json {matchers(project, guard)} "
+                f"differs from global-settings.json {matchers(template, guard)}"
+            )
         path = f".claude/hooks/{guard}"
         if not (os.path.isfile(path) and os.access(path, os.X_OK)):
             errors.append(f"{path}: missing or not executable")
