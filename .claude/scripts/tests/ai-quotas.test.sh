@@ -209,11 +209,13 @@ trap 'rm -rf -- "$SUITE_TMP"' EXIT
 # idle group was 63s, and the batch has no unbounded wait.
 # GitHub-hosted macOS then kept failing at 240s with zero assertion failures on
 # every weekly run from 2026-11-23 (issue #2799): the 3-core runner shares the
-# hook-test pool, so the batch is CPU-starved, not hung. It gets 600s; every
+# hook-test pool, so the batch is CPU-starved, not hung. 600s also ran out on a
+# slow runner (PR #2851, shard wall 2526s against 1664s for the same suites a
+# run earlier). This job runs weekly, off the PR path, so it gets 1200s; every
 # group still exits on its own, so the bound only catches a real hang.
 SUITE_BUDGET=300
 if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == macOS ]]; then
-  SUITE_BUDGET=600
+  SUITE_BUDGET=1200
 fi
 SUITE_RC=0
 run_bounded "$SUITE_BUDGET" "$BASH" "$TEST_FILE" --fixture-batch || SUITE_RC=$?
