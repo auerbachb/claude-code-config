@@ -44,6 +44,14 @@ PIPELINE_CEILING=6
 
 ## Review policy
 
+<!-- Issue #2812. Tiers, the guardrail go-ahead and the auto-merge decision: .claude/reference/review-policy.md §This repo's tiers. The guardrail row is the one list of guardrail paths. -->
+
+| Tier | Gate | Paths | Labels | Go-ahead |
+|------|------|-------|--------|----------|
+| guardrail | full | CLAUDE.md, .claude/rules/safety.md, .claude/rules/cr-merge-gate.md, global-settings.json, .claude/settings.json, .claude/hooks/env-guard.py, .claude/hooks/config-protection.py, .claude/hooks/worktree-guard.sh, .claude/scripts/merge-gate.sh, .claude/scripts/admin-merge.sh, .claude/scripts/pr-authorship.sh, .github/workflows/**, .claude/pm-config.md, .claude/scripts/review-tier.sh, .claude/scripts/lib/owner-go-ahead.sh | | review |
+| docs | ci-only | .claude/reference/**, docs/**, ARCHITECTURE.md, CONTRIBUTING.md, README.md, SETUP.md | | |
+| default | full | | | |
+
 <!-- Issue #2195. Rules and the dashboard checklist: .claude/reference/review-request-timing.md -->
 
 ```ini
