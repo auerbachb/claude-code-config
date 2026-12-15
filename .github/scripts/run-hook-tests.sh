@@ -125,7 +125,7 @@ shopt -s nullglob
 #    against a limit of 10 s or less, or runs a subprocess under a 10 s or shorter deadline, reports
 #    a false failure when the pool is loaded. Covered: pause-lifecycle-hooks (lock contention under
 #    5 s), ai-account-session-start (hook latency under 1 s), bounded-run (a 4 s bound inside 7 s),
-#    help-output (--help returns inside 10 s), the 2-10 s subprocess deadlines in ac-checkboxes,
+#    help-output (--help returns inside 10 s), the 2-10 s subprocess deadlines in
 #    ai-account-ledger, estimate-log/rounds-bash, park-wake-publish, pmm-pre-dispatch,
 #    register-hooks, spend-telemetry-maintenance, spend-telemetry-tracker and workspace-sweep, and
 #    the 1-5 s desk deadlines in capture-offline, drilldown-offline, migrate, psql-bindings and
@@ -161,7 +161,6 @@ desk/tests/todo-offline.test.sh
 .claude/hooks/tests/spend-telemetry-tracker.test.sh
 .claude/scripts/tests/bounded-run.test.sh
 .claude/scripts/tests/help-output.test.sh
-.claude/scripts/tests/ac-checkboxes.test.sh
 .claude/scripts/tests/ai-account-ledger.test.sh
 .claude/scripts/tests/estimate-log-locks-bash.test.sh
 .claude/scripts/tests/estimate-rounds-batch-bash.test.sh

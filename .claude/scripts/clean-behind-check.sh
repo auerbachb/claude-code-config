@@ -3,7 +3,7 @@
 # catalog: merge-gate-sequencing — Decide whether a BEHIND PR is safe for /admin-merge (hunk-level overlap check) vs a rebase
 #
 # When a PR is fully done — review-approved on HEAD, CI green, all threads
-# resolved, AC verified — and the ONLY remaining blocker is a purely mechanical
+# resolved — and the ONLY remaining blocker is a purely mechanical
 # `mergeStateStatus: BEHIND`, rebasing into a fast-moving `main` can loop
 # forever (main lands new commits faster than a rebase → re-approve cycle
 # converges). A rebase is genuinely needed when `main`'s new commits could
@@ -24,10 +24,8 @@
 #      on HEAD, CI passing/complete, and all threads resolved).
 #   2. mergeStateStatus == BEHIND.
 #   3. mergeable == MERGEABLE (CONFLICTING and UNKNOWN are both unsafe).
-#   4. AC verified — every Test Plan checkbox in the PR body is ticked
-#      (mechanical proxy via ac-checkboxes.sh; genuine per-criterion
-#      verification remains the agent's cr-merge-gate.md Step 2 job).
-#   5. no hunk-level overlap — the base delta's changed line ranges and the
+#   (Test Plan checkboxes are not part of the gate — Issue #1333.)
+#   4. no hunk-level overlap — the base delta's changed line ranges and the
 #      PR's changed line ranges share NO overlapping interval for every shared
 #      file. Detection uses GitHub's three-dot compare to get base-delta patches
 #      and the PR files API for PR patches, then intersects zero-context
@@ -93,8 +91,6 @@
 #     "gate_met": false,
 #     "gate_green_except_behind": true,
 #     "residual_blockers": ["..."],          // merge-gate `missing` minus BEHIND
-#     "ac": {"available":true,"total":6,"checked":6,"unchecked":0,
-#            "all_checked":true,"note":""},
 #     "file_overlap": {"count":0,"files":[],
 #            "granularity":"hunk",           // "hunk" | "file"
 #            "hunk_overlapping_files":[],    // files whose changed lines touch/overlap
@@ -427,7 +423,6 @@ MERGE_GATE=$(resolve_helper merge-gate.sh) || {
   echo "ERROR: merge-gate.sh not found — cannot evaluate the merge gate." >&2
   exit 4
 }
-AC_CHECKBOXES=$(resolve_helper ac-checkboxes.sh || true)
 
 # --------------------------------------------------------------------------
 # Merge gate — the only remaining blocker must be BEHIND
@@ -480,42 +475,6 @@ IS_BEHIND=false
 # premature — the base delta and no-overlap comparison aren't trustworthy yet.
 MERGEABLE_OK=false
 [[ "$MERGEABLE" == "MERGEABLE" ]] && MERGEABLE_OK=true
-
-# --------------------------------------------------------------------------
-# AC verification — mechanical check that every Test Plan checkbox is ticked
-# --------------------------------------------------------------------------
-AC_AVAILABLE=false
-AC_TOTAL=0
-AC_CHECKED=0
-AC_UNCHECKED=0
-AC_ALL_CHECKED=false
-AC_NOTE=""
-if [[ -n "$AC_CHECKBOXES" ]]; then
-  AC_JSON="$("$AC_CHECKBOXES" "$PR_NUMBER" --extract 2>/dev/null)"
-  AC_EXIT=$?
-  if [[ "$AC_EXIT" -eq 0 ]] && jq -e . >/dev/null 2>&1 <<<"$AC_JSON"; then
-    AC_AVAILABLE=true
-    AC_TOTAL=$(jq 'length' <<<"$AC_JSON")
-    AC_CHECKED=$(jq '[.[] | select(.checked)] | length' <<<"$AC_JSON")
-    AC_UNCHECKED=$(jq '[.[] | select(.checked | not)] | length' <<<"$AC_JSON")
-    if [[ "$AC_TOTAL" -gt 0 && "$AC_UNCHECKED" -eq 0 ]]; then
-      AC_ALL_CHECKED=true
-    elif [[ "$AC_TOTAL" -eq 0 ]]; then
-      AC_NOTE="Test Plan section has no checkbox items"
-    else
-      AC_NOTE="$AC_UNCHECKED unchecked Test Plan checkbox(es)"
-    fi
-  elif [[ "$AC_EXIT" -eq 3 ]]; then
-    echo "ERROR: ac-checkboxes.sh reports PR #$PR_NUMBER not found." >&2
-    exit 3
-  elif [[ "$AC_EXIT" -eq 1 ]]; then
-    AC_NOTE="no Test Plan section or no checkboxes (ac-checkboxes.sh exit 1)"
-  else
-    AC_NOTE="ac-checkboxes.sh error (exit $AC_EXIT) — cannot confirm AC"
-  fi
-else
-  AC_NOTE="ac-checkboxes.sh not found — cannot confirm AC"
-fi
 
 # --------------------------------------------------------------------------
 # File-level overlap + churn — GitHub three-dot compare (no local fetch)
@@ -712,7 +671,7 @@ fi
 # --------------------------------------------------------------------------
 SAFE=false
 if [[ "$IS_BEHIND" == true && "$MERGEABLE_OK" == true \
-      && "$GATE_GREEN_EXCEPT_BEHIND" == true && "$AC_ALL_CHECKED" == true \
+      && "$GATE_GREEN_EXCEPT_BEHIND" == true \
       && "$NO_OVERLAP" == true ]]; then
   SAFE=true
 fi
@@ -733,9 +692,6 @@ if [[ "$GATE_GREEN_EXCEPT_BEHIND" != true ]]; then
     [[ "$r" == *CONFLICTING* ]] && continue
     REASONS+=("merge gate blocker: $r")
   done < <(jq -r '.[]' <<<"$RESIDUAL_JSON")
-fi
-if [[ "$AC_ALL_CHECKED" != true ]]; then
-  REASONS+=("acceptance criteria not fully verified: ${AC_NOTE:-unchecked Test Plan checkboxes}")
 fi
 if [[ "$NO_OVERLAP" != true ]]; then
   OV=$(jq -r 'join(", ")' <<<"$OVERLAP_JSON")
@@ -760,12 +716,6 @@ jq -n \
   --argjson gate_met "$GATE_MET" \
   --argjson gate_green_except_behind "$GATE_GREEN_EXCEPT_BEHIND" \
   --argjson residual "$RESIDUAL_JSON" \
-  --argjson ac_available "$AC_AVAILABLE" \
-  --argjson ac_total "$AC_TOTAL" \
-  --argjson ac_checked "$AC_CHECKED" \
-  --argjson ac_unchecked "$AC_UNCHECKED" \
-  --argjson ac_all_checked "$AC_ALL_CHECKED" \
-  --arg ac_note "$AC_NOTE" \
   --argjson overlap_count "$OVERLAP_COUNT" \
   --argjson overlap_files "$OVERLAP_JSON" \
   --arg hunk_granularity "$HUNK_GRANULARITY" \
@@ -792,14 +742,6 @@ jq -n \
     gate_met: $gate_met,
     gate_green_except_behind: $gate_green_except_behind,
     residual_blockers: $residual,
-    ac: {
-      available: $ac_available,
-      total: $ac_total,
-      checked: $ac_checked,
-      unchecked: $ac_unchecked,
-      all_checked: $ac_all_checked,
-      note: $ac_note
-    },
     file_overlap: {
       count: $overlap_count,
       files: $overlap_files,

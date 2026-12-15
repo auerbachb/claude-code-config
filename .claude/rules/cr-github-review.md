@@ -6,7 +6,7 @@
 > **Ask first:** Merging, and any paid review (`safety.md`).
 > **Never:** Trigger BugBot or Greptile without owner approval in chat (`safety.md`).
 
-**Prerequisite:** Confirm the repo uses CodeRabbit (`.coderabbit.yaml` or prior `coderabbitai[bot]` PR reviews). If not configured, skip CR-specific polling but still verify CI/AC through `cr-merge-gate.md`.
+**Prerequisite:** Confirm the repo uses CodeRabbit (`.coderabbit.yaml` or prior `coderabbitai[bot]` PR reviews). If not configured, skip CR-specific polling but still verify CI through `cr-merge-gate.md`.
 
 **Request timing:** With `REVIEW_REQUEST=after-ci` (default), ask once per HEAD once required checks are green, never on failed HEAD. Checklist: `.claude/reference/review-request-timing.md`.
 

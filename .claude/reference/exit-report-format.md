@@ -67,7 +67,7 @@ The three `FIXPR_*` fields are required whenever the phase executed the `/fixpr`
 | B | `blocked_self_review` | All review tiers unavailable; self-review only, merge gate cannot be met — reason above |
 | B | `blocked` | Could not continue for a reason needing human judgment — reason above |
 | C | `merged` | All AC verified and checked off; `/wrap` completed the squash merge and follow-up flow |
-| C | `blocked` | Merge blocked (CI failure, missing approvals, unchecked AC) |
+| C | `blocked` | Merge blocked (CI failure, missing approvals, unresolved threads) |
 | `pm-worker` | `completed` | Task finished — specific result (issue number, deferral target, etc.) is in the prose body above the report |
 | `pm-worker` | `blocked` | Could not complete autonomously — reason above (e.g. branch protection change requires user confirmation) |
 | `pm-worker` | `exhaustion` | Token budget low — partial work applied, replacement needed |

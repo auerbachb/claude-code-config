@@ -168,7 +168,7 @@ fi
 
 echo
 # #1654: content alone cannot distinguish a comment header from rendered help.
-for script in ac-checkboxes.sh dismiss-stale-bot-changes.sh escalate-review.sh local-review.sh merge-gate.sh pr-state.sh review-substance.sh; do
+for script in dismiss-stale-bot-changes.sh escalate-review.sh local-review.sh merge-gate.sh pr-state.sh review-substance.sh; do
   run_help ".claude/scripts/$script"
   check "$script stripped help exits successfully" "$RC" "0"
   if grep -q '^#' "$OUT"; then

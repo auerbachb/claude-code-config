@@ -9,7 +9,7 @@
 #   1. chip-launching.md defines the shared merge-authority contract: the verbatim
 #      bullet, the never-ask-for-approval rule, and the human-in-chat-only opt-out.
 #   2. Each canonical emitter SKILL.md carries the merge-authority bullet, naming
-#      full /wrap, the merge gate, and AC verification.
+#      full /wrap and the merge gate.
 #   3. CLAUDE.md's opt-out clause is scoped to a human message in chat.
 #   4. No skill/reference template carries approval-flavored merge wording.
 #
@@ -37,7 +37,7 @@ CANONICAL_EMITTERS=(pm start-issue issue-maker wave)
 # character. Kept here as the lint's single source of truth; the prose copy lives
 # in chip-launching.md "Merge-authority line". Compared with grep -F, so a
 # reworded or truncated variant fails rather than passing on a prefix match.
-CANONICAL_BULLET='- Merging is automatic and yours to do: once the merge gate passes and every Test Plan / AC checkbox verifies, run the full `/wrap` yourself to squash-merge — no approval pause, no pre-merge message (`CLAUDE.md` "PR MERGE AUTHORIZATION")'
+CANONICAL_BULLET='- Merging is automatic and yours to do: once the merge gate passes, run the full `/wrap` yourself to squash-merge — no approval pause, no pre-merge message (`CLAUDE.md` "PR MERGE AUTHORIZATION")'
 
 # Mirrored restatements of the opt-out — each must scope it to a human in chat.
 OPT_OUT_MIRRORS=(
@@ -118,7 +118,6 @@ for skill in "${CANONICAL_EMITTERS[@]}"; do
     require_pattern "$skill_file" 'Merge-authority line' "${skill} merge-authority contract reference"
     require_pattern "$skill_file" 'merges itself via full `/wrap`' "${skill} inherited auto-merge assertion"
     require_pattern "$skill_file" 'merge gate' "${skill} merge-gate reference"
-    require_pattern "$skill_file" 'every AC checkbox verifies' "${skill} AC-verification reference"
   else
     # Verbatim, not a prefix match — the whole point is that every emitter says
     # the same thing, so a reworded or truncated bullet must fail.

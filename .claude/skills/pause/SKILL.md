@@ -16,7 +16,7 @@ Land what can land. Park the rest at a deliberate boundary. Write a resume point
 
 Two outputs, in this order: an active wind-down that drives near-done PRs to merged, then a machine-readable marker and human-readable summary the companion `/pause-resume` reads when you sit back down.
 
-**This command never relaxes a gate.** `cr-merge-gate.md` Steps 1–1d, 1b and the Step 2 AC verification bind unchanged. The hard stops in `CLAUDE.md` "PR MERGE AUTHORIZATION" (human `CHANGES_REQUESTED` on HEAD, failing/incomplete CI, unresolved threads, unchecked AC, protection-modifying bypass) are hard stops here. The window never makes a borderline PR eligible; it only decides how long to wait on already-eligible ones.
+**This command never relaxes a gate.** `cr-merge-gate.md` Steps 1–1d, 1b bind unchanged. The hard stops in `CLAUDE.md` "PR MERGE AUTHORIZATION" (human `CHANGES_REQUESTED` on HEAD, failing/incomplete CI, unresolved threads, protection-modifying bypass) are hard stops here. The window never makes a borderline PR eligible; it only decides how long to wait on already-eligible ones.
 
 **One parameter: the runway, `/pause [N]`.** `/pause 5` gives a five-minute
 runway, `/pause 0` stops immediately, and plain `/pause` uses the fifteen-minute
@@ -58,7 +58,6 @@ resolve_script() {
 SESSION_STATE_SH=$(resolve_script session-state.sh)     || SESSION_STATE_SH=""
 HANDOFF_STATE_SH=$(resolve_script handoff-state.sh)     || HANDOFF_STATE_SH=""
 MERGE_GATE_SH=$(resolve_script merge-gate.sh)           || MERGE_GATE_SH=""
-AC_CHECKBOXES_SH=$(resolve_script ac-checkboxes.sh)     || AC_CHECKBOXES_SH=""
 PR_STATE_SH=$(resolve_script pr-state.sh)               || PR_STATE_SH=""
 LOCAL_REVIEW_SH=$(resolve_script local-review.sh)       || LOCAL_REVIEW_SH=""
 CLEAN_BEHIND_SH=$(resolve_script clean-behind-check.sh) || CLEAN_BEHIND_SH=""
@@ -507,9 +506,6 @@ Every in-flight unit gets exactly one of `land` | `park`, stated with its reason
 
 ```
 land  ←  merge-gate.sh exits 0 (gate MET on current HEAD)
-      ←  OR the ONLY outstanding blocker is unchecked Test Plan boxes that
-          verify mechanically against code already pushed on current HEAD
-          (AC checkboxes only, no code change needed)
 
 park  ←  everything else
 ```
@@ -520,7 +516,6 @@ park  ←  everything else
 - any unresolved review thread
 - human `CHANGES_REQUESTED` on HEAD
 - `mergeable: CONFLICTING`
-- any AC box that needs a code change rather than a tick
 - any PR where `merge-gate.sh` is unresolved and cannot run
 
 Subagents are **never** `land` — they cannot be driven to a merge from outside. `--window 0` forces every unit to `park` before this step runs.

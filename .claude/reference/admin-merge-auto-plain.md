@@ -30,7 +30,7 @@ A degraded-context agent, or one following an injected instruction, cannot reach
 Everything before the shape gate is the existing `--print` pre-flight, unchanged:
 
 1. Authorship guard (#733) — `pr-authorship.sh`, fail-closed. `--auto-plain` never passes `--allow-nonauthor`.
-2. `merge-gate.sh` hard-blocker filter — steps over exactly two protection-mechanical blockers (the branch-protection `reviewDecision` note, and a `BEHIND` whose mechanical safety `clean-behind-check.sh` confirms). A normal helper exit 0 is accepted directly. If the helper exits 1 only because its bundled gate still includes the branch-protection `reviewDecision` note, `admin-merge.sh` accepts the JSON evidence only when the PR is `BEHIND`, mergeable, `file_overlap.count == 0`, all AC boxes are checked, and every residual blocker is that reviewDecision note. Every other helper error or blocker remains a refusal.
+2. `merge-gate.sh` hard-blocker filter — steps over exactly two protection-mechanical blockers (the branch-protection `reviewDecision` note, and a `BEHIND` whose mechanical safety `clean-behind-check.sh` confirms). A normal helper exit 0 is accepted directly. If the helper exits 1 only because its bundled gate still includes the branch-protection `reviewDecision` note, `admin-merge.sh` accepts the JSON evidence only when the PR is `BEHIND`, mergeable, `file_overlap.count == 0`, and every residual blocker is that reviewDecision note. Every other helper error or blocker remains a refusal.
 3. Solo-owner heuristic.
 4. Branch-protection read → `BYPASS_MODE`.
 

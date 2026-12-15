@@ -37,7 +37,7 @@ If this thread has no `## Active Work` table, bootstrap one (`/pm` Step 3.2's sc
   - Run the read-only claim check for **each** listed issue before `/subagent` sizes or decomposes it. Skip a live foreign or unreadable claim. Step 6.0 rechecks and acquires each eligible pipeline before Phase A; it does not replace this earlier check. Tracking parents remain unclaimed.
 - Do NOT work on main — each pipeline works in its own worktree
 - Do NOT modify .env files
-- Merging is automatic and yours to do: once the merge gate passes and every Test Plan / AC checkbox verifies, run the full `/wrap` yourself to squash-merge — no approval pause, no pre-merge message (`CLAUDE.md` "PR MERGE AUTHORIZATION")
+- Merging is automatic and yours to do: once the merge gate passes, run the full `/wrap` yourself to squash-merge — no approval pause, no pre-merge message (`CLAUDE.md` "PR MERGE AUTHORIZATION")
 ```
 
 The merge-authority bullet is the shared contract from `chip-launching.md` "Merge-authority line" — reproduce it **verbatim**, never softened into an approval request. The claim bullet is **Form A** of that file's "Claim line" — the launched handoff runs the read-only checks, then `/subagent` Step 6.0 acquires each eligible claim. Both are written out here as literal text rather than cited, for the same reason that file gives: a generated hand-off may land in a repo where `chip-launching.md` does not resolve, and a rule that lives only in prose never reaches the prompt. The only local addition is the **nested sub-bullet** scoping the claim to each issue in the list — kept off the canonical line on purpose, because `skill-portability-lint.sh` compares that whole line byte-for-byte and an appended clause fails it.

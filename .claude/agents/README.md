@@ -44,7 +44,7 @@ Agent definitions use `{{PLACEHOLDER}}` markers for runtime context that the par
 |-------|-------|---------|-------------------|-------------|---------------|
 | `phase-a-fixer` | A | Fix findings, resolve merge conflicts, push, write handoff | Full access | Yes | `haiku` |
 | `phase-b-reviewer` | B | Poll reviews, fix findings, update handoff | Full access | Yes | `haiku` |
-| `phase-c-merger` | C | Verify merge gate and AC, then run `/wrap` when authorized | Read-only + Bash (for `gh`/git) | No — stays restricted by decision | `haiku` |
+| `phase-c-merger` | C | Verify the merge gate, then run `/wrap` when authorized | Read-only + Bash (for `gh`/git) | No — stays restricted by decision | `haiku` |
 | `pm-worker` | — | Issue management, repo bootstrap | Full access | Yes | `haiku` |
 | `researcher` | — | Read-only exploration, audit, investigation — produces a findings report | Read, Glob, Grep, Bash (read-only `gh`/`git`/`cat`/`find`/etc.) | No — read-only by design | `haiku` |
 | `silent-failure-hunter` | — | Hunt silent failures in Bash scripts and shell tooling: swallowed exit codes, fabricated sentinels, `|| true` guard no-ops, and missing error propagation | Read, Glob, Grep, Bash | No — read-only by design | `haiku` |

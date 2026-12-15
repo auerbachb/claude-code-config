@@ -15,8 +15,6 @@ Each entry in `BOOTSTRAP_FILES` is `"relative-path|file-mode"` (e.g. `".claude/s
 | Path | Mode | Purpose |
 |------|------|---------|
 | `.github/workflows/cr-plan-on-issue.yml` | 644 | Posts `@coderabbitai plan` when an issue is opened |
-| `.github/workflows/ac-gate.yml` | 644 | CI gate that rejects PRs with unchecked AC boxes |
-| `.claude/scripts/ac-gate.sh` | 644 | Logic for the AC gate (called by the workflow) |
 | `.claude/scripts/pr-issue-ref.sh` | 755 | Extracts linked issue numbers from PR bodies; must be executable because callers test `[[ -x ]]` |
 | `.github/workflows/pr-claim-check.yml` | 644 | Non-required PR claim check (issue #2288); passes with a notice only while the checker or `issue-claim.sh` is not yet on the base branch — including the PR that installs them, because the workflow checks out the base SHA |
 | `.claude/scripts/pr-claim-check.sh` | 644 | Compares a PR's `claim-holder` line with each linked issue's winning claim (called by the workflow with `--report`; reads claims with `issue-claim.sh --check --no-viewer`) |

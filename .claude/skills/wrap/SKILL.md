@@ -17,13 +17,13 @@ Wrap up the current PR and session. This is the "we're done here" command that h
 - Use **/wrap** at end-of-session. Handles merge + root-main sync + follow-up detection + lessons.
 - Use **/merge** for a quick mid-session merge when you'll keep working. Skips follow-up detection and lessons.
 - /wrap includes everything /merge does, plus follow-ups and lessons. Don't run both.
-- Phase C invokes this skill after gate and AC verification; keep merge, main-sync, follow-up, and cleanup behavior here so Phase C and `/wrap` cannot drift.
+- Phase C invokes this skill after gate verification; keep merge, main-sync, follow-up, and cleanup behavior here so Phase C and `/wrap` cannot drift.
 - **Target PR:** `/wrap` operates on the PR resolved in Step 1.1. Pass an explicit reference (`/wrap <URL>`, `/wrap #N`, `/wrap N`) to wrap a PR that is **not** on the current branch — common in orchestration threads that ran `/fixpr <URL>` against another worktree. With no argument, Step 1.1's cascade infers the PR.
-- **Callers of the `/wrap #N` form:** Phase C (`phase-c-merger`), `/pr-monitor-and-manage` (merge-ready fleet PRs), and **`/pm`'s one-shot forgotten-PR triage** (issue #657) all merge an already-open PR by dispatching this workflow rather than reimplementing merge logic — the merge gate, AC verification, and squash-merge live here so every caller stays consistent.
+- **Callers of the `/wrap #N` form:** Phase C (`phase-c-merger`), `/pr-monitor-and-manage` (merge-ready fleet PRs), and **`/pm`'s one-shot forgotten-PR triage** (issue #657) all merge an already-open PR by dispatching this workflow rather than reimplementing merge logic — the merge gate and squash-merge live here so every caller stays consistent.
 
 ## Execution Model
 
-`/wrap` is a set-and-forget command. Once invoked, it runs all 4 phases end-to-end without mid-run confirmation prompts. It stops early only for explicit stop conditions (for example: no PR on current branch, **human** change requests on HEAD, recovery iteration cap, failed merge gate after recovery, **`/fixpr` delegation failure**, AC verification failure).
+`/wrap` is a set-and-forget command. Once invoked, it runs all 4 phases end-to-end without mid-run confirmation prompts. It stops early only for explicit stop conditions (for example: no PR on current branch, **human** change requests on HEAD, recovery iteration cap, failed merge gate after recovery, **`/fixpr` delegation failure**). Test Plan checkboxes never stop a merge (`cr-merge-gate.md` Step 2).
 
 > **Always:** Execute all phases end-to-end; proceed immediately between phases when no blocker exists.
 > **Ask first:** Never — all phases are autonomous once /wrap is invoked.
@@ -44,13 +44,12 @@ Autonomy does not mean filing blind: every candidate goes through the body-aware
 | Phase 1 complete (findings scan finished — may have flagged bot findings) | Begin Phase 2 recovery + merge | **Always do** |
 | Unresolved review threads detected (Phase 1 scan) | Record `WRAP_UNRESOLVED_THREADS`; proceed to Phase 2 Branch B, which auto-invokes `/fixpr` when threads are the sole gate blocker (issue #455) | **Auto-recover** |
 | Unresolved review threads only (Phase 2.1 — `merge-gate.sh` `missing` contains only `unresolved review thread(s)` entries) | Auto-invoke `/fixpr` (Branch B), then re-fetch HEAD + re-run `merge-gate.sh` | **Auto-recover** |
-| Phase 2 recovery loop exits cleanly (gate met, ready to merge) | AC check → squash merge → Phase 3 | **Always do** |
+| Phase 2 recovery loop exits cleanly (gate met, ready to merge) | Closing-link scope check → squash merge → Phase 3 | **Always do** |
 | Phase 3 per-PR follow-ups + full-session sweep processed | Begin Phase 4 | **Always do** |
 | Phase 4 lessons complete (or skipped as trivial) | Output final report | **Always do** |
 | Human `CHANGES_REQUESTED` on current HEAD (`human_changes_requested` non-empty in `merge-gate.sh` JSON) | Stop with reviewer names — **never** auto-dismiss | **Genuine block** |
 | Guardrail-tier PR without the owner's go-ahead (`review_tier.owner_go_ahead_check.met == false`) | Stop; ask the owner once via the human queue — **never** apply the `owner-go-ahead` label | **Genuine block** |
 | Recovery iteration cap or non-recoverable gate failure | Stop with full audit + last `missing` | **Stop and report** |
-| AC checkbox verification fails (Phase 2.2) | Stop and report | **Stop and report** |
 
 > **Anti-pattern:** If you find yourself composing "Should I proceed?" or presenting a confirmation button, the answer is always yes — execute immediately.
 
@@ -95,7 +94,6 @@ DISMISS=$(resolve_script dismiss-stale-bot-changes.sh || true)
 PR_STATE_SH=$(resolve_script pr-state.sh || true)
 MERGE_GATE_SH=$(resolve_script merge-gate.sh || true)
 RECOVERY_EVIDENCE_SH=$(resolve_script recovery-evidence.sh || true)
-AC_CHECKBOXES_SH=$(resolve_script ac-checkboxes.sh || true)
 WRAP_AUDIT_STATE_SH=$(resolve_script session-state.sh || true)
 CI_STATUS_SH=$(resolve_script ci-status.sh || true)
 RELEASE_DECIDE=$(resolve_script release-decide.sh || true)
@@ -119,7 +117,6 @@ CR_HOURLY_SH=$(resolve_script cr-review-hourly.sh || true)
 [[ -n "$PR_STATE_SH" ]] || { echo "ERROR: pr-state.sh not found (checked all three paths) — wrap PR state unavailable" >&2; exit 1; }
 [[ -n "$MERGE_GATE_SH" ]] || { echo "ERROR: merge-gate.sh not found (checked all three paths) — wrap merge gate unavailable" >&2; exit 1; }
 [[ -n "$RECOVERY_EVIDENCE_SH" ]] || { echo "ERROR: recovery-evidence.sh not found (checked all three paths) — recovery capture unavailable; no gate accepted" >&2; exit 1; }
-[[ -n "$AC_CHECKBOXES_SH" ]] || { echo "ERROR: ac-checkboxes.sh not found (checked all three paths) — acceptance verification unavailable" >&2; exit 1; }
 [[ -n "$CI_STATUS_SH" ]] || { echo "ERROR: ci-status.sh not found (checked all three paths) — CI diagnosis unavailable" >&2; exit 1; }
 [[ -n "$PR_AUTHORSHIP_SH" ]] || { echo "ERROR: pr-authorship.sh not found (checked all three paths) — wrap authorship gate unavailable" >&2; exit 1; }
 ```
@@ -268,7 +265,7 @@ After each action, append to **`WRAP_RECOVERY_AUDIT`**: cycle number, blocker su
 
 `<WRAP_GATE_CAPTURE_ID>` and `<GATE_RC>` are the values the latest capture below printed. Pass the **complete** `WRAP_RECOVERY_AUDIT`, one `--audit-line` per line in order (none while it is still empty); single-quote each line, writing a `'` inside it as `'\''`. The helper runs `recovery-evidence.sh check`, writes the audit into the capture, runs `record`, then one `session-state.sh --repo <PR_OWNER>/<PR_NAME>` write of `recovery_audit` and, for a failure, `recovery_failures["<capture id>"]`. Only after that write succeeds does it print `GATE_CLASS=`, `GATE_JSON=` (the complete classified `last_gate`, compact) and `WRAP_GATE_CAPTURE=` (the raw capture directory). Record those values; a later block that reads `GATE_JSON` gets the printed value typed in. Exit `0` only for `valid_pass`, `valid_blocked` or `not_open`; any other class, and any check/record/storage fault, exits `1` with the raw capture named on stderr — recovery stops. A missing or foreign `--capture-id` exits non-zero and saves nothing.
 
-Capture every gate execution with this block, including the merge-ready shortcut. Then execute the audit block above **before any routing or early exit**. A malformed/empty/error result is recorded and stops recovery; it can never reach AC/merge merely because a prior `GATE_JSON` was valid. Full raw captures and failure indexes survive later clean snapshots; retrieval/lifecycle: `recovery-evidence.md`.
+Capture every gate execution with this block, including the merge-ready shortcut. Then execute the audit block above **before any routing or early exit**. A malformed/empty/error result is recorded and stops recovery; it can never reach the merge merely because a prior `GATE_JSON` was valid. Full raw captures and failure indexes survive later clean snapshots; retrieval/lifecycle: `recovery-evidence.md`.
 
 <!-- test-anchor: wrap-capture-gate -->
 ```bash
@@ -332,7 +329,9 @@ Check `WRAP_STOP` right after the block: `1` (exit 5) is a **genuine block** —
 
 **Re-entry from Step 2.4 (issue #1425).** Resume this loop after a rebase using [the same counter and cap](references/wrap-merge-gate-recovery.md#re-entry-from-step-24).
 
-### Step 2.2: Verify acceptance criteria
+### Step 2.2: Verify closing-link scope
+
+Test Plan checkboxes are not checked here or anywhere else before merge (`cr-merge-gate.md` Step 2).
 
 Verify the full issue scope for every native closing link before merging.
 GitHub can close linked issues itself at merge. If scope is partial, ambiguous
@@ -349,20 +348,10 @@ case, with an optional colon, count in those texts whether they use `#N`,
 Ledger exit `10` or admin-merge exit `9`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing).
 
 ```bash
-AC_VERIFIED_HEAD=$(printf '%s' "$GATE_JSON" | jq -er '.head_sha | select(type == "string" and test("^[0-9a-f]{40}$"))') || exit 4
-ITEMS=$("$AC_CHECKBOXES_SH" "$PR_NUM" --extract)
-AC_EXIT=$?
+VERIFIED_HEAD=$(printf '%s' "$GATE_JSON" | jq -er '.head_sha | select(type == "string" and test("^[0-9a-f]{40}$"))') || exit 4
 ```
 
-For each item with `checked == false`: read the criterion, read relevant source files, confirm the criterion is satisfied. Tick passing items:
-
-```bash
-"$AC_CHECKBOXES_SH" "$PR_NUM" --tick "0,2,3"
-# Or:
-"$AC_CHECKBOXES_SH" "$PR_NUM" --all-pass
-```
-
-Exit codes: `0` OK; `1` no Test Plan section — stop; `3` PR not found — stop; `2`/`4` script/gh error — stop. If any item fails verification, do NOT tick it — stop and report. Do NOT merge with unchecked boxes.
+`VERIFIED_HEAD` pins the merge to the commit the gate passed on.
 
 ### Step 2.3: Pre-merge safety & CI (handled by Step 2.1)
 
@@ -402,12 +391,12 @@ MERGE_STATE=$(printf '%s' "$GATE_JSON" | jq -r '.merge_state // empty')
 
 `printf '%s'`, never `echo` — zsh's builtin corrupts the JSON payload (issue #574).
 
-- **`CLEAN`** (override not applied) → resolve the ledger helper, then run `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$AC_VERIFIED_HEAD"`. It clears unused override evidence and runs a head-pinned squash under the same lock. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Ledger exit `10`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
-- **No-review override** (issue #1899) → after AC verification, run `wrap-capture-gate` and `wrap-persist-recovery-audit` again. Use the new full `GATE_JSON` only when the refreshed classification is `valid_pass`, the override still applies, and its refreshed `merge_state` still passes this same test (`CLEAN`, or `UNSTABLE` with nonempty `excluded_reviewer_checks`). Otherwise re-enter Step 2.1. An override on `BEHIND` never uses the admin path. Use /fixpr and return to Step 2.1 for the new HEAD.
+- **`CLEAN`** (override not applied) → resolve the ledger helper, then run `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$VERIFIED_HEAD"`. It clears unused override evidence and runs a head-pinned squash under the same lock. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Ledger exit `10`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
+- **No-review override** (issue #1899) → after Step 2.2, run `wrap-capture-gate` and `wrap-persist-recovery-audit` again. Use the new full `GATE_JSON` only when the refreshed classification is `valid_pass`, the override still applies, and its refreshed `merge_state` still passes this same test (`CLEAN`, or `UNSTABLE` with nonempty `excluded_reviewer_checks`). Otherwise re-enter Step 2.1. An override on `BEHIND` never uses the admin path. Use /fixpr and return to Step 2.1 for the new HEAD.
 - **`BEHIND`** → the clean-`BEHIND` path below. A plain squash is **rejected** here by `required_status_checks.strict`.
 - **Anything else** → **not merge-ready** per `cr-merge-gate.md` Step 1d — stop with the state and the last `missing[]`. Never merge on an unenumerated state: `BLOCKED` and `UNSTABLE` add no `missing[]` entry, so a gate exit `0` does not by itself clear them.
 
-For an eligible override, execute the following as one Bash call after the fresh gate and audit. Use the complete refreshed gate and retain `AC_VERIFIED_HEAD` from Step 2.2. If they name different commits, rerun acceptance verification before any merge attempt.
+For an eligible override, execute the following as one Bash call after the fresh gate and audit. Use the complete refreshed gate and retain `VERIFIED_HEAD` from Step 2.2. If they name different commits, rerun the gate before any merge attempt.
 
 <!-- test-anchor: wrap-no-review-override-merge -->
 ```bash
@@ -415,8 +404,8 @@ wrap_merge_with_override() {
   local ledger head
   ledger=$(resolve_script unreviewed-merge-ledger.sh) || return 5
   head=$(printf '%s' "$GATE_JSON" | jq -er '.head_sha | select(type == "string" and test("^[0-9a-f]{40}$"))') || return 4
-  if [[ "$head" != "${AC_VERIFIED_HEAD:-}" ]]; then
-    echo "WARN: HEAD moved since acceptance verification; rerun the gate and verify the new HEAD" >&2
+  if [[ "$head" != "${VERIFIED_HEAD:-}" ]]; then
+    echo "WARN: HEAD moved since the gate passed; rerun the gate on the new HEAD" >&2
     return 4
   fi
   printf '%s' "$GATE_JSON" | "$ledger" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --gate-json -
@@ -445,15 +434,13 @@ Then run `"$CLEAN_BEHIND_SH" "$PR_NUM"` and branch on its exit code:
 
 | Exit | Action |
 |------|--------|
-| `0` (`safe_to_offer: true`) | Run `"$ADMIN_MERGE_SH" "$PR_NUM" --auto-plain --ac-verified --defer-bookkeeping`. On its exit `0` the PR is **already merged** — relay the `AUTO_PLAIN_MERGED` evidence block and continue to the post-merge actions below. No `AskUserQuestion`: the plain shape modifies no branch protection, so it needs no user turn. |
+| `0` (`safe_to_offer: true`) | Run `"$ADMIN_MERGE_SH" "$PR_NUM" --auto-plain --defer-bookkeeping`. On its exit `0` the PR is **already merged** — relay the `AUTO_PLAIN_MERGED` evidence block and continue to the post-merge actions below. No `AskUserQuestion`: the plain shape modifies no branch protection, so it needs no user turn. |
 | `1` (`safe_to_offer: false`) | Not clean — surface `reasons_not_safe`, then take the `/fixpr` non-clean `BEHIND` path (rebase + force-push, `fixpr/SKILL.md` Step 6) and **re-enter Step 2.1** (below). |
 | `2` / `3` / `4` | Tooling or usage failure — **stop** and surface stderr. Never merge on an indeterminate answer. |
 
 `admin-merge.sh`'s own exits after a clean probe: `8` → the shape needs a protection change, or an auto attempt already ran — **offer `/admin-merge <PR>`** and surface the printed command, never auto-run it. `1` → recheck the gate and classify the refusal per [Re-entry from Step 2.4](references/wrap-merge-gate-recovery.md#re-entry-from-step-24). Stop on a hard blocker. Only rebase for verified branch sync. `9` → Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Any other exit → stop and surface stderr.
 
-Both rebase fall-throughs **re-enter Step 2.1**. Follow [Re-entry from Step 2.4](references/wrap-merge-gate-recovery.md#re-entry-from-step-24) for the shared iteration cap and fresh AC verification.
-
-`--ac-verified` is justified because **Step 2.2 already ran unconditionally** — every Test Plan checkbox was verified against the source at this SHA on both paths. `clean-behind-check.sh` counts unchecked boxes as `reasons_not_safe`, so running it before Step 2.2 would report exit `1` for bookkeeping rather than for a real blocker.
+Both rebase fall-throughs **re-enter Step 2.1**. Follow [Re-entry from Step 2.4](references/wrap-merge-gate-recovery.md#re-entry-from-step-24) for the shared iteration cap.
 
 **Override recorder (issue #1899).** Once GitHub confirms the merge, run this boundary before issue reconciliation. Use the saved snapshot, even if the merge and recovery are in different sessions.
 
@@ -513,7 +500,7 @@ wrap_post_merge_bookkeeping
 
 The estimate and claim boundary is warning-only after a confirmed merge and successful completion assessment. For a verified single-issue close, intentionally retained scope, or a delivery with no issue, call the same function with the corresponding flags from the reference. Reuse those exact flags on this run’s Phase 3 entry. It never authorizes a merge or changes historical estimate rows. A closed-unmerged or unreadable PR does no merged bookkeeping.
 
-**Record explicit telemetry correlation after the merge gate and AC verification.** This optional metadata-only helper is described in `.claude/reference/spend-telemetry-pipeline.md`. Pass `--gate-passed` only after Steps 2.1 and 2.2 succeed, with the full `head_sha` and structured result from that successful `GATE_JSON` (`met:true`). An already-merged or special-path run without that passing result remains unverified telemetry. Pass a session ID only when supplied by the runtime; never infer one. A merge alone is not verified completion. Failures are non-blocking.
+**Record explicit telemetry correlation after the merge gate.** This optional metadata-only helper is described in `.claude/reference/spend-telemetry-pipeline.md`. Pass `--gate-passed` only after Steps 2.1 and 2.2 succeed, with the full `head_sha` and structured result from that successful `GATE_JSON` (`met:true`). An already-merged or special-path run without that passing result remains unverified telemetry. Pass a session ID only when supplied by the runtime; never infer one. A merge alone is not verified completion. Failures are non-blocking.
 
 ```bash
 if [[ -n "$SPEND_TELEMETRY_LINK" && -n "$MERGED_ISSUES" ]]; then
@@ -838,7 +825,6 @@ Build the repo-qualified set of issues/PRs touched this session — scoped sessi
 
 - **Status accuracy** — issue still open but its work merged? PR merged but linked issue not auto-closed?
 - **Linkage** — PR missing `Closes #N` for work that clearly resolves an issue?
-- **AC checkbox truthfulness** — Test Plan boxes checked that the code does not actually satisfy?
 
 #### Step 3.10a: Category 5a — Churn hotspots (issue #755)
 
@@ -1169,7 +1155,6 @@ Print a **single short line** naming the reason. Under `--verbose`, also append 
 - **`mergeable == CONFLICTING`** → `Merge blocked: merge conflicts — run /merge-conflict.`
 - **Human `CHANGES_REQUESTED` on HEAD** → `Merge blocked: changes requested by {login(s)}.`
 - **Owner go-ahead missing (guardrail tier)** → `Merge blocked: waiting for the owner's go-ahead — apply the owner-go-ahead label after reviewing.`
-- **AC checkbox verification failure (Step 2.2)** → `Merge blocked: AC item "{text}" not yet satisfied — fix the code first.`
 - **`/fixpr` delegation failure (Step 2.1 Branch B)** → `Merge blocked: /fixpr could not resolve {blocker} — {FIXPR_WRAP_STATUS}.`
 - **No PR found** → the Step 1.1f message verbatim.
 

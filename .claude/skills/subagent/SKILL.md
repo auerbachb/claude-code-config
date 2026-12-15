@@ -54,7 +54,7 @@ THREAD_BOUNDARY=$(resolve_script thread-boundary.sh || true)
 
 **Orchestration thread (issue #2605).** `/subagent` is exempt from the idle close hint and the fresh-thread advisory. When both the script and `CLAUDE_SESSION_ID` are set, run `"$THREAD_BOUNDARY" note-orchestration --session "$CLAUDE_SESSION_ID"` now. A missing script or session id is a skip with no warning. Do not print either line.
 
-`handoff-state.sh` (Step 8), `ac-checkboxes.sh`, `escalate-review.sh`, and `local-review.sh` are resolved by the phase agents themselves, inside the spawn prompts — the RESOLVE block inserted with SAFETY/MINDSET/SKILLS carries the same candidate order to them. Read reference docs (`chip-launching.md`, `subagent-phase-guardrails.md`, `issue-claim.md`, `merge-sequencing.md`) through the matching `.claude/reference/` order.
+`handoff-state.sh` (Step 8), `escalate-review.sh`, and `local-review.sh` are resolved by the phase agents themselves, inside the spawn prompts — the RESOLVE block inserted with SAFETY/MINDSET/SKILLS carries the same candidate order to them. Read reference docs (`chip-launching.md`, `subagent-phase-guardrails.md`, `issue-claim.md`, `merge-sequencing.md`) through the matching `.claude/reference/` order.
 
 **When something does not resolve, say so in one line; never skip the contract silently.**
 
@@ -2799,43 +2799,10 @@ Issue #{ISSUE_NUMBER} is claimed with holder `{CLAIM_HOLDER}`. Hand `/wrap` this
    - CR-only: 1 explicit CR APPROVED review on the current HEAD SHA.
    - BugBot: 1 clean BugBot pass on the current HEAD SHA.
    - Greptile: severity gate satisfied.
-3. Extract Test Plan checkboxes via the shared helper, branching on the exit code. Exit `1` ("no Test Plan") is a **blocking** outcome — every PR must include a Test Plan section (per CLAUDE.md):
-   ```bash
-   # Resolve ac-checkboxes.sh per RESOLVE — this repo may carry no .claude/ directory.
-   AC_CHECKBOXES=""
-   for c in "${HOME:+$HOME/.claude/skills-worktree/.claude/scripts/ac-checkboxes.sh}" \
-            "${HOME:+$HOME/.claude/scripts/ac-checkboxes.sh}" \
-            ".claude/scripts/ac-checkboxes.sh"; do
-     [[ -x "$c" ]] && { AC_CHECKBOXES="$c"; break; }
-   done
-   if [[ -z "$AC_CHECKBOXES" ]]; then
-     echo "ERROR: ac-checkboxes.sh not found (checked all three paths) — AC verification unavailable" >&2
-     OUTCOME=blocked; MSG="ac-checkboxes.sh not found — cannot verify Test Plan"
-   elif ITEMS=$("$AC_CHECKBOXES" {PR_NUMBER} --extract); then
-     : # $ITEMS is a JSON array of {index, checked, text}
-   else
-     rc=$?
-     case "$rc" in
-       1) OUTCOME=blocked; MSG="No Test Plan section in PR body — required per CLAUDE.md" ;;
-       3) OUTCOME=blocked; MSG="PR not found" ;;
-       *) OUTCOME=blocked; MSG="ac-checkboxes.sh failed (exit $rc)" ;;
-     esac
-   fi
-   ```
-
-   An unresolvable helper is a **block**, never a pass: Step 2 of the merge gate exists to prove every box against the code, and a verification that could not run must never read as one that succeeded.
-4. If `OUTCOME=blocked` was set in step 3, skip steps 5–9 and go straight to step 10 (exit report) with `OUTCOME: blocked` and the captured `$MSG`.
-5. For each item in `$ITEMS` with `checked == false`, read the relevant source file(s) and verify the criterion is met.
-6. Tick passing items by index (or `--all-pass` if every unchecked item passed):
-   ```bash
-   "$AC_CHECKBOXES" {PR_NUMBER} --tick "0,2,3"
-   # or
-   "$AC_CHECKBOXES" {PR_NUMBER} --all-pass
-   ```
-7. If any item fails verification, do NOT tick it — set `OUTCOME: blocked` and list the failing items in the exit report.
-8. Check ALL CI check-runs pass. If any fail, set `OUTCOME: blocked`.
-9. If steps 1–8 pass, read `.claude/skills/wrap/SKILL.md` and execute it exactly from the current PR branch. Do not duplicate `/wrap` merge, main-sync, follow-up, or stale-cleanup logic in this prompt.
-10. Print Structured Exit Report:
+3. Do not read, verify or tick Test Plan checkboxes — they are not a merge step (`cr-merge-gate.md` Step 2).
+4. Check ALL CI check-runs pass. If any fail, set `OUTCOME: blocked`.
+5. If steps 1–4 pass, read `.claude/skills/wrap/SKILL.md` and execute it exactly from the current PR branch. Do not duplicate `/wrap` merge, main-sync, follow-up, or stale-cleanup logic in this prompt.
+6. Print Structured Exit Report:
    ```
    EXIT_REPORT
    PHASE_COMPLETE: C
@@ -2847,7 +2814,7 @@ Issue #{ISSUE_NUMBER} is claimed with holder `{CLAIM_HOLDER}`. Hand `/wrap` this
    NEXT_PHASE: none
    HANDOFF_FILE: ~/.claude/handoffs/{owner}/{repo}/pr-{PR_NUMBER}-handoff.json  # resolve with: handoff-state.sh --owner-repo owner/repo --path {PR_NUMBER}
    ```
-11. EXIT immediately.
+7. EXIT immediately.
 ```
 
 **Phase C Agent tool call parameters:**
@@ -2923,7 +2890,7 @@ fi
    - A child that ends `blocked` leaves the parent open with its box unticked. That is the correct resting state — the parent is what makes the unfinished slice findable. Do not delete the split record while the parent stays open.
 5. **Report to user** with timestamp.
 
-## Step 10: Auto-merge via Phase C (gate + AC required)
+## Step 10: Auto-merge via Phase C (gate required)
 
 When Phase B reports `merge_ready`, **launch Phase C within 60 seconds** — no approval pause (`CLAUDE.md` "PR MERGE AUTHORIZATION").
 
@@ -2956,7 +2923,6 @@ When all subagent PRs are either merged or blocked:
 
 ## Edge Cases
 
-- **Issue has no acceptance criteria:** Flag it: "Issue #N has no acceptance criteria — the subagent will implement based on the issue body but AC verification in Phase C will be skipped."
 - **CR CLI unavailable:** Subagents fall back to self-review (per cr-local-review.md timeout rules). This does not block Phase A — it just means less pre-push coverage.
 - **Subagent token exhaustion:** The parent detects this via the `exhaustion` outcome in the exit report and launches a replacement agent automatically (no user input needed).
 - **All reviewers down:** Subagent performs self-review. Self-review does NOT satisfy the merge gate. Parent reports the blocker to the user.

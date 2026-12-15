@@ -566,8 +566,8 @@ check_eq "false" "$(j .no_review_override.applied)" "#1932 greptile: broken eval
 echo "=== merge-site contracts: refresh the gate right before an override merge ==="
 SKILLS_DIR="$SCRIPT_DIR/../../skills"
 prose_has() { grep -qF "$2" "$1" && echo yes || echo no; }
-check_eq "yes" "$(prose_has "$SKILLS_DIR/merge/SKILL.md" 'First **re-run `merge-gate.sh` into the gate JSON** after AC verification')" \
-  "/merge re-runs merge-gate.sh after AC verification before an override merge"
+check_eq "yes" "$(prose_has "$SKILLS_DIR/merge/SKILL.md" 'First **re-run `merge-gate.sh` into the gate JSON** after Step 3')" \
+  "/merge re-runs merge-gate.sh after Step 3 before an override merge"
 check_eq "yes" "$(prose_has "$SKILLS_DIR/wrap/SKILL.md" 'its refreshed `merge_state` still passes this same test')" \
   "/wrap re-checks the allowed merge state on the refreshed gate"
 
@@ -583,7 +583,7 @@ export FAKE_NRO_STATE_PATH="$TMP/pr-state"
 printf '%s\n' OPEN >"$FAKE_NRO_STATE_PATH"
 run_wrap_fence() (
   export PATH="$BIN:$PATH"
-  PR_NUM=1 CURRENT_REPO=solo/repo GATE_JSON="${2:-}" AC_VERIFIED_HEAD="${3:-$HEAD_SHA}"
+  PR_NUM=1 CURRENT_REPO=solo/repo GATE_JSON="${2:-}" VERIFIED_HEAD="${3:-$HEAD_SHA}"
   resolve_script() { printf '%s\n' "$LEDGER_SUT"; }
   eval "$1"
   result=$?
@@ -595,8 +595,8 @@ run_wrap_fence "$MERGE_BLOCK" "$(j '{met,head_sha,no_review_override}')" >/dev/n
 check_eq "4" "$?" "a projected gate cannot authorize the merge"
 check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "invalid input leaves the PR open"
 run_wrap_fence "$MERGE_BLOCK" "$OUT" 1111111111111111111111111111111111111111 >/dev/null 2>"$TMP/snapshot.err"
-check_eq "4" "$?" "a new HEAD requires acceptance verification"
-check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "changed acceptance HEAD leaves the PR open"
+check_eq "4" "$?" "a new HEAD requires a fresh gate"
+check_eq "OPEN" "$(cat "$FAKE_NRO_STATE_PATH")" "changed HEAD leaves the PR open"
 for mismatch in '.pr_number=2' '.owner_repo="other/repo"'; do
   run_wrap_fence "$MERGE_BLOCK" "$(j "$mismatch")" >/dev/null 2>"$TMP/snapshot.err"
   check_eq "4" "$?" "same HEAD cannot authorize a different repository or PR"

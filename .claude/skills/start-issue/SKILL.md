@@ -351,7 +351,7 @@ Print a compact summary to the user. Per `chip-launching.md`, the content **insi
 - PR claim line: when you run `gh pr create` (or open the PR through the REST API, `gh api repos/<owner>/<repo>/pulls`) for this issue, put the output of `pr-claim-line.sh <N> --holder "{CLAIM_HOLDER}"` on its own line of the PR body, resolving `pr-claim-line.sh` the same three-path way as `issue-claim.sh`. If one PR closes several issues, write one claim line only.
 - Do NOT work on main — use the worktree above
 - Do NOT modify .env files
-- Merging is automatic and yours to do: once the merge gate passes and every Test Plan / AC checkbox verifies, run the full `/wrap` yourself to squash-merge — no approval pause, no pre-merge message (`CLAUDE.md` "PR MERGE AUTHORIZATION")
+- Merging is automatic and yours to do: once the merge gate passes, run the full `/wrap` yourself to squash-merge — no approval pause, no pre-merge message (`CLAUDE.md` "PR MERGE AUTHORIZATION")
 
 ---
 Ready to code. Start with step 1 of the plan above. Run the dual-CLI local review per `cr-local-review.md`, fix all valid findings, and rerun until the required clean gate is reached before pushing.
@@ -384,7 +384,7 @@ Getting this wrong is not cosmetic: with Form A (or an unsubstituted placeholder
 
 ### Merge authority in the Constraints block
 
-The `### Constraints` section's merge-authority bullet is the shared contract from `chip-launching.md` "Merge-authority line" — reproduce it **verbatim**, the same way the model-guard preamble is copied unchanged. It asserts the default out loud so the launched thread never has to infer it from a rule file it may not have loaded: it merges itself via full `/wrap` once the gate passes and every AC verifies. Never soften it into an approval request; a PR that genuinely needs a hold is the user saying so in chat, never a line in a generated block.
+The `### Constraints` section's merge-authority bullet is the shared contract from `chip-launching.md` "Merge-authority line" — reproduce it **verbatim**, the same way the model-guard preamble is copied unchanged. It asserts the default out loud so the launched thread never has to infer it from a rule file it may not have loaded: it merges itself via full `/wrap` once the gate passes. Never soften it into an approval request; a PR that genuinely needs a hold is the user saying so in chat, never a line in a generated block.
 
 ### Model and effort recommendation
 

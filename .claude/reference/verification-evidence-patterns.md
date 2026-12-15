@@ -1,8 +1,7 @@
 # Verification Evidence Patterns
 
 On-demand reference for **evidence-before-claims** discipline in this repo's
-workflow. Phase A/B/C exit reports and the merge gate's AC verification
-(`cr-merge-gate.md` Step 2 via `ac-checkboxes.sh`) already require proof; this
+workflow. Phase A/B/C exit reports and the merge gate already require proof; this
 document distills the *judgment* — which command proves
 which claim — adapted from [obra/superpowers
 `verification-before-completion`](https://github.com/obra/superpowers/tree/main/skills/verification-before-completion)
@@ -45,7 +44,6 @@ Skip a step = the claim is unsupported.
 | Hook tests pass | `for f in .claude/hooks/tests/*.test.sh; do bash "$f"; done` + `python3 -m unittest discover -s tests -p 'test_*.py'` | Single test file only |
 | CI green on PR SHA | `bash .claude/scripts/ci-status.sh <PR>` or `merge-gate.sh` JSON with `ci_status.failing == 0` and `ci_status.in_progress == 0` on current HEAD | Last run before push |
 | Review gate met | `bash .claude/scripts/merge-gate.sh <PR>` exit 0 + quoted verdict JSON (omit `--reviewer` — auto-detects cr/bugbot/greptile path) | Stale APPROVED on old SHA |
-| AC checkboxes honest | `ac-checkboxes.sh --extract` matches reality; only `--tick` after verification | Ticking from intent |
 | Phase A/B complete | Exit report block per `exit-report-format.md` with command output | "Fixed the findings" |
 | PR merge-ready | `merge-gate.sh` exit 0 **and** zero unresolved threads **and** CI clean on HEAD | Local review only |
 | Skill conventions OK | `bash .claude/scripts/skill-conventions-audit.sh` exit 0 when the script is present on the branch (issue #417); else `rule-lint.sh` + frontmatter spot-check | Eyeballing frontmatter |
@@ -92,7 +90,6 @@ The existing acceptance and merge gates still apply.
 
 ## Where this applies in our skills
 
-- **Merge-gate Step 2 AC verification** (`ac-checkboxes.sh` call sites) — each AC item needs mapped evidence before `--tick` or `--all-pass`
 - **`/wrap`, `/merge`, `/go-on`** — `merge-gate.sh` + thread/CI proof on HEAD
 - **`/fixpr`** — zero failing checks means `ci-status` output, not assumption
 - **Phase A/B/C exit reports** — include command output snippets per `exit-report-format.md`

@@ -57,15 +57,15 @@ REMAINDER=$(printf '%s' "$GATE_JSON" | jq -c '
 
 That second bullet is what keeps `BEHIND` + a non-Branch-B blocker classified. `BEHIND` + *incomplete* CI is the common case: incomplete CI is explicitly not a Branch B trigger (Branch B needs CI **failing**), so without the `REMAINDER` rule that pair would match no branch at all, burn the iteration cap on "unclassified blocker", and stop instead of waiting for CI. With it, Branch D takes the wait, and the following iteration sees `BEHIND` alone and exits to Step 2.4.
 
-The gate never returns exit `0` for a `BEHIND` PR — the entry stays in `missing[]` — so without this clause a clean-`BEHIND` PR could never reach the merge step at all. The clean/non-clean decision belongs to Step 2.4: `clean-behind-check.sh` exit `0` → `admin-merge.sh --auto-plain --ac-verified` (no rebase, no protection change — issue #754); exit `1` → fall through to `/fixpr`'s non-clean `BEHIND` rebase path. Rebasing a *clean* `BEHIND` is the treadmill #754 exists to avoid, and it invalidates the bot approval that just satisfied the rest of the gate.
+The gate never returns exit `0` for a `BEHIND` PR — the entry stays in `missing[]` — so without this clause a clean-`BEHIND` PR could never reach the merge step at all. The clean/non-clean decision belongs to Step 2.4: `clean-behind-check.sh` exit `0` → `admin-merge.sh --auto-plain` (no rebase, no protection change — issue #754); exit `1` → fall through to `/fixpr`'s non-clean `BEHIND` rebase path. Rebasing a *clean* `BEHIND` is the treadmill #754 exists to avoid, and it invalidates the bot approval that just satisfied the rest of the gate.
 
-An empty `REMAINDER` is load-bearing: `merge-gate.sh` gives human `CHANGES_REQUESTED` and `CONFLICTING` their own `missing[]` entries, so neither can be present when the exit fires. AC verification must precede the probe — `clean-behind-check.sh` counts unchecked Test Plan boxes as `reasons_not_safe`, which is why the exit lands on Step 2.2 first.
+An empty `REMAINDER` is load-bearing: `merge-gate.sh` gives human `CHANGES_REQUESTED` and `CONFLICTING` their own `missing[]` entries, so neither can be present when the exit fires.
 
 ### Re-entry from Step 2.4
 
 After either helper exits `1`, read the refusal and refresh the gate. Stop on human change requests or other hard blockers. For a verified non-clean `BEHIND` requiring branch sync, follow `/fixpr` to rebase and guardedly force-push, then **return to the top of this loop**. They must never merge from Step 2.4 and never end `/wrap`: the rebase moves HEAD, so the bot approval that satisfied the gate no longer applies and CI restarts. Admin-merge exit `9` and ledger exit `10` are separate from the rebase paths. Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../../reference/issue-completion.md#verify-scope-before-closing).
 
-Re-entry reuses the **same** `i` counter and `WRAP_RECOVERY_MAX_ITERATIONS` cap — a rebase that lands `BEHIND` again cannot spin unbounded, and exhausting the cap stops with the last `missing` plus the full `WRAP_RECOVERY_AUDIT`. Record each re-entry in the audit with the pre- and post-rebase SHA. Because the path back to Step 2.4 runs through Step 2.2, AC is re-verified on the rebased SHA, which is what keeps `--ac-verified` truthful on the retry.
+Re-entry reuses the **same** `i` counter and `WRAP_RECOVERY_MAX_ITERATIONS` cap — a rebase that lands `BEHIND` again cannot spin unbounded, and exhausting the cap stops with the last `missing` plus the full `WRAP_RECOVERY_AUDIT`. Record each re-entry in the audit with the pre- and post-rebase SHA.
 
 ## Branch B — Delegate `/fixpr`
 
@@ -134,7 +134,7 @@ Like every branch here, Branch E matches on `REMAINDER`, so a `BEHIND` entry **a
 
 **Stop and suggest `/admin-merge <PR>`** — never tell the user to toggle `enforce_admins` in the GitHub UI, and never modify branch protection yourself. `/admin-merge` prints a user-runnable bypass command (gate is re-verified first). Record the suggestion in the audit.
 
-**A `BEHIND`-only `missing[]` is NOT this branch (issue #754):** that bypass changes no protection — Step 2.4's clean-`BEHIND` path auto-runs `admin-merge.sh <PR> --auto-plain --ac-verified` and the merge completes without a user turn. Only a protection-**modifying** bypass stops here. This excludes `BEHIND` as the *sole* blocker, never a `BEHIND` accompanying the protection note above.
+**A `BEHIND`-only `missing[]` is NOT this branch (issue #754):** that bypass changes no protection — Step 2.4's clean-`BEHIND` path auto-runs `admin-merge.sh <PR> --auto-plain` and the merge completes without a user turn. Only a protection-**modifying** bypass stops here. This excludes `BEHIND` as the *sole* blocker, never a `BEHIND` accompanying the protection note above.
 
 ## `merge_state == UNKNOWN`
 

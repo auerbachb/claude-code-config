@@ -210,7 +210,7 @@ PY
 fetch_plan() {
   # Single-shot lookup. Prints plan body (possibly empty) on stdout; prints
   # gh/filter error text to stderr and returns 4 on failure. gh output is
-  # staged to a temp file (the ac-checkboxes.sh pattern) so a gh/network
+  # staged to a temp file so a gh/network
   # failure surfaces on its own, without a knock-on parse error from the
   # filter reading a truncated stream. Keeps stderr separate from stdout so
   # incidental gh warnings never contaminate the plan body. Temp files live
