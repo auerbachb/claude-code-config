@@ -96,5 +96,22 @@ class EnvGuardBashTests(unittest.TestCase):
                 self.assertTrue(env_guard.bash_targets_env(command))
 
 
+class EnvGuardMessageTests(unittest.TestCase):
+    def test_bash_block_message_does_not_point_at_reading_secrets(self) -> None:
+        import io, json, contextlib, sys
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm .env"}})
+        stdin, stderr = io.StringIO(payload), io.StringIO()
+        old_stdin = sys.stdin
+        sys.stdin = stdin
+        try:
+            with contextlib.redirect_stderr(stderr):
+                code = env_guard.main()
+        finally:
+            sys.stdin = old_stdin
+        self.assertEqual(code, 2)
+        self.assertNotIn("use the Read tool", stderr.getvalue())
+        self.assertIn(".env.example", stderr.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

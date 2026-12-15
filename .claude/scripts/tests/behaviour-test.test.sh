@@ -191,8 +191,8 @@ est_sentence=$(bash "$COST" estimate)
 grep -F -q "$est_sentence" <<<"$help_out" && pass "help cost matches behaviour-cost estimate" || fail "help cost drifted from behaviour-cost estimate"
 
 est_json=$(bash "$COST" estimate --json)
-check_eq "default models are Opus then Fable" "claude-opus-5,claude-fable-5" "$(printf '%s' "$est_json" | jq -r '.models | join(",")')"
-check_eq "prices are dated" "2026-11-09" "$(printf '%s' "$est_json" | jq -r '.prices_verified')"
+check_eq "default models are Opus then Fable" "claude-opus-5-5,claude-fable-5-2" "$(printf '%s' "$est_json" | jq -r '.models | join(",")')"
+check_eq "prices are dated" "2026-12-15" "$(printf '%s' "$est_json" | jq -r '.prices_verified')"
 full_micro=$(printf '%s' "$est_json" | jq -r '.full_usd_micro')
 if [ "$full_micro" -gt 0 ]; then pass "seed estimate is non-zero"; else fail "seed estimate is zero"; fi
 only_sentence=$(bash "$RUNNER" --estimate-only)
@@ -322,6 +322,11 @@ grep -q 'CORPUS_MARKER_2595' "$TRANSPORT_BODIES" && pass "the request carries th
 assert_no_sentinel "transport environment has no sentinel" "$TRANSPORT_ENV" "$new_out" "$TMP/last.out" "$TMP/last.err"
 calls=$(wc -l < "$TRANSPORT_LOG" | tr -d ' ')
 check_eq "three trials for one scenario on one model" "3" "$calls"
+# Opus 5.5 and Fable 5.2 return a 400 on a forced tool_choice (`any` or `tool`).
+check_eq "decision requests use tool_choice auto" "auto" \
+  "$(jq -s -r '[.[] | select(.tools) | .tool_choice.type] | unique | join(",")' "$TRANSPORT_BODIES")"
+check_eq "decide tool is strict" "true" \
+  "$(jq -s -r '[.[] | select(.tools) | .tools[0].strict] | unique | join(",")' "$TRANSPORT_BODIES")"
 
 # --- report: failures grouped by rule, split marked -------------------------
 

@@ -19,6 +19,9 @@ trap cleanup EXIT
 
 # The script appends to $HOME/.claude/script-usage.log; point it at the sandbox.
 export HOME="$TMP/home"; mkdir -p "$HOME/.claude"
+# Hermetic: a cloud session exports these, which would send every stub CLI
+# through the sign-in path. Only the sign-in tests below set them.
+unset CODERABBIT_API_KEY CLAUDE_CODE_REMOTE
 LOGS="$TMP/logs"; mkdir -p "$LOGS"
 STUBS="$TMP/stubs"; mkdir -p "$STUBS"
 
@@ -494,6 +497,37 @@ check_eq 1 "$(printf '%s\n' "$RAW" | wc -l | tr -d ' ')" "json mode emits exactl
 if printf '%s' "$RAW" | jq -e 'has("ok") and has("failed_tests") and has("relevant_error") and has("log_path")' >/dev/null; then
   ok "contract carries all four required fields"
 else bad "contract is missing a required field"; fi
+
+# --------------------------------------------------------------------------
+# Cloud sign-in: in a cloud session with CODERABBIT_API_KEY set and the CLI signed
+# out, the key is stored once via `auth login --api-key`; signed in, or with no key, it is not.
+AUTHLOG="$TMP/cr-auth.log"
+CR_AUTH="$STUBS/coderabbit-auth"
+cat > "$CR_AUTH" <<STUB
+#!/usr/bin/env bash
+if [ "\$1" = auth ] && [ "\$2" = status ]; then
+  if [ -f "$TMP/cr-signed-in" ]; then echo '{"authenticated":true}'; else echo '{"authenticated":false}'; fi
+  exit 0
+fi
+if [ "\$1" = auth ] && [ "\$2" = login ]; then
+  echo "login \$3 \$4" >> "$AUTHLOG"
+  [ "\$3" = --api-key ] && [ "\$4" = stub-key ] || exit 1
+  touch "$TMP/cr-signed-in"; exit 0
+fi
+echo '{"type":"complete","status":"review_completed","findings":[]}'
+STUB
+chmod +x "$CR_AUTH"
+rm -f "$AUTHLOG" "$TMP/cr-signed-in"
+CLAUDE_CODE_REMOTE=true CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+check_eq "login --api-key stub-key" "$(cat "$AUTHLOG" 2>/dev/null)" "signed-out CLI with key in env signs in once"
+CLAUDE_CODE_REMOTE=true CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+check_eq 1 "$(wc -l < "$AUTHLOG" | tr -d ' ')" "signed-in CLI is not signed in again"
+rm -f "$AUTHLOG" "$TMP/cr-signed-in"
+env -u CODERABBIT_API_KEY CLAUDE_CODE_REMOTE=true "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+check_eq "" "$(cat "$AUTHLOG" 2>/dev/null)" "no key in env means no sign-in attempt"
+rm -f "$AUTHLOG" "$TMP/cr-signed-in"
+env -u CLAUDE_CODE_REMOTE CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
+check_eq "" "$(cat "$AUTHLOG" 2>/dev/null)" "outside a cloud session the key is never passed on a command line"
 
 # --------------------------------------------------------------------------
 echo "----"

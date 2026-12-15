@@ -26,7 +26,7 @@
 #   model-fleet.sh --help | -h
 #
 #   --top-tier          Print the top-tier model id (DEFAULT when no mode flag
-#                       is given), e.g. `claude-fable-5`.
+#                       is given), e.g. `claude-fable-5-2`.
 #   --top-tier-display  Print the top-tier human-facing name, e.g. `Fable 5`.
 #                       This is what belongs on a `**Model:**` chip line.
 #   --list              Print the ordered fleet, one `id<TAB>display` per line,

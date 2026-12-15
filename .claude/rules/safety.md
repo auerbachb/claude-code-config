@@ -4,6 +4,8 @@
 > **Ask first:** Never — these prohibitions are absolute apart from the exceptions written into the rules below.
 > **Never:** Violate the destructive-command, credential, network, PR-authorship, paid-review or quota prohibitions below. Apply only their explicit exceptions.
 
+Enforcement per prohibition (deny rule, hook, script gate or prose only): `.claude/reference/safety-enforcement.md`.
+
 ## Destructive Commands
 
 1. **NEVER delete, overwrite, move, or modify `.env` files** — anywhere, any repo.

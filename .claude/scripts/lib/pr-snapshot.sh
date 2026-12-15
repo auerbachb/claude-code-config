@@ -52,6 +52,9 @@
 _PS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=slow-read-cache.sh
 . "$_PS_LIB_DIR/slow-read-cache.sh" || return 1
+# REST-only sessions (GH_REST_ONLY=1, Issue #2816): page lists explicitly and
+# read HEAD over REST, since the proxy refuses GraphQL. Missing lib: gh as before.
+. "$_PS_LIB_DIR/gh-rest.sh" 2>/dev/null || gh_rest_only() { return 1; }
 
 _PS_ON=0
 _PS_REPO=""
@@ -94,6 +97,12 @@ _ps_valid() {
 # _ps_head_now -> prints the PR's current HEAD SHA (one GraphQL call).
 _ps_head_now() {
   local oid
+  if gh_rest_only; then
+    oid="$(gh api "repos/$_PS_REPO/pulls/$_PS_PR" --jq '.head.sha' 2>/dev/null)" || return 1
+    [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || return 1
+    printf '%s' "$oid"
+    return 0
+  fi
   oid="$(gh api graphql \
     -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){headRefOid}}}' \
     -f o="${_PS_REPO%%/*}" -f r="${_PS_REPO#*/}" -F n="$_PS_PR" \
@@ -134,7 +143,11 @@ pr_snap_list() {
     return 0
   fi
   started="$(date +%s)"
-  out="$(gh api --paginate "$endpoint")" || rc=$?
+  if gh_rest_only; then
+    out="$(gh_rest_paginate "$endpoint")" || rc=$?
+  else
+    out="$(gh api --paginate "$endpoint")" || rc=$?
+  fi
   if (( rc == 0 && _PS_ON == 1 )); then
     norm="$(printf '%s' "$out" | jq -sc 'if length > 0 and all(.[]; type == "array") then add else error("bad pages") end' 2>/dev/null)" \
       && pr_snap_put "$kind" "$norm" "$started" || true
