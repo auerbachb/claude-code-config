@@ -8,7 +8,7 @@ A cloud thread runs in a fresh clone on a harness-assigned branch. It has no `Mo
 
 | Laptop step | In a cloud thread |
 |---|---|
-| `Monitor` for polls; never chained `ScheduleWakeup` (`CLAUDE.md` #4, `scheduling-reliability.md`) | `subscribe_pr_activity` for PR reviews, CI and comments; `send_later` for a one-off check-in. The bgwork ceiling stands down. |
+| `Monitor` for polls; never chained `ScheduleWakeup` (`CLAUDE.md` #4, `scheduling-reliability.md`) | `subscribe_pr_activity` for PR reviews, CI and comments; `send_later` for a one-off check-in. The bgwork ceiling stands down unless this thread runs its own subagents. |
 | `subl` for the operator's files (`CLAUDE.md` #6) | Attach the file or link it in the reply. |
 | Dirty-main guard, `EnterWorktree`, `issue-N-*` branch (`CLAUDE.md` "Use a worktree", `main-hygiene.md`) | Work on the assigned branch. The PR still says `Closes #N`. |
 | Memory store `~/.claude/projects/*/memory/` | Project memory tools. |
