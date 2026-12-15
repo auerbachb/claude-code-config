@@ -97,7 +97,7 @@ These are excuses that feel like reasons. Recognize them before they become code
 | "Attribution looks right at a glance" | Word counts and section attribution on decision records require `git show <SHA>:path \| wc -w` to verify — approximations cause Greptile P2 findings (`feedback_hotspot_decision_word_count_verification.md`) |
 | "CodeAnt approved so we're good" | CodeAnt can approve before it substantively reviews; check for substance evidence per merge-gate-reviewer-paths.md §875 hollow-approval check |
 
-## Red Flags — STOP If You Catch Yourself Thinking…
+## Red Flags — Stop If You Catch Yourself Thinking…
 
 - "I'll just implement it and see if CR accepts it next round."
 - "Both reviewers can't be wrong — I'll do both."

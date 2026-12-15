@@ -11,7 +11,7 @@ text earns its place. One level at a time, bottom up, so a redundant sentence
 inside a good paragraph and a duplicated section made of good sentences are
 both found.
 
-> **ADVISORY AND READ-ONLY — NON-NEGOTIABLE.** This skill never edits, moves,
+> **Advisory and read-only.** This skill never edits, moves,
 > stages or commits an audited file, even when a fix is obvious. Its output is a
 > report stored outside the checkout and, only for findings the owner accepts,
 > issues filed through `/issue-maker`. Edits happen later through the normal

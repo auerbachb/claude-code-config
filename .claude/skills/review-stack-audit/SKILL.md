@@ -14,7 +14,7 @@ PRs queuing on review rather than as a line item anyone caught early.
 
 This skill is the recurring version of that check.
 
-> **ADVISORY ONLY — NON-NEGOTIABLE.** This skill **never** edits a rule, skill,
+> **Advisory only.** This skill **never** edits a rule, skill,
 > script, or config, and never changes a subscription. Not when the verdict is
 > obvious. Its entire output surface is a snapshot, a report, and GitHub issues.
 > A human lands any change through the normal issue → branch → PR flow. Billing

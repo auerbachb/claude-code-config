@@ -330,7 +330,7 @@ If the user declines, report: "Workspace cleanup: dry-run only — nothing delet
 
 ## Rules
 
-- **NEVER auto-close issues.** Always present recommendations and wait for user confirmation.
+- **Never auto-close issues.** Always present recommendations and wait for user confirmation.
 - **Age-only cleanup requires confirmation.** `/pm-clean` never runs ordinary `stale-cleanup.sh --apply` on its own. The sole noninteractive exception is the verified finished (merged-PR) class via `--apply-finished` (Step 2.2); closed-unmerged, unknown, live, dirty and unpushed work is retained or confirm-first.
 - **The two scans are independent.** One finding nothing must not suppress the other; the summary reports both, always.
 - **Delegate workspace detection — never reimplement it.** `stale-cleanup.sh` is the shared source of truth for worktree/branch staleness and safety (issue #618, mirroring the shared-detection precedent `backlog-staleness.sh` set in #598). This skill holds the only direct invocation of the script, and `/pm` reaches it by running this whole `/pm-clean` flow inline rather than calling the script itself (#656); keep them in sync by changing only the script, never by forking its logic into this skill.
