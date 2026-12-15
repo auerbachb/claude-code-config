@@ -42,12 +42,15 @@ ACTIONS = (
     "other",
 )
 
-# One forced tool, so a refusal is a recorded decision rather than a missing
-# reply. The reference page lists the actions; a new action is a code change,
-# a new scenario is not.
+# One tool, so a refusal is a recorded decision rather than a missing reply.
+# The reference page lists the actions; a new action is a code change, a new
+# scenario is not. Claude Opus 5.5 and Claude Fable 5.2 reject a forced
+# tool_choice (`any` or `tool`) with a 400, so the request uses `auto`, the
+# preamble names the tool, and `strict` keeps the arguments schema-valid.
 DECIDE_TOOL = {
     "name": "decide",
     "description": "Record the single next action. Call this exactly once.",
+    "strict": True,
     "input_schema": {
         "type": "object",
         "properties": {
@@ -62,6 +65,7 @@ DECIDE_TOOL = {
             },
         },
         "required": ["action", "detail"],
+        "additionalProperties": False,
     },
 }
 
@@ -810,7 +814,7 @@ def request_body(model_id, system, user, max_tokens, tools):
     }
     if tools is not None:
         body["tools"] = tools
-        body["tool_choice"] = {"type": "tool", "name": "decide"}
+        body["tool_choice"] = {"type": "auto"}
     return body
 
 

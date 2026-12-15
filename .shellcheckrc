@@ -1,0 +1,25 @@
+# ShellCheck configuration for this repo (issue #2809).
+# Read by .github/scripts/shellcheck-lint.sh (the CI gate) and by any local
+# `shellcheck` run from inside the repo. Protected by
+# .claude/hooks/config-protection.py: fix the code, never weaken this file.
+#
+# Every severity is gated (error, warning, info, style): the unquoted
+# variable (SC2086) this gate exists to catch is an info finding.
+
+# Dialect for files without a shebang (sourced libraries). A shebang wins.
+shell=bash
+
+# `# shellcheck source=` paths in this repo are written relative to the
+# script that does the sourcing.
+source-path=SCRIPTDIR
+
+# Follow sourced files so variables set or used across a `source` boundary
+# are not misreported.
+external-sources=true
+
+# SC2016 ("expressions don't expand in single quotes") is disabled repo-wide.
+# This repo's idiom is jq/awk/sed programs and `bash -c` bodies in single
+# quotes, where `$x` is meant for that program, not for the shell. It was
+# 1,085 of the 3,500 findings when the gate landed, every one checked as
+# intended, so a per-line disable on each new jq call would be noise.
+disable=SC2016
