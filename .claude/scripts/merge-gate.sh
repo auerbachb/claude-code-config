@@ -153,7 +153,11 @@
 #     "path": "cr"|"bugbot"|"greptile",
 #     "missing": ["reason", ...],
 #     "review_tier": {"gate": "legacy|ci-only|ci+codeant-one-round|full",
-#                     "tier": "<name>"|null, "policy": "absent|present|invalid"}
+#                     "tier": "<name>"|null, "policy": "absent|present|invalid",
+#                     "owner_go_ahead": true|false,
+#                     "no_review_override_off": true|false,
+#                     "owner_go_ahead_check": {...}  (only when owner_go_ahead;
+#                       lib/owner-go-ahead.sh — issue #2812)}
 #                    | null   (null when the tier could not be resolved),
 #     "head_sha": "abc1234...",
 #     "ci_status": {
@@ -761,6 +765,8 @@ REVIEW_TIER_GATE=""
 REVIEW_TIER_JSON="null"
 REVIEW_TIER_FAILURE=""
 NRO_WINDOW_SECONDS=""   # issue #1899 — empty = override disabled
+OWNER_GO_AHEAD_REQUIRED=0   # issue #2812 — Go-ahead `owner`
+NO_OVERRIDE_TIER=0          # issue #2812 — Go-ahead `review` or `owner`
 if [[ ! -x "$REVIEW_TIER_SH" ]]; then
   REVIEW_TIER_FAILURE="review-tier.sh not found or not executable at $REVIEW_TIER_SH"
 else
@@ -770,7 +776,8 @@ else
     REVIEW_TIER_FAILURE="review-tier.sh exited $REVIEW_TIER_RC"
   elif ! REVIEW_TIER_JSON=$(printf '%s' "$REVIEW_TIER_OUT" | jq -ce '
         select(type == "object" and (.gate | IN("legacy", "ci-only", "ci+codeant-one-round", "full")))
-        | {gate, tier, policy}' 2>/dev/null); then
+        | {gate, tier, policy, owner_go_ahead: (.owner_go_ahead == true),
+           no_review_override_off: (.no_review_override_off == true or .owner_go_ahead == true)}' 2>/dev/null); then
     REVIEW_TIER_FAILURE="review-tier.sh returned no usable tier"
     REVIEW_TIER_JSON="null"
   else
@@ -779,6 +786,15 @@ else
     # same base-branch policy. Absent, null, or non-integer → disabled.
     NRO_MINUTES=$(printf '%s' "$REVIEW_TIER_OUT" | jq -r '.no_review_override_minutes | if type == "number" then floor else "" end' 2>/dev/null || true)
     [[ "$NRO_MINUTES" =~ ^[0-9]+$ ]] && NRO_WINDOW_SECONDS=$((NRO_MINUTES * 60))
+    # Guardrail tier (issue #2812): the no-review override never applies, and
+    # on Go-ahead `owner` the owner's label is required too.
+    if [[ "$(printf '%s' "$REVIEW_TIER_JSON" | jq -r '.no_review_override_off')" == "true" ]]; then
+      NO_OVERRIDE_TIER=1
+      NRO_WINDOW_SECONDS=""
+    fi
+    if [[ "$(printf '%s' "$REVIEW_TIER_JSON" | jq -r '.owner_go_ahead')" == "true" ]]; then
+      OWNER_GO_AHEAD_REQUIRED=1
+    fi
   fi
 fi
 # (Resolved here, after the review-thread walk, rather than earlier: nothing above
@@ -1706,6 +1722,22 @@ REVIEWER_DISPATCH="$REVIEWER"
 if [[ -n "$REVIEW_TIER_FAILURE" ]]; then
   MISSING+=("review tier unresolved: $REVIEW_TIER_FAILURE — the full reviewer gate is applied instead (issue #1726)")
 fi
+# Owner go-ahead (issue #2812) — a hard stop, appended before the coverage mark
+# so the no-review override can never waive it. Any failure to read it blocks.
+if [[ "$OWNER_GO_AHEAD_REQUIRED" -eq 1 ]]; then
+  OGA_JSON=""
+  # shellcheck source=./lib/owner-go-ahead.sh
+  if [[ -r "$SCRIPT_DIR/lib/owner-go-ahead.sh" ]] && source "$SCRIPT_DIR/lib/owner-go-ahead.sh"; then
+    OGA_JSON=$(oga_check "$OWNER_REPO" "$PR_NUMBER" "$HEAD_SHA" "$PR_AUTHOR") || OGA_JSON=""
+  fi
+  if ! printf '%s' "$OGA_JSON" | jq -e 'type == "object" and (.met | type == "boolean")' >/dev/null 2>&1; then
+    OGA_JSON='{"met":false,"label":"owner-go-ahead","reason":"unreadable: lib/owner-go-ahead.sh unavailable or failed","labeled_at":null,"labeled_by":null,"head_committed_at":null}'
+  fi
+  REVIEW_TIER_JSON=$(printf '%s' "$REVIEW_TIER_JSON" | jq -c --argjson c "$OGA_JSON" '. + {owner_go_ahead_check: $c}')
+  if [[ "$(printf '%s' "$OGA_JSON" | jq -r '.met')" != "true" ]]; then
+    MISSING+=("guardrail tier: waiting for the owner's go-ahead ($(printf '%s' "$OGA_JSON" | jq -r '.reason')) — ask the owner once to review the PR and apply the owner-go-ahead label; never apply it yourself, and the no-review override does not apply (issue #2812)")
+  fi
+fi
 # Everything appended from here to the override block below is reviewer
 # COVERAGE — the only reasons the no-review override (issue #1899) may waive.
 # Every hard stop was appended above this line.
@@ -2465,8 +2497,10 @@ esac
 # Any helper failure leaves missing[] untouched (fail closed: nothing waived).
 # --------------------------------------------------------------------------
 NRO_JSON='null'
+if [[ "$NO_OVERRIDE_TIER" -eq 1 ]]; then
+  echo "[merge-gate] guardrail tier — no-review override off for this PR (issue #2812)" >&2
 # shellcheck source=./lib/no-review-override-apply.sh
-if [[ -r "$SCRIPT_DIR/lib/no-review-override-apply.sh" ]] && source "$SCRIPT_DIR/lib/no-review-override-apply.sh"; then
+elif [[ -r "$SCRIPT_DIR/lib/no-review-override-apply.sh" ]] && source "$SCRIPT_DIR/lib/no-review-override-apply.sh"; then
   nro_apply
 else
   echo "[merge-gate] lib/no-review-override-apply.sh unavailable — no-review override off, gate unchanged (issue #1899)" >&2
