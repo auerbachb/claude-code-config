@@ -47,11 +47,12 @@
 #           also crosses `/`; `**/` also matches zero directories; a trailing
 #           `/` means "everything under". Brace lists are refused.
 #   Labels  comma-separated PR labels (case-insensitive).
-#   Go-ahead  optional (issue #2812): `owner` marks a guardrail tier, blank
-#           otherwise; any other value makes the policy invalid. A PR with any
-#           candidate go-ahead tier reports owner_go_ahead: true — merge-gate.sh
-#           then requires the owner's go-ahead label and disables the no-review
-#           override. Independent of Gate: the strictest gate still wins.
+#   Go-ahead  optional (issue #2812), for guardrail tiers: `review` — the
+#           no-review override never applies, so a real bot review is needed
+#           (no_review_override_off: true); `owner` — that, plus the owner's
+#           owner-go-ahead label (owner_go_ahead: true). Blank or `-` means
+#           neither; any other value makes the policy invalid. Independent of
+#           Gate: the strictest gate still wins.
 #   A row named `default` classifies files no path matches; without one they
 #   are `full`. The table is found as GFM finds one (a header line followed
 #   by a delimiter row); edge pipes are optional; it runs to the first blank
@@ -112,10 +113,12 @@
 #   invitations a `full` PR may receive — CODEANT_LIFETIME_CAP_FULL from the
 #   same ```ini block, an integer 1-5; absent, invalid or misplaced → 1 (the
 #   last two with one stderr warning). review-triggers-allowed.sh applies it.
-#   owner_go_ahead (issue #2812) is appended last: true when a candidate tier
-#   has Go-ahead `owner`, or when the file listing was truncated and the policy
-#   declares any such tier, or when the policy is invalid and its section
-#   declares a Go-ahead column (fail closed); false otherwise.
+#   owner_go_ahead and no_review_override_off (issue #2812) are appended last.
+#   no_review_override_off: a candidate tier has Go-ahead `review` or `owner`;
+#   owner_go_ahead: a candidate has `owner`. A truncated listing sets each when
+#   the policy declares any such tier. An invalid policy whose section declares
+#   a Go-ahead column sets no_review_override_off, and owner_go_ahead too when
+#   an `owner` cell appears (fail closed). Otherwise both are false.
 #   policy "absent"  — no section, or a section with no table → gate legacy:
 #                      every consumer keeps today's behaviour.
 #   policy "invalid" — unknown gate, missing Tier/Gate column, no header
@@ -720,7 +723,8 @@ if [[ $HAVE_POLICY -eq 1 && -s "$POLICY_COPY" ]]; then
   fi
 fi
 
-OWNER_GO_AHEAD=false   # issue #2812 — set only by a valid policy's go-ahead tier
+OWNER_GO_AHEAD=false   # issue #2812 — Go-ahead `owner`
+NO_OVERRIDE=false      # issue #2812 — Go-ahead `review` or `owner`
 emit() {
   # emit <policy> <gate> <tier-or-empty> <error-or-empty> <matches-json>
   # `escalation` is appended last, after every pre-#1807 key.
@@ -729,7 +733,7 @@ emit() {
       --arg error "$4" --argjson matches "$5" --arg escalation "$ESCALATION" \
       --argjson nro "$NRO_MINUTES" --argjson cap_full "$CAP_FULL" \
       --arg req "$REQ_VALUE" --arg req_checks "$REQ_CHECKS" \
-      --argjson owner_go_ahead "$OWNER_GO_AHEAD" \
+      --argjson owner_go_ahead "$OWNER_GO_AHEAD" --argjson no_override "$NO_OVERRIDE" \
       '{policy: $policy, gate: $gate,
         tier: (if $tier == "" then null else $tier end),
         source: $source,
@@ -742,7 +746,8 @@ emit() {
         review_request_checks: (if $req_checks == "" then null
           else ($req_checks | split(",") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))
                 | if length == 0 then null else . end) end),
-        owner_go_ahead: $owner_go_ahead}'
+        owner_go_ahead: $owner_go_ahead,
+        no_review_override_off: $no_override}'
   else
     printf '%s\n' "$2"
   fi
@@ -853,10 +858,13 @@ invalid() {
   warn "## $SECTION is invalid ($1) — resolving to the full gate"
   # A repo whose table declares a Go-ahead column opted into guardrail tiers;
   # an invalid policy there cannot say which files are guardrails, so every PR
-  # needs the owner's go-ahead (issue #2812). Elsewhere it stays false.
+  # is treated as one (issue #2812). Elsewhere both stay false.
   if grep -qiE '^[[:space:]]*\|?(.*\|)?[[:space:]]*[`*_]*go-ahead[`*_]*[[:space:]]*(\||$)' <<<"$SECTION_BODY"; then
-    OWNER_GO_AHEAD=true
-    warn "the invalid policy declares a Go-ahead column — every PR needs the owner's go-ahead until it is fixed"
+    NO_OVERRIDE=true
+    if grep -qiE '\|[[:space:]]*`?owner`?[[:space:]]*(\||$)' <<<"$SECTION_BODY"; then
+      OWNER_GO_AHEAD=true
+    fi
+    warn "the invalid policy declares a Go-ahead column — every PR is treated as a guardrail PR until it is fixed"
   fi
   emit invalid full "" "$1" '[]'
   exit 0
@@ -898,8 +906,9 @@ while IFS=$'\037' read -r tag t g p l o; do
   owner_cell="$(lower "$(clean_cell "$o")")"
   case "$owner_cell" in
     ""|-) owner_req=0 ;;
-    owner) owner_req=1 ;;
-    *) invalid "tier '$name' has unknown Go-ahead '$(clean_cell "$o")' (use owner or leave it blank)" ;;
+    review) owner_req=1 ;;
+    owner) owner_req=2 ;;
+    *) invalid "tier '$name' has unknown Go-ahead '$(clean_cell "$o")' (use review, owner or leave it blank)" ;;
   esac
 
   globs=""
@@ -1063,13 +1072,17 @@ if (( FORCE_FULL == 1 && BEST < 3 )); then BEST=3; BEST_TIER="(truncated)"; fi
 # path, label or as `default` — demands it for the PR. Files the resolver could
 # not see may be guardrail files, so a truncated or unreadable listing demands
 # it whenever the policy declares any go-ahead tier.
-ANY_OWNER_TIER=0
+# Go-ahead levels: 1 = review (override off), 2 = owner (override off + label).
+MAX_LEVEL=0
+ANY_LEVEL=0
 for (( i = 0; i < N_TIERS; i++ )); do
-  [[ "${TIER_OWNER[$i]}" == "1" ]] || continue
-  ANY_OWNER_TIER=1
-  [[ "${CAND[$i]}" == "1" ]] && OWNER_GO_AHEAD=true
+  lvl="${TIER_OWNER[$i]}"
+  (( lvl > ANY_LEVEL )) && ANY_LEVEL=$lvl
+  [[ "${CAND[$i]}" == "1" ]] && (( lvl > MAX_LEVEL )) && MAX_LEVEL=$lvl
 done
-(( FORCE_FULL == 1 && ANY_OWNER_TIER == 1 )) && OWNER_GO_AHEAD=true
+(( FORCE_FULL == 1 && ANY_LEVEL > MAX_LEVEL )) && MAX_LEVEL=$ANY_LEVEL
+(( MAX_LEVEL >= 1 )) && NO_OVERRIDE=true
+(( MAX_LEVEL >= 2 )) && OWNER_GO_AHEAD=true
 
 case $BEST in
   1) GATE="ci-only" ;;

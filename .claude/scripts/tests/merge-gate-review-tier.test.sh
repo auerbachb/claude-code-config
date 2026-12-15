@@ -407,6 +407,15 @@ check_eq "yes"  "$(has_missing "unreadable: HEAD commit date")" "go-ahead: an un
 FAKE_PR_FILES_JSON="$MIXED_GUARD_FILES" FAKE_EVENTS='[]' run_gate
 check_eq "true" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead')" "go-ahead: a mixed PR touching a guardrail needs it"
 
+# Go-ahead `review`: the override is off but no label is needed.
+FAKE_PM_CONFIG="${GUARD_POLICY/| guard | ci-only | src\/guard.sh | | owner |/| guard | full | src\/guard.sh | | review |}" \
+  FAKE_PR_FILES_JSON="$GUARD_FILES" FAKE_EVENTS='[]' run_gate
+check_eq "true"  "$(echo "$OUT" | jq -r '.review_tier.no_review_override_off')" "go-ahead review: override off"
+check_eq "false" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead')" "go-ahead review: no label required"
+check_eq "no"    "$(has_missing "$WAIT_OWNER")"                "go-ahead review: no owner reason"
+check_eq "null"  "$(echo "$OUT" | jq -c '.no_review_override')" "go-ahead review: the no-review override is never evaluated"
+check_eq "yes"   "$(has_missing "$NEED_APPROVAL")"             "go-ahead review: a real bot review is still required"
+
 FAKE_PR_FILES_JSON="$DOCS_FILES" FAKE_EVENTS='[]' run_gate
 check_eq "0"     "$RC"                                         "go-ahead: a docs-only PR is untouched"
 check_eq "false" "$(echo "$OUT" | jq -r '.review_tier.owner_go_ahead')" "go-ahead: docs PR reports false"
