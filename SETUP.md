@@ -123,7 +123,7 @@ shell init files) exists there.
 
 Optional tools (for the full review workflow):
 - [CodeRabbit](https://coderabbit.ai) — AI code review on PRs
-- [CodeRabbit CLI](https://docs.coderabbit.ai/cli) — local pre-push reviews (`coderabbit review --agent`). Install via `brew install coderabbit` (macOS) or `curl -fsSL https://cli.coderabbit.ai/install.sh | sh` (cross-platform); auth via `coderabbit auth login` (browser OAuth) or, non-interactively, `coderabbit auth login --api-key` with an Agentic API key (`local-review.sh` does this from `$CODERABBIT_API_KEY` when the CLI is signed out)
+- [CodeRabbit CLI](https://docs.coderabbit.ai/cli) — local pre-push reviews (`coderabbit review --agent`). Install via `brew install coderabbit` (macOS) or `curl -fsSL https://cli.coderabbit.ai/install.sh | sh` (cross-platform); auth via `coderabbit auth login` (browser OAuth) or, non-interactively, `coderabbit auth login --api-key` with an Agentic API key (run it yourself on a laptop; in a Claude Code cloud session only, `local-review.sh` does it from `$CODERABBIT_API_KEY` when the CLI is signed out)
 - [CodeAnt CLI](https://docs.codeant.ai/cli/setup.md) — local pre-push reviews, npm/Node.js required. Install via `npm install -g codeant-cli`; auth via `codeant login` (browser OAuth, key stored in `~/.codeant/config.json`)
 - [Greptile](https://greptile.com) — fallback reviewer when CodeRabbit is rate-limited
 

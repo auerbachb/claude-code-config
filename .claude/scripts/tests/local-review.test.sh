@@ -19,6 +19,9 @@ trap cleanup EXIT
 
 # The script appends to $HOME/.claude/script-usage.log; point it at the sandbox.
 export HOME="$TMP/home"; mkdir -p "$HOME/.claude"
+# Hermetic: a cloud session exports these, which would send every stub CLI
+# through the sign-in path. Only the sign-in tests below set them.
+unset CODERABBIT_API_KEY CLAUDE_CODE_REMOTE
 LOGS="$TMP/logs"; mkdir -p "$LOGS"
 STUBS="$TMP/stubs"; mkdir -p "$STUBS"
 
@@ -506,13 +509,17 @@ if [ "\$1" = auth ] && [ "\$2" = status ]; then
   if [ -f "$TMP/cr-signed-in" ]; then echo '{"authenticated":true}'; else echo '{"authenticated":false}'; fi
   exit 0
 fi
-if [ "\$1" = auth ] && [ "\$2" = login ]; then echo "login \$3" >> "$AUTHLOG"; touch "$TMP/cr-signed-in"; exit 0; fi
+if [ "\$1" = auth ] && [ "\$2" = login ]; then
+  echo "login \$3 \$4" >> "$AUTHLOG"
+  [ "\$3" = --api-key ] && [ "\$4" = stub-key ] || exit 1
+  touch "$TMP/cr-signed-in"; exit 0
+fi
 echo '{"type":"complete","status":"review_completed","findings":[]}'
 STUB
 chmod +x "$CR_AUTH"
 rm -f "$AUTHLOG" "$TMP/cr-signed-in"
 CLAUDE_CODE_REMOTE=true CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
-check_eq "login --api-key" "$(cat "$AUTHLOG" 2>/dev/null)" "signed-out CLI with key in env signs in once"
+check_eq "login --api-key stub-key" "$(cat "$AUTHLOG" 2>/dev/null)" "signed-out CLI with key in env signs in once"
 CLAUDE_CODE_REMOTE=true CODERABBIT_API_KEY=stub-key "$SUT" --tool coderabbit --bin "$CR_AUTH" --log-dir "$LOGS" >/dev/null 2>&1
 check_eq 1 "$(wc -l < "$AUTHLOG" | tr -d ' ')" "signed-in CLI is not signed in again"
 rm -f "$AUTHLOG" "$TMP/cr-signed-in"
