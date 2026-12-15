@@ -35,6 +35,7 @@ HANDOFF_FILE: ~/.claude/handoffs/pr-618-handoff.json
 | `FIXPR_WAIT_FINAL` | `clean`, `cap-exhausted`, `new-findings-pending` | (when the phase ran `/fixpr`) final wait-loop state from `FIXPR_WAIT_SUMMARY` |
 
 | `RESULT` | one line | Required for a `pm-worker` `completed` report, optional elsewhere. A short task result the parent can act on without reading prose (for example a `pm-worker`'s created issue number). For a blocker outcome, a one-line summary of the blocker reason (the full reason stays in prose directly above the report). Capped at 300 characters by `exit-report-extract.sh`. |
+| `TESTS_UNRESOLVED` | space-separated suite paths | Optional. Written only when the touched-tests stop gate (`.claude/hooks/touched-tests-gate.sh`, Issue #2808) blocked twice and the affected suites still fail; the reason goes in prose above the report. `exit-report-extract.sh` forwards it. CI still fails on them, so the parent treats the PR as needing a fix. |
 
 Every terminal outcome, blocker outcomes included, ends with the complete structured `EXIT_REPORT` as the last output; a blocker message alone never substitutes for it. `OUTCOME` is an exact enumerated value and never carries a reason.
 

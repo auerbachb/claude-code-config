@@ -137,6 +137,11 @@ report A pushed_fixes B "RESULT: created issue 2460" > "$TMP/r.txt"; run "$TMP/r
 [[ "$(field RESULT)" == "created issue 2460" ]] || fail "RESULT lost: $OUT"
 pass "RESULT field extracted"
 
+# TESTS_UNRESOLVED (issue #2808): the touched-tests gate stood down with suites failing.
+report A pushed_fixes B "TESTS_UNRESOLVED: .claude/hooks/tests/x.test.sh" > "$TMP/r.txt"; run "$TMP/r.txt"
+[[ $RC -eq 0 && "$(field TESTS_UNRESOLVED)" == ".claude/hooks/tests/x.test.sh" ]] || fail "TESTS_UNRESOLVED lost: $OUT"
+pass "TESTS_UNRESOLVED field extracted"
+
 # A blocked report carries its one-line blocker reason in RESULT; blocked without RESULT stays valid.
 { none_report A blocked; printf 'RESULT: unresolvable conflict in foo.ts\n'; } > "$TMP/r.txt"
 run --phase A "$TMP/r.txt"

@@ -14,7 +14,8 @@
 # OUTPUT (exit 0): KEY=value lines — PHASE, PR, HEAD, REVIEWER, OUTCOME, NEXT,
 #   HANDOFF, FILES_COUNT, FILES (cut to 300 chars), and VERDICTS /
 #   FIXPR_WAIT_ITERATIONS / FIXPR_TOTAL_WAIT_SECS / FIXPR_WAIT_FINAL / RESULT (one-line task result, e.g. a pm-worker's
-#   created issue number; required for pm-worker/completed) when present, then one
+#   created issue number; required for pm-worker/completed) / TESTS_UNRESOLVED (affected
+#   suites still failing when the touched-tests gate stood down, issue #2808) when present, then one
 #   OWNER_ACTION=<reason>: <what> line per `OWNER_ACTION:` line in the prose above
 #   the last EXIT_REPORT block (issue #2561).
 #   Every value is cut to 300 chars, so output stays bounded for any input size.
@@ -167,7 +168,8 @@ printf 'PHASE=%s\nPR=%s\nHEAD=%s\nREVIEWER=%s\nOUTCOME=%s\nNEXT=%s\nHANDOFF=%s\n
   "$phase" "$pr" "$head_sha" "$reviewer" "$outcome" "$(get NEXT_PHASE)" "$handoff"
 printf 'FILES_COUNT=%s\nFILES=%s\n' "$files_count" "$files"
 for pair in VERDICTS_POSTED:VERDICTS FIXPR_WAIT_ITERATIONS:FIXPR_WAIT_ITERATIONS \
-            FIXPR_TOTAL_WAIT_SECS:FIXPR_TOTAL_WAIT_SECS FIXPR_WAIT_FINAL:FIXPR_WAIT_FINAL RESULT:RESULT; do
+            FIXPR_TOTAL_WAIT_SECS:FIXPR_TOTAL_WAIT_SECS FIXPR_WAIT_FINAL:FIXPR_WAIT_FINAL RESULT:RESULT \
+            TESTS_UNRESOLVED:TESTS_UNRESOLVED; do
   src=${pair%%:*}; dst=${pair##*:}
   if has "$src"; then printf '%s=%s\n' "$dst" "$(get "$src")"; fi
 done

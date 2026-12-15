@@ -127,6 +127,11 @@
           },
           {
             "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/touched-tests-gate.sh",
+            "timeout": 150
+          },
+          {
+            "type": "command",
             "command": "/path/to/claude-code-config/.claude/hooks/babysit-tick-watchdog.sh",
             "timeout": 5
           },
@@ -478,6 +483,15 @@
       }
     ],
     "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/claude-code-config/.claude/hooks/touched-tests-gate.sh",
+            "timeout": 150
+          }
+        ]
+      },
       {
         "hooks": [
           {
