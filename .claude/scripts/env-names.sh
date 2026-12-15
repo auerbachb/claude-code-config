@@ -45,7 +45,7 @@ done
 [[ -f "$file" && -r "$file" ]] || { echo "env-names.sh: cannot read $file" >&2; exit 2; }
 
 # awk prints names only. With --has it prints nothing and sets the exit status.
-awk -v want="$want" '
+awk -v want="$want" -v sq="'" '
   /^[[:space:]]*(#|$)/ { next }
   {
     line = $0
@@ -58,8 +58,20 @@ awk -v want="$want" '
     if (want == "") { print name; next }
     if (name == want) {
       value = substr(line, eq + 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-      found = (value != "" && value != "\"\"" && value != "'\'''\''")
+      gsub(/^[[:space:]]+/, "", value)
+      q = substr(value, 1, 1)
+      if (q == "\"" || q == sq) {
+        # Quoted: the value is what lies between the opening quote and its match.
+        rest = substr(value, 2)
+        close_at = index(rest, q)
+        value = (close_at > 0) ? substr(rest, 1, close_at - 1) : rest
+      } else {
+        # Unquoted: a # at the start or after whitespace begins a comment.
+        if (q == "#") value = ""
+        else sub(/[[:space:]]+#.*$/, "", value)
+        gsub(/[[:space:]]+$/, "", value)
+      }
+      found = (value != "")
     }
   }
   END { if (want != "") exit(found ? 0 : 1) }
