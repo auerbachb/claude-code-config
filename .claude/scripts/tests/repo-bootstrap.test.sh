@@ -6,7 +6,8 @@
 # a stale plan trigger left un-overwritten, write failure mid-set,
 # --help output, and exit-code contract.
 #
-# Requires: git, bash. Run from repo root:
+# Requires: git, bash, and a real jq for case 10 (the ruleset report parses
+# JSON; the earlier cases run on a jq stub). Run from repo root:
 #   bash .claude/scripts/tests/repo-bootstrap.test.sh
 set -uo pipefail
 
@@ -601,6 +602,83 @@ sed -n '/^<!-- BEGIN agent-issue-claims/,/^<!-- END agent-issue-claims -->$/p' \
   "$REPO_ROOT/AGENTS.md" > "$TMP/9g-block"
 check_eq "case9g: checked-in AGENTS.md block is byte-identical to the source" "0" \
   "$(cmp -s "$SRC_BLOCK" "$TMP/9g-block"; echo $?)"
+
+# --------------------------------------------------------------------------
+# Case 10: branch rulesets are reported and never change the exit code
+# (issue #2810)
+#
+# The shared gh stub fails every `gh api` call, so the earlier cases already
+# run the unreadable path. These cases swap in a gh stub that answers the
+# rulesets list from a file, and the real jq, since the report parses JSON.
+# --------------------------------------------------------------------------
+OUT=$(cd "$REPO1" && bash "$SUT" --check 2>&1); RC10_BASE=$?
+check_contains "case10: unreadable rulesets are a [SKIP] line" \
+  "[SKIP]      could not read rulesets (report only)" "$OUT"
+
+REAL_JQ="$(PATH="${PATH#"$FAKE_BIN":}" command -v jq || true)"
+if [[ -z "$REAL_JQ" ]]; then
+  fail "case10: a real jq is needed for the ruleset report cases"
+else
+  RS_BIN="$TMP/fake-bin-rulesets"
+  mkdir -p "$RS_BIN"
+  ln -s "$REAL_JQ" "$RS_BIN/jq"
+  cat > "$RS_BIN/gh" <<'STUB_EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "repo" && "$2" == "view" ]]; then
+  printf 'test-owner/test-repo\n'
+  exit 0
+fi
+if [[ "$1" == "api" && "$2" == *"/rulesets"* ]]; then
+  cat "$RS_FIXTURE"
+  exit 0
+fi
+if [[ "$1" == "api" ]]; then
+  printf 'HTTP 404: Branch not protected\n' >&2
+  exit 1
+fi
+printf 'stub-gh: unhandled: %s\n' "$*" >&2
+exit 1
+STUB_EOF
+  chmod +x "$RS_BIN/gh"
+  export RS_FIXTURE="$TMP/rulesets.json"
+
+  # 10a: one active, one disabled, one tag ruleset (not a branch ruleset).
+  cat > "$RS_FIXTURE" <<'JSON_EOF'
+[
+  {"id": 1, "name": "no push to main", "target": "branch", "enforcement": "active"},
+  {"id": 2, "name": "old rules", "target": "branch", "enforcement": "disabled"},
+  {"id": 3, "name": "release tags", "target": "tag", "enforcement": "active"}
+]
+JSON_EOF
+  OUT=$(cd "$REPO1" && PATH="$RS_BIN:$PATH" bash "$SUT" --check 2>&1); RC=$?
+  check_contains "case10a: active ruleset reported" \
+    '[OK]        "no push to main" is active' "$OUT"
+  check_contains "case10a: disabled ruleset flagged" \
+    '[OFF]       "old rules" is disabled' "$OUT"
+  check_not_contains "case10a: tag rulesets are not listed" "release tags" "$OUT"
+  check_eq "case10a: a disabled ruleset does not change the exit code" "$RC10_BASE" "$RC"
+
+  # 10b: no rulesets at all.
+  printf '[]\n' > "$RS_FIXTURE"
+  OUT=$(cd "$REPO1" && PATH="$RS_BIN:$PATH" bash "$SUT" --check 2>&1); RC=$?
+  check_contains "case10b: empty list reported" "[NONE]      no branch rulesets" "$OUT"
+  check_eq "case10b: exit code unchanged" "$RC10_BASE" "$RC"
+
+  # 10c: a response that is not a list is unreadable, not empty.
+  printf '{"message": "Not Found"}\n' > "$RS_FIXTURE"
+  OUT=$(cd "$REPO1" && PATH="$RS_BIN:$PATH" bash "$SUT" --check 2>&1); RC=$?
+  check_contains "case10c: non-list response is a [SKIP] line" \
+    "[SKIP]      could not read rulesets (report only)" "$OUT"
+  check_not_contains "case10c: non-list response is not reported as none" "[NONE]" "$OUT"
+  check_eq "case10c: exit code unchanged" "$RC10_BASE" "$RC"
+
+  # 10d: an enforcement value this script does not know is shown as is.
+  printf '[{"id": 4, "name": "trial", "target": "branch", "enforcement": "evaluate"}]\n' > "$RS_FIXTURE"
+  OUT=$(cd "$REPO1" && PATH="$RS_BIN:$PATH" bash "$SUT" --check 2>&1); RC=$?
+  check_contains "case10d: other enforcement values are shown" \
+    '[INFO]      "trial" enforcement: evaluate' "$OUT"
+  check_eq "case10d: exit code unchanged" "$RC10_BASE" "$RC"
+fi
 
 # --------------------------------------------------------------------------
 # Summary

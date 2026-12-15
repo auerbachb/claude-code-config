@@ -15,10 +15,10 @@
 #   - the policy comes from the base branch only: an environment variable
 #     cannot re-point it
 #   - `review_tier` output shape
-#   - deferred findings (issue #1727): on the two lighter tiers a human reply
-#     linking an issue of this repo clears its thread; `full`/`legacy` never
-#     defer; a bot reply, a PR number, another repo, a 404, and a failed
-#     lookup all keep the thread blocking; `deferred_thread_count` and
+#   - deferred findings (issues #1727, #2838): on every tier a `User` reply
+#     linking an open issue of this repo clears its thread; a bot reply, a PR
+#     number, another repo, a 404, a closed issue, a failed lookup, and no
+#     reply all keep the thread blocking; `deferred_thread_count` and
 #     `deferred_issues` shape; one lookup per number per run
 #   - owner go-ahead (issue #2812): a guardrail-tier PR needs the owner's
 #     owner-go-ahead label applied after HEAD, never takes the no-review
@@ -68,13 +68,15 @@ case "$ARGS" in
     exit 0 ;;
   *" api repos/solo/repo/issues/"*)
     # Follow-up-issue lookups (issue #1727). FAKE_ISSUE_KINDS maps a number to
-    # issue | pr | fail; anything else is a 404. Every lookup is logged.
+    # issue | closed | nostate | pr | moved | fail; anything else is a 404. Every lookup is logged.
     N="${ARGS##* api repos/solo/repo/issues/}"; N="${N%% *}"
     if [[ "$N" =~ ^[0-9]+$ ]]; then
       [[ -n "${FAKE_ISSUE_LOG:-}" ]] && echo "$N" >> "$FAKE_ISSUE_LOG"
       KINDS="${FAKE_ISSUE_KINDS:-}"; [[ -z "$KINDS" ]] && KINDS='{}'
       case "$(jq -r --arg n "$N" '.[$n] // "absent"' <<<"$KINDS")" in
-        issue) jq -cn --argjson n "$N" '{number:$n, repository_url:"https://api.github.com/repos/solo/repo"}'; exit 0 ;;
+        issue) jq -cn --argjson n "$N" '{number:$n, state:"open", repository_url:"https://api.github.com/repos/solo/repo"}'; exit 0 ;;
+        nostate) jq -cn --argjson n "$N" '{number:$n, repository_url:"https://api.github.com/repos/solo/repo"}'; exit 0 ;;
+        closed) jq -cn --argjson n "$N" '{number:$n, state:"closed", repository_url:"https://api.github.com/repos/solo/repo"}'; exit 0 ;;
         pr)    jq -cn --argjson n "$N" '{number:$n, repository_url:"https://api.github.com/repos/solo/repo", pull_request:{url:"x"}}'; exit 0 ;;
         moved) jq -cn --argjson n "$N" '{number:$n, repository_url:"https://api.github.com/repos/solo/elsewhere"}'; exit 0 ;;
         fail)  echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
@@ -263,7 +265,7 @@ has_exact() { # exact missing[] entry
 CODEANT_ROUND="$(jq -cn --arg sha "$OLD_SHA" '[{id:2, user:{login:"codeant-ai[bot]", type:"Bot"}, state:"COMMENTED", commit_id:$sha, submitted_at:"2026-07-21T09:00:00Z", body:"2 findings"}]')"
 export FAKE_PM_CONFIG="$POLICY"
 export FAKE_ISSUE_LOG="$TMP/issue-lookups.log"
-export FAKE_ISSUE_KINDS='{"12":"issue","13":"pr","14":"fail","16":"moved","21":"issue"}'
+export FAKE_ISSUE_KINDS='{"12":"issue","13":"pr","14":"fail","16":"moved","17":"closed","18":"nostate","21":"issue"}'
 HUMAN_DEFER="$(threads "$(thread User solouser "Deferred to #12 — not severe.")")"
 
 # ci-only: a human reply linking an issue clears the thread.
@@ -280,18 +282,25 @@ check_eq "0"    "$RC"                                "deferred codeant-one-round
 check_eq "1"    "$(field '.deferred_thread_count')"   "deferred codeant-one-round: deferred_thread_count"
 check_eq "[12]" "$(field '.deferred_issues')"         "deferred codeant-one-round: deferred_issues"
 
-# full and legacy: a follow-up link changes nothing, and nothing is looked up.
+# full and legacy defer too (issue #2838): the thread stops blocking; the
+# reviewer requirement is untouched, so only the thread reason goes away.
 reset_log; FAKE_THREADS="$HUMAN_DEFER" FAKE_PR_FILES_JSON="$CORE_FILES" run_gate
-check_eq "yes" "$(has_exact "$THREAD_REASON")"       "deferred full: the thread still blocks, reason unchanged"
-check_eq "1"   "$(field '.unresolved_thread_count')" "deferred full: unresolved_thread_count unchanged"
-check_eq "0"   "$(field '.deferred_thread_count')"   "deferred full: deferred_thread_count is 0"
-check_eq "[]"  "$(field '.deferred_issues')"         "deferred full: deferred_issues is []"
-check_eq ""    "$(lookups)"                          "deferred full: no issue lookup"
+check_eq "full" "$(field '.review_tier.gate' | tr -d '"')" "deferred full: fixture resolves to full"
+check_eq "no"   "$(has_missing "unresolved review thread")" "deferred full: the deferred thread no longer blocks"
+check_eq "0"    "$(field '.unresolved_thread_count')" "deferred full: unresolved_thread_count is the blocking count"
+check_eq "1"    "$(field '.deferred_thread_count')"   "deferred full: deferred_thread_count"
+check_eq "[12]" "$(field '.deferred_issues')"         "deferred full: deferred_issues"
+check_eq "12"   "$(lookups)"                          "deferred full: the issue was verified"
+check_eq "yes"  "$(has_missing "$NEED_APPROVAL")"     "deferred full: the reviewer requirement still stands"
 reset_log; FAKE_PM_CONFIG="" FAKE_THREADS="$HUMAN_DEFER" FAKE_PR_FILES_JSON="$DOCS_FILES" run_gate
 check_eq "legacy" "$(field '.review_tier.gate' | tr -d '"')" "deferred legacy: fixture resolves to legacy"
-check_eq "yes" "$(has_exact "$THREAD_REASON")"       "deferred legacy: the thread still blocks"
-check_eq "0"   "$(field '.deferred_thread_count')"   "deferred legacy: deferred_thread_count is 0"
-check_eq ""    "$(lookups)"                          "deferred legacy: no issue lookup"
+check_eq "no"  "$(has_missing "unresolved review thread")" "deferred legacy: the deferred thread no longer blocks"
+check_eq "1"   "$(field '.deferred_thread_count')"   "deferred legacy: deferred_thread_count"
+check_eq "12"  "$(lookups)"                          "deferred legacy: the issue was verified"
+reset_log; FAKE_TIER_FAIL=1 FAKE_THREADS="$HUMAN_DEFER" FAKE_PR_FILES_JSON="$DOCS_FILES" run_gate
+check_eq "null" "$(field '.review_tier')"              "deferred, tier unresolved: review_tier is null"
+check_eq "1"    "$(field '.deferred_thread_count')"    "deferred, tier unresolved: the thread still defers"
+check_eq "yes"  "$(has_missing "review tier unresolved")" "deferred, tier unresolved: the resolver reason stays"
 
 # Replies that never qualify.
 reset_log; FAKE_THREADS="$(threads "$(thread Bot coderabbitai "Tracked in #12.")")" FAKE_PR_FILES_JSON="$DOCS_FILES" run_gate
@@ -316,6 +325,16 @@ check_eq "yes" "$(has_missing "follow-up issue #14 could not be verified")" "def
 reset_log; FAKE_THREADS="$(threads "$(thread User solouser "Deferred to #15.")")" FAKE_PR_FILES_JSON="$DOCS_FILES" run_gate
 check_eq "yes" "$(has_exact "$THREAD_REASON")"          "deferred: a 404 blocks"
 check_eq "no"  "$(has_missing "could not be verified")" "deferred: a 404 is a clean no, not a lookup failure"
+reset_log; FAKE_THREADS="$(threads "$(thread User solouser "Deferred to #17.")")" FAKE_PR_FILES_JSON="$CORE_FILES" run_gate
+check_eq "yes" "$(has_exact "$THREAD_REASON")"          "deferred full: a closed issue blocks"
+check_eq "17"  "$(lookups)"                             "deferred full: the closed issue was checked"
+check_eq "no"  "$(has_missing "could not be verified")" "deferred full: a closed issue is a clean no, not a lookup failure"
+reset_log; FAKE_THREADS="$(threads "$(thread User solouser "Deferred to #18.")")" FAKE_PR_FILES_JSON="$CORE_FILES" run_gate
+check_eq "yes" "$(has_exact "$THREAD_REASON")"                   "deferred full: an issue with no state blocks"
+check_eq "yes" "$(has_missing "follow-up issue #18 could not be verified")" "deferred full: a missing state is a lookup failure"
+reset_log; FAKE_THREADS="$(jq -cn '[{isResolved:false, comments:{nodes:[{databaseId:7, body:"Consider renaming this helper.", author:{login:"coderabbitai", __typename:"Bot"}}]}}]')" \
+  FAKE_PR_FILES_JSON="$CORE_FILES" run_gate
+check_eq "yes" "$(has_exact "$THREAD_REASON")" "deferred full: a finding with no reply blocks"
 reset_log; FAKE_THREADS="$(threads "$(thread User solouser "Deferred to #16.")")" FAKE_PR_FILES_JSON="$DOCS_FILES" run_gate
 check_eq "yes" "$(has_exact "$THREAD_REASON")"          "deferred: an issue transferred to another repo blocks"
 check_eq "no"  "$(has_missing "could not be verified")" "deferred: a transferred issue is a clean no, not a lookup failure"

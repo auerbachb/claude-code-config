@@ -82,9 +82,9 @@ Limit explicit full-review requests to two per PR per hour and surface the secon
 ### Processing CR Feedback
 
 1. Fetch latest CR comments via `gh api`, verify each finding against the actual file (judgment on accept, decline, or push back: `/receiving-code-review`)
-2. Fix **all valid findings**, commit and push **once**
+2. Fix **all valid findings**, commit and push **once**. On an otherwise merge-ready PR, defer a non-severe finding to a follow-up issue instead of pushing (`review-policy.md` §Deferred findings)
 3. **Reply to every thread** with `reply-thread.sh`. Every bot-finding reply requires `--verdict` and `--defect`. Include `--fix` for a real defect. Apply [the marker definitions](../reference/review-stack-audit.md#the-marker).
-4. **Resolve via `.claude/scripts/resolve-review-threads.sh <PR> --thread-ids <id1,id2>`** — **NEVER call `resolveReviewThread` inline** (mutations: `.claude/reference/graphql-thread-resolution.md`)
+4. **Resolve every non-deferred thread via `.claude/scripts/resolve-review-threads.sh <PR> --thread-ids <id1,id2>`** — **NEVER call `resolveReviewThread` inline** (mutations: `.claude/reference/graphql-thread-resolution.md`); deferred threads stay open
 5. Resume polling; repeat until CR has no more findings
 
 > **"Duplicate" findings are NOT resolved** — always verify against code before dismissing.

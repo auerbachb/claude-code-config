@@ -17,6 +17,11 @@
 #      the source. A second run changes nothing.
 #   3. Branch protection on main: report status only — never modified by this
 #      script (the rule requires user confirmation, so the script defers).
+#   4. Branch rulesets (issue #2810): report each one as active or disabled.
+#      Branch protection exempts administrators by default; a ruleset binds
+#      everyone who is not on its bypass list, so a disabled one is worth
+#      seeing. Report only: it never changes the exit code and is never
+#      modified here.
 #
 # Usage:
 #   repo-bootstrap.sh [--check]   # default: report status, no mutation
@@ -3023,11 +3028,13 @@ REPO_BOOTSTRAP_FILE_EOF
 OWNER_REPO_ERR=""
 BP_BODY_FILE=""
 BP_STDERR_FILE=""
+RS_BODY_FILE=""
 TMP_FILE=""
 cleanup() {
   [[ -n "${OWNER_REPO_ERR:-}" ]] && rm -f "$OWNER_REPO_ERR"
   [[ -n "${BP_BODY_FILE:-}"   ]] && rm -f "$BP_BODY_FILE"
   [[ -n "${BP_STDERR_FILE:-}" ]] && rm -f "$BP_STDERR_FILE"
+  [[ -n "${RS_BODY_FILE:-}"   ]] && rm -f "$RS_BODY_FILE"
   [[ -n "${TMP_FILE:-}"       ]] && rm -f "$TMP_FILE"
   return 0
 }
@@ -3236,6 +3243,32 @@ else
 fi
 
 # --------------------------------------------------------------------------
+# Branch rulesets (read-only, report only — issue #2810)
+# --------------------------------------------------------------------------
+# Branch protection exempts administrators by default. A ruleset binds everyone
+# who is not on its bypass list, and a disabled ruleset enforces nothing, so
+# the report names each branch ruleset with its enforcement. Which rulesets a
+# repo runs is the owner's choice: this probe never sets a gap, never changes
+# the exit code, and a failed read is a [SKIP] line, not an error.
+RS_STATE="unread"
+RS_LINES=""
+# A failed mktemp must not end the run under `set -e`: this probe is report only.
+RS_BODY_FILE=$(mktemp 2>/dev/null) || RS_BODY_FILE=""
+if [[ -n "$RS_BODY_FILE" ]] \
+   && gh api "repos/$OWNER_REPO/rulesets?per_page=100" >"$RS_BODY_FILE" 2>/dev/null; then
+  if RS_LINES=$(jq -r '
+    if type != "array" then error("rulesets response is not an array") else
+      .[] | select(.target == "branch")
+      | "\(.enforcement // "unknown")\t\(.name // "(unnamed)" | gsub("[\t\r\n]"; " "))"
+    end
+  ' "$RS_BODY_FILE" 2>/dev/null); then
+    RS_STATE="read"
+  else
+    RS_LINES=""
+  fi
+fi
+
+# --------------------------------------------------------------------------
 # Apply mode — install each missing file (never overwrites an existing one).
 # Write failure on any file exits 5 immediately, before any clean report,
 # so a mid-set failure cannot make other files or the run appear clean.
@@ -3367,6 +3400,22 @@ case "$BP_STATE" in
     fi
     ;;
 esac
+
+echo
+echo "Branch rulesets:"
+if [[ "$RS_STATE" != "read" ]]; then
+  echo "  [SKIP]      could not read rulesets (report only)"
+elif [[ -z "$RS_LINES" ]]; then
+  echo "  [NONE]      no branch rulesets"
+else
+  while IFS=$'\t' read -r _rs_enforcement _rs_name; do
+    case "$_rs_enforcement" in
+      active)   printf '  [OK]        "%s" is active\n' "$_rs_name" ;;
+      disabled) printf '  [OFF]       "%s" is disabled — its rules are not enforced\n' "$_rs_name" ;;
+      *)        printf '  [INFO]      "%s" enforcement: %s\n' "$_rs_name" "$_rs_enforcement" ;;
+    esac
+  done <<<"$RS_LINES"
+fi
 
 # --------------------------------------------------------------------------
 # Exit code
