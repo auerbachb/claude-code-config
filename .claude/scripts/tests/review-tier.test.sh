@@ -848,7 +848,13 @@ write_policy <<'EOF2'
 | docs | ci-only | docs/** | sure |
 EOF2
 expect_invalid "go-ahead: unknown value" "unknown Go-ahead"
-check "go-ahead: invalid policy → false" "false" "$(json_for 'docs/a.md' | jq -r .owner_go_ahead)"
+check "go-ahead: invalid policy with a Go-ahead column → true (fail closed)" "true" "$(json_for 'docs/a.md' | jq -r .owner_go_ahead)"
+write_policy <<'EOF2'
+| Tier | Gate | Paths |
+|---|---|---|
+| docs | ci-only-please | docs/** |
+EOF2
+check "go-ahead: invalid policy without the column → false" "false" "$(json_for 'docs/a.md' | jq -r .owner_go_ahead)"
 printf '# PM Config\n' > "$POLICY"
 check "go-ahead: absent policy → false" "false" "$(json_for 'src/a.ts' | jq -r .owner_go_ahead)"
 

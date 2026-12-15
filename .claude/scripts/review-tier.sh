@@ -114,7 +114,8 @@
 #   last two with one stderr warning). review-triggers-allowed.sh applies it.
 #   owner_go_ahead (issue #2812) is appended last: true when a candidate tier
 #   has Go-ahead `owner`, or when the file listing was truncated and the policy
-#   declares any such tier; false otherwise, including absent and invalid.
+#   declares any such tier, or when the policy is invalid and its section
+#   declares a Go-ahead column (fail closed); false otherwise.
 #   policy "absent"  — no section, or a section with no table → gate legacy:
 #                      every consumer keeps today's behaviour.
 #   policy "invalid" — unknown gate, missing Tier/Gate column, no header
@@ -850,6 +851,13 @@ gate_rank() {
 
 invalid() {
   warn "## $SECTION is invalid ($1) — resolving to the full gate"
+  # A repo whose table declares a Go-ahead column opted into guardrail tiers;
+  # an invalid policy there cannot say which files are guardrails, so every PR
+  # needs the owner's go-ahead (issue #2812). Elsewhere it stays false.
+  if printf '%s\n' "$SECTION_BODY" | grep -qiE '^[[:space:]]*\|?(.*\|)?[[:space:]]*[`*_]*go-ahead[`*_]*[[:space:]]*(\||$)'; then
+    OWNER_GO_AHEAD=true
+    warn "the invalid policy declares a Go-ahead column — every PR needs the owner's go-ahead until it is fixed"
+  fi
   emit invalid full "" "$1" '[]'
   exit 0
 }

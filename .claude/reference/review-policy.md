@@ -480,7 +480,7 @@ Paid tools can still review a PR from their own account settings — BugBot's ve
 
 A table may carry an optional **`Go-ahead`** column (issue #2812). `owner` marks a **guardrail** tier; a blank cell (or `-`) means none. Any other value makes the policy invalid. The column is independent of `Gate`: the strictest gate still wins, and a guardrail row is normally `full`.
 
-A PR for which any candidate tier says `owner` reports `owner_go_ahead: true` in `review-tier.sh --json`. So does a PR whose file listing was truncated, when the policy declares any go-ahead tier, because unseen files may be guardrail files. Absent and invalid policies report `false`, so keep a repo's own policy covered by a test (this repo's is, in `review-tier.test.sh`).
+A PR for which any candidate tier says `owner` reports `owner_go_ahead: true` in `review-tier.sh --json`. So does a PR whose file listing was truncated, when the policy declares any go-ahead tier, because unseen files may be guardrail files. An absent policy reports `false`. An invalid one reports `true` when its section declares a `Go-ahead` column, because it can no longer say which files are guardrails, and `false` otherwise. This repo's own policy is also checked by `review-tier.test.sh`.
 
 On such a PR `merge-gate.sh`:
 
