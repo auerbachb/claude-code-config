@@ -351,7 +351,7 @@ check "$(grep -q 'in another thread' <<<"$H_OUT" && echo false || echo true)" \
   "the invoker is not told the pause came from another thread"
 check "$(grep -q 'pause-all.sh --confirm-stops --session par-a' <<<"$H_OUT" && echo true || echo false)" \
   "the invoker is asked to confirm its own stops"
-check "$(grep -Fq 'pause-all.sh --confirm-stops --session "${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-default}}"' "$PAUSE_SKILL" && echo true || echo false)" \
+check "$(grep -Fq 'pause-all.sh --confirm-stops --session "${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-default}}" ${CLAUDE_CODE_HOST_SESSION_ID:+--host-session' "$PAUSE_SKILL" && echo true || echo false)" \
   "skill Step 3 has the invoking thread confirm its stops"
 
 # --- a thread resumed by /go-on or /pause-resume is not asked again ----------

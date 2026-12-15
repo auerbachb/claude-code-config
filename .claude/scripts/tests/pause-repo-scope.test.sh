@@ -345,6 +345,11 @@ check_eq "the order names the registered invoker" "parent" \
 check "$(grep -q 'invoking session is parent' "$OUT/adopt.err" && echo true || echo false)" \
   "the adoption is stated, not silent"
 check_eq "no gate is armed for the placeholder id" inactive "$(gate_of acme/app default)"
+"$PA" --apply --session parent --generation "$(jq -r .generation "$PD/current.d/4-acme-3-app.json")" >/dev/null 2>&1 || true
+"$PA" --confirm-stops --session default --host-session local_p >/dev/null 2>&1
+check_eq "confirm-stops with the placeholder id confirms the registered invoker" 0 "$?"
+check_eq "the wake list for the placeholder id never wakes the invoker" "local_g local_c local_o" \
+  "$("$PA" --wake-list --json --session default --host-session local_p 2>/dev/null | jq -r '[.wake[].host_session_id] | join(" ")')"
 
 echo
 echo "$PASS passed, $FAIL failed"

@@ -1124,6 +1124,7 @@ confirm_one() {
 
 do_confirm() {
   valid_session "$SESSION_ID" || die_usage "--session is required"
+  [[ -n "$HOST_SESSION" && -z "$SESSIONS_PATH" ]] && adopt_registered_self "$(collect_targets)"
   local rc
   if [[ -n "$GENERATION_OPT" ]]; then
     select_order "$SESSION_ID"
@@ -1286,6 +1287,7 @@ wake_text() {
 # Targets still to be woken, in dispatch order: sub-threads deepest first,
 # then the rest. The invoking session and stale entries are never woken.
 do_wake_list() {
+  [[ -n "$HOST_SESSION" && -z "$SESSIONS_PATH" ]] && adopt_registered_self "$(collect_targets)"
   select_order "$SESSION_ID"
   verify_current allow-closed || exit 4
   local generation receipts rows i n sid
