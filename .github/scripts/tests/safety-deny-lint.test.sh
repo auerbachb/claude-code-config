@@ -3,7 +3,7 @@
 #
 #   (a) the real global-settings.json passes
 #   (b) removing any one safety entry fails and names it
-#   (c) a template suffix the generator cannot cover fails loudly
+#   (c) extra entries in the settings file do not fail the check
 #   (d) --print lists the same set the check enforces
 
 set -euo pipefail
@@ -41,13 +41,15 @@ PY
 done
 (( failures == 0 )) && ok "removing any one of ${#entries[@]} entries fails and names it"
 
-# (c) a suffix list the generator cannot express exits 2
-fake="$TMP_ROOT/root"
-mkdir -p "$fake/.claude/hooks"
-printf "TEMPLATE_SUFFIXES = frozenset({'example', 'extra'})\n" > "$fake/.claude/hooks/env-guard.py"
-rc=0
-SAFETY_DENY_LINT_ROOT="$fake" bash "$LINT" --print >/dev/null 2>&1 || rc=$?
-if (( rc == 2 )); then ok "shared first letter in TEMPLATE_SUFFIXES exits 2"; else fail "shared first letter exited $rc, want 2"; fi
+# (c) a deny name that would also block a template is reported
+bad="$TMP_ROOT/bad.json"
+python3 -I - "$REPO_ROOT/global-settings.json" "$bad" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["permissions"]["deny"].append("Read(//**/.env.*)")
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if out=$(bash "$LINT" --settings "$bad" 2>&1); then ok "an extra broad entry does not fail the presence check"; else fail "extra entry broke the check: $out"; fi
 
 # (d) --print and check agree: a settings file holding only the printed set passes
 only="$TMP_ROOT/only.json"

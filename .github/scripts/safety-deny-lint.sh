@@ -9,14 +9,9 @@
 # is missing from the template, so a cleanup of the (much longer) noise list
 # cannot drop one by accident.
 #
-# The expected set is computed here, not copied:
-#   - .env read denies are generated from TEMPLATE_SUFFIXES in
-#     .claude/hooks/env-guard.py. An allow rule cannot carve an exception out
-#     of a deny rule, so the template carve-out is built into the deny patterns
-#     themselves with negated character classes: together they match every
-#     `.env.<suffix>` except the template suffixes (case-insensitive). The lint
-#     also checks that claim against sample names with Python's fnmatch.
-#   - credential-file and git-clean entries are the fixed list below.
+# The expected set is the fixed lists below. The .env names are literal: the
+# template carve-out (TEMPLATE_SUFFIXES in .claude/hooks/env-guard.py) holds
+# because no listed name can match a template, which this lint checks.
 # Rationale and the enforcement table: .claude/reference/safety-enforcement.md.
 #
 # Usage:
@@ -93,50 +88,46 @@ def template_suffixes(path):
     sys.exit(2)
 
 
-def both(c):
-    return f"[{c.lower()}{c.upper()}]"
-
-
-def env_suffix_patterns(words):
-    """Glob suffixes that, together, match every .env.<s> where s is not a template word."""
-    words = [w.lower() for w in words]
-    firsts = sorted({w[0] for w in words})
-    pats = ["", "[!" + "".join(c.lower() + c.upper() for c in firsts) + "]*"]
-    for first in firsts:
-        group = [w for w in words if w[0] == first]
-        if len(group) != 1:
-            # A shared first letter would need a deeper trie; fail loudly rather
-            # than emit patterns that silently deny a template.
-            print("safety-deny-lint: template suffixes share a first letter; extend the generator", file=sys.stderr)
-            sys.exit(2)
-        w = group[0]
-        for i in range(1, len(w)):
-            head = "".join(both(c) for c in w[:i])
-            pats.append(head)                      # a proper prefix of the word
-            pats.append(f"{head}[!{w[i].lower()}{w[i].upper()}]*")  # diverges at position i
-        pats.append("".join(both(c) for c in w) + "?*")  # the word plus more
-    return pats
+# Literal .env names only. Claude Code's path matcher does not honour negated
+# bracket classes ([!x] and [^x] act as positive classes; checked live on
+# 2.1.332), and an allow rule cannot carve an exception out of a deny, so a
+# single `.env.*` deny would also block the templates. The long tail of other
+# suffixes stays prose-only (.claude/reference/safety-enforcement.md).
+ENV_NAMES = [
+    ".env",
+    ".env.local",
+    ".env.*.local",
+    ".env.development",
+    ".env.dev",
+    ".env.production",
+    ".env.prod",
+    ".env.staging",
+    ".env.stage",
+    ".env.test",
+    ".env.ci",
+    ".env.preview",
+    ".env.keys",
+    ".env.backup",
+    ".env.bak",
+]
 
 
 def expected(words):
-    env = [f"Read({ENV_PREFIX}.env)"] + [f"Read({ENV_PREFIX}.env.{p})" for p in env_suffix_patterns(words)]
-    return env + CREDENTIAL_READS + GIT_CLEAN
+    return [f"Read({ENV_PREFIX}{n})" for n in ENV_NAMES] + CREDENTIAL_READS + GIT_CLEAN
 
 
 def carve_out_errors(words):
-    pats = [".env." + p for p in env_suffix_patterns(words)]
-    hit = lambda name: any(fnmatch.fnmatchcase(name, p) for p in pats)
+    """No .env deny may match a template file, in any letter case."""
     errs = []
-    allowed = [f".env.{w}" for w in words] + [f".env.{w.upper()}" for w in words] + [f".env.{w.capitalize()}" for w in words]
-    denied = [".env.", ".env.local", ".env.production", ".env.production.local", ".env.test", ".env.e",
-              ".env.ex", ".env.examples", ".env.example.local", ".env.exampl", ".env.s", ".env.sampler",
-              ".env.t", ".env.templates", ".env.temp", ".env.dev", ".env.staging", ".env.Local", ".env.1"]
-    for name in allowed:
-        if hit(name):
-            errs.append(f"template file {name} would be denied")
-    for name in denied:
-        if not hit(name):
-            errs.append(f"secret file {name} would stay readable")
+    templates = []
+    for w in words:
+        templates += [f".env.{w}", f".env.{w.upper()}", f".env.{w.capitalize()}"]
+    for n in ENV_NAMES:
+        for t in templates:
+            if fnmatch.fnmatchcase(t, n):
+                errs.append(f"deny pattern {n} would also block template {t}")
+        if "[" in n or "?" in n:
+            errs.append(f"deny pattern {n} uses a bracket class or ?, which Claude Code's matcher does not reliably honour")
     return errs
 
 

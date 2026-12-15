@@ -15,7 +15,7 @@ The test for a deny rule: "if Claude gets this wrong once, can it be taken back?
 | Prohibition (`safety.md`) | Enforcement | Detail |
 |---|---|---|
 | Modify, move or delete a `.env` file | **Hook** + **deny rule** | `env-guard.py` blocks Write/Edit/MultiEdit/NotebookEdit and mutating Bash on `.env` paths (best-effort token analysis). The `.env` Read denies also block Edit and Write on the same paths. |
-| Read a real `.env` file (new) | **Deny rule** | `Read(//**/.env)` plus generated `Read(//**/.env.<pattern>)` entries. Templates stay readable: see below. |
+| Read a real `.env` file (new) | **Deny rule** (common names) | `Read(//**/.env)` plus literal names such as `.env.local`, `.env.*.local`, `.env.production`. Other suffixes are prose only: see below. |
 | Read home credential files (new) | **Deny rule** | See the credential list below. |
 | `git clean` in any directory | **Deny rule** | `Bash(git clean)`, `Bash(git clean *)`, `Bash(git -C * clean -*)`, `Bash(git -c * clean -*)`. Forms not matched are listed below. |
 | Recursive `rm`, `git checkout .`, `git stash`, `git reset --hard` in the root repo | **Prose only** | Deliberately no deny rule: `/fixpr` rebases, the skills-worktree sync and the dirty-main quarantine depend on `reset --hard`, and these commands are legitimate inside worktrees. |
@@ -30,9 +30,11 @@ The test for a deny rule: "if Claude gets this wrong once, can it be taken back?
 | Paid AI review without owner approval in chat | **Script gate** | `paid-review-grant.sh --trigger` and `greptile-budget.sh --consume`; `bugbot-refused-head.sh` suppresses re-nudges. A hand-typed trigger comment is prose only. |
 | Gate work on a locally estimated quota | **Prose only**; reserve pause is a **hook** | `quota-reserve-guard.sh` pauses autonomous work only on the provider-reported weekly figure. |
 
-## `.env` template carve-out
+## `.env` names and the template carve-out
 
-An allow rule cannot carve an exception out of a deny rule, so `Read(**/.env.*)` would also deny `.env.example`. The deny patterns instead use negated character classes so that, together, they match every `.env.<suffix>` except `example`, `sample` and `template` in any letter case: one pattern for a first letter that starts none of the three, then for each template word, its proper prefixes, a divergence at each position, and the word followed by more text (so `.env.example.local` is denied). The lint generates the list from `TEMPLATE_SUFFIXES` in `.claude/hooks/env-guard.py` and checks it against sample names, so the hook and the deny rules cannot drift.
+An allow rule cannot carve an exception out of a deny rule, so `Read(//**/.env.*)` would also block `.env.example` (reads and edits, since a Read deny blocks Edit and Write on the same path). Claude Code's path matcher also does not honour negated bracket classes: checked live on 2.1.332, `[!eEsStT]` and `[^eEsStT]` both behave as positive classes, so a pattern set built from them blocks the templates and lets `.env.local` through.
+
+The deny list is therefore literal names: `.env`, `.env.local`, `.env.*.local`, `.env.development`, `.env.dev`, `.env.production`, `.env.prod`, `.env.staging`, `.env.stage`, `.env.test`, `.env.ci`, `.env.preview`, `.env.keys` (dotenvx private keys), `.env.backup`, `.env.bak`. None can match `.env.example`, `.env.sample` or `.env.template`, which the lint checks against `TEMPLATE_SUFFIXES` in `.claude/hooks/env-guard.py`. A secret file with any other suffix is still readable; that gap is prose only. Add a name here and in the lint when a project uses one.
 
 The `//**/` prefix anchors at the filesystem root, so a `.env` in another project or above the working directory is covered too.
 
