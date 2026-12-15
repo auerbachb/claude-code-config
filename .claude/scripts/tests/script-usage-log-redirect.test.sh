@@ -11,7 +11,7 @@
 #         the fix must not silently disable telemetry.
 #
 # Representatives cover both source layouts:
-#   - ac-gate.sh    — single-line telemetry write
+#   - pr-issue-ref.sh — single-line telemetry write
 #   - repo-root.sh  — continuation-line telemetry write
 # Both have offline, argument-safe invocations (--help / no-arg resolve).
 #
@@ -37,9 +37,9 @@ mkdir -p "$SANDBOX"   # note: deliberately NO .claude/ inside yet
 #     and no stray log materializes.
 # ---------------------------------------------------------------------------
 RC=0
-ERR="$(cd "$REPO_ROOT" && HOME="$SANDBOX" bash .claude/scripts/ac-gate.sh --help 2>&1 >/dev/null)" || RC=$?
-[[ "$RC" -eq 0 ]] || fail "(a) ac-gate.sh --help without ~/.claude exited rc=$RC (expected 0)"
-[[ -z "$ERR" ]] || fail "(a) ac-gate.sh --help leaked stderr without ~/.claude: $ERR"
+ERR="$(cd "$REPO_ROOT" && HOME="$SANDBOX" bash .claude/scripts/pr-issue-ref.sh --help 2>&1 >/dev/null)" || RC=$?
+[[ "$RC" -eq 0 ]] || fail "(a) pr-issue-ref.sh --help without ~/.claude exited rc=$RC (expected 0)"
+[[ -z "$ERR" ]] || fail "(a) pr-issue-ref.sh --help leaked stderr without ~/.claude: $ERR"
 [[ ! -e "$SANDBOX/.claude/script-usage.log" ]] || fail "(a) log file materialized without .claude/ present"
 
 # ---------------------------------------------------------------------------
@@ -57,8 +57,8 @@ ERR="$(cd "$REPO_ROOT" && HOME="$SANDBOX" bash .claude/scripts/repo-root.sh 2>&1
 mkdir -p "$SANDBOX/.claude"
 
 RC=0
-ERR="$(cd "$REPO_ROOT" && HOME="$SANDBOX" bash .claude/scripts/ac-gate.sh --help 2>&1 >/dev/null)" || RC=$?
-[[ "$RC" -eq 0 && -z "$ERR" ]] || fail "(c) ac-gate.sh --help with ~/.claude: rc=$RC stderr: $ERR"
+ERR="$(cd "$REPO_ROOT" && HOME="$SANDBOX" bash .claude/scripts/pr-issue-ref.sh --help 2>&1 >/dev/null)" || RC=$?
+[[ "$RC" -eq 0 && -z "$ERR" ]] || fail "(c) pr-issue-ref.sh --help with ~/.claude: rc=$RC stderr: $ERR"
 
 RC=0
 ERR="$(cd "$REPO_ROOT" && HOME="$SANDBOX" bash .claude/scripts/repo-root.sh 2>&1 >/dev/null)" || RC=$?
@@ -68,7 +68,7 @@ LOG="$SANDBOX/.claude/script-usage.log"
 if [[ ! -f "$LOG" ]]; then
   fail "(c) $LOG was not written — telemetry silently disabled"
 else
-  grep -q 'ac-gate.sh' "$LOG"   || fail "(c) log has no ac-gate.sh line (telemetry regressed for single-line sites)"
+  grep -q 'pr-issue-ref.sh' "$LOG"   || fail "(c) log has no pr-issue-ref.sh line (telemetry regressed for single-line sites)"
   grep -q 'repo-root.sh' "$LOG" || fail "(c) log has no repo-root.sh line (telemetry regressed for continuation sites)"
 fi
 

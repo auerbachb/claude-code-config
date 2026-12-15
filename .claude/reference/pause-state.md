@@ -205,15 +205,13 @@ The rule is deliberately conservative, as the issue's Notes prescribe:
 
 ```
 land  ←  merge-gate.sh exits 0 (gate MET on current HEAD)
-      ←  OR the ONLY outstanding blocker is unchecked Test Plan boxes
-          that verify mechanically against code already pushed on current HEAD
 
 park  ←  everything else
 ```
 
 **Why conservative:** Estimating "can this merge in ten minutes" cannot be done from a formula — bot review latency alone swamps any estimate. A PR awaiting a fresh CodeRabbit round is not ten-minute work: re-triggering and waiting is the case that should park. A PR that would have landed costs one pickup at resume; a PR merged on an optimistic estimate costs a revert and a rebase.
 
-**Why "gate met OR mechanical AC boxes":** The gate produces a binary answer on the current state. The mechanical-AC extension covers the narrow case where the gate itself is met (reviewer approved, CI green, no unresolved threads) but a Test Plan checkbox has not yet been ticked — something the verifier can do before dispatching `/wrap`. This extension is the exact shape of the Step 2 AC verification in `cr-merge-gate.md`.
+**Test Plan boxes never decide `land`:** they are not a merge step (Issue #1333).
 
 **Why subagents are never `land`:** A subagent is a running process, not a PR. It cannot be driven to a merge from outside; it reaches its own stopping point and writes its own handoff.
 

@@ -15,8 +15,6 @@ opt-in of issue #1544.
 | Test | What it covers |
 |------|----------------|
 <!-- catalog:rows:begin -->
-| [ac-checkboxes.test.sh](../tests/ac-checkboxes.test.sh) | Exercise CommonMark AC extraction, exact REST mutation and gate parity with offline fixtures |
-| [ac-gate.test.sh](../tests/ac-gate.test.sh) | Tests for `ac-gate.sh` — all exit codes, message assertions, both real regression failures (PR #588 / PR #593) |
 | [active-work-cap.test.sh](../tests/active-work-cap.test.sh) | Tests for `active-work-cap.sh` — cap resolution, the three count sources, and fail-loud read errors |
 | [admin-merge.test.sh](../tests/admin-merge.test.sh) | Tests for `admin-merge.sh` |
 | [ai-account-ledger.test.sh](../tests/ai-account-ledger.test.sh) | Verify metadata-only Codex backfill, idempotency, historical branch provenance, and rolling account/project reports. |
@@ -168,7 +166,7 @@ opt-in of issue #1544.
 | [pause-all.test.sh](../tests/pause-all.test.sh) | Three sessions across two repos pause together, an unreachable session stays unconfirmed, idle output is empty, forged and stale relays change nothing, resume writes nothing a second time and launches nothing, the relay hook registers sessions and tells only a targeted thread, unconfirmed pauses are listed and resumable, and plain pause parsing and gates are unchanged |
 | [pause-multisession.test.sh](../tests/pause-multisession.test.sh) | Tests per-session pause records and resume receipts (#1576) — interleaved concurrent pause writes staying independent, the extracted `/pause-resume` Step 1 selection program returning every un-resumed record newest-first, no masking when one is marked resumed, the legacy `.pause` / `.suspend` singletons as union members rather than an empty-map else-branch, and per-session resume receipts |
 | [pause-repo-scope.test.sh](../tests/pause-repo-scope.test.sh) | A parent, child and idle grandchild pause together with an unrelated same-repo thread while another repo is untouched, the grandchild's two Monitors are named under their owner and block confirmation until stopped, lineage comes only from the recorded listing, per-repo orders do not supersede each other, text and non-live calls write nothing, and one repo-wide resume order names every parked thread once |
-| [phase-c-merger-classifier.test.sh](../tests/phase-c-merger-classifier.test.sh) | Phase C Step 1 classifier admits the ac-gate job plus its exact workflow inventory row, and still blocks a real other failure (issue #2555) |
+| [phase-c-merger-classifier.test.sh](../tests/phase-c-merger-classifier.test.sh) | Phase C Step 1 classifier strips only the BEHIND line and keeps every other blocker (issues #1563, #1333) |
 | [phone-push-wait.test.sh](../tests/phone-push-wait.test.sh) | Tests for `phone-push-wait.sh` |
 | [pipeline-ceiling-consumers.test.sh](../tests/pipeline-ceiling-consumers.test.sh) | Static check that `/subagent`, `/pm`, and `/wave` read the pipeline ceiling from `active-work-cap.sh --ceiling` instead of a literal |
 | [pm-away-declare.test.sh](../tests/pm-away-declare.test.sh) | Proves /pm --away maps its value onto presence.sh set away through the existing parsers, and refuses unreadable values in one line |

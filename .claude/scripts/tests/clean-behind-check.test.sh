@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # clean-behind-check.test.sh — Offline unit tests for clean-behind-check.sh (issues #631, #667).
 # catalog: tests — Tests for `clean-behind-check.sh`
-# Stubs `gh`, `merge-gate.sh`, and `ac-checkboxes.sh` so no network / real repo is
+# Stubs `gh` and `merge-gate.sh` so no network / real repo is
 # touched. Run from repo root: bash .claude/scripts/tests/clean-behind-check.test.sh
 set -uo pipefail
 
@@ -16,7 +16,7 @@ export HOME="$TMP/home"; mkdir -p "$HOME/.claude"
 BIN="$TMP/bin"; mkdir -p "$BIN"
 SCRIPTS="$TMP/scripts"; mkdir -p "$SCRIPTS"
 
-# clean-behind-check.sh resolves merge-gate.sh + ac-checkboxes.sh next to itself,
+# clean-behind-check.sh resolves merge-gate.sh next to itself,
 # so run a copy from $SCRIPTS alongside the fakes.
 cp "$SRC" "$SCRIPTS/clean-behind-check.sh"; chmod +x "$SCRIPTS/clean-behind-check.sh"
 SUT="$SCRIPTS/clean-behind-check.sh"
@@ -63,20 +63,6 @@ exit "${FAKE_GATE_EXIT:-1}"
 EOF
 chmod +x "$SCRIPTS/merge-gate.sh"
 
-# --- Fake ac-checkboxes.sh: emits the --extract JSON array. -------------------
-# NOTE: the default JSON is set via a plain assignment, NOT a ${VAR:-default}
-# fallback — bash parameter-expansion defaults terminate at the first literal
-# `}`, which would truncate a brace-containing JSON default into garbage.
-cat > "$SCRIPTS/ac-checkboxes.sh" <<'EOF'
-#!/usr/bin/env bash
-AC="${FAKE_AC_JSON:-}"
-if [ -z "$AC" ]; then
-  AC='[{"index":0,"checked":true,"text":"a"},{"index":1,"checked":true,"text":"b"}]'
-fi
-echo "$AC"
-exit "${FAKE_AC_EXIT:-0}"
-EOF
-chmod +x "$SCRIPTS/ac-checkboxes.sh"
 
 # --- Fake gh (safe defaults describe a green, clean-BEHIND, no-overlap PR). ---
 # Emulates gh 2.48.0: rejects any `pr view` field list containing `baseRefOid`.
@@ -225,11 +211,12 @@ FAKE_MERGESTATE='CLEAN' FAKE_GATE_MET='true' FAKE_GATE_MISSING='[]' run 1
 expect_rc 1 "CLEAN (not BEHIND) → exit 1 (nothing to offer)"
 grep_ok "not BEHIND" "reason explains there is no clean-behind bypass to offer"
 
-# 6. AC not fully verified (one unchecked Test Plan box) → not safe.
-FAKE_AC_JSON='[{"index":0,"checked":true,"text":"a"},{"index":1,"checked":false,"text":"b"}]' run 1
-expect_rc 1 "unchecked AC box → exit 1 (not safe)"
-expect_field '.ac.all_checked' 'false' "ac.all_checked false with an unchecked box"
-grep_ok "acceptance criteria not fully verified" "reason names the AC gap"
+# 6. Test Plan checkboxes are not part of the verdict (Issue #1333): no
+#    ac-checkboxes.sh helper is present here, the result is still safe, and the
+#    JSON carries no `ac` block.
+run 0
+expect_rc 0 "clean BEHIND is safe without any Test Plan checkbox check"
+expect_field 'has("ac")' 'false' "no ac block in the JSON"
 
 # 7. No churn: main did NOT advance past PR head → advisory false, still safe.
 FAKE_AHEAD_BY='0' FAKE_NEWEST_BASE_AT='2026-07-20T00:00:00Z' run 1

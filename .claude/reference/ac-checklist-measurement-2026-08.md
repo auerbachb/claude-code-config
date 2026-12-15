@@ -1,5 +1,12 @@
 # AC Checklist Effectiveness — Measurement (2026-08-26)
 
+> **Decision (2026-12-15, owner in chat):** Test Plan and acceptance-criteria
+> checkboxes no longer gate a merge. Agents do not verify or tick them, the
+> `ac-gate` workflow and its scripts are removed, and the sections stay in
+> issues and PRs as written notes. The merge gate keeps review approval on
+> HEAD, terminal green CI and resolved threads. The text below is the
+> original measurement and still describes the old machinery.
+
 Point-in-time measurement for Issue #1333: *across merged PRs, has the mandatory
 AC / Test-plan verification at merge time ever caught something CI, the AI
 reviewers, or manual testing did not?*

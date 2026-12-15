@@ -74,7 +74,7 @@ chmod +x "$SCRIPTS/merge-gate.sh"
 # FAKE_CBC_EXIT_SEQ — space-separated per-call exit codes ("0 1" = safe on the
 #                     pre-flight call, unsafe on the pre-merge re-validation).
 #                     Requires FAKE_CBC_COUNT_FILE to count calls.
-# FAKE_CBC_OVERLAP_COUNT / FAKE_CBC_AC_ALL_CHECKED / FAKE_CBC_RESIDUAL /
+# FAKE_CBC_OVERLAP_COUNT / FAKE_CBC_RESIDUAL /
 # FAKE_CBC_REASONS / FAKE_CBC_MERGE_STATE / FAKE_CBC_MERGEABLE control the
 # mechanical evidence emitted for each call.
 # FAKE_CBC_LOG (issue #1257) — when set, every invocation's raw argv ("$*") is
@@ -130,7 +130,6 @@ jq -cn \
   --arg mergeable "${FAKE_CBC_MERGEABLE:-MERGEABLE}" \
   --arg head "${FAKE_CBC_HEAD:-deadbeefcafedeadbeefcafedeadbeefcafedead}" \
   --argjson overlap "$OVERLAP" \
-  --argjson ac_all_checked "${FAKE_CBC_AC_ALL_CHECKED:-true}" \
   --argjson residual "$RESIDUAL" \
   --argjson reasons "$REASONS" '{
   safe_to_offer: ($rc == 0), head_sha: $head,
@@ -138,7 +137,6 @@ jq -cn \
   merge_state: $merge_state,
   mergeable: $mergeable,
   residual_blockers: $residual,
-  ac: {checked: (if $ac_all_checked then 6 else 5 end), total: 6, all_checked: $ac_all_checked},
   file_overlap: {count: $overlap, granularity: "hunk"},
   churn: {base_ahead_by: 2}
 }'
@@ -470,7 +468,7 @@ grep_ok "shape:      plain" "evidence report names the shape"
 grep_ok "head SHA:   deadbeefcafedeadbeefcafedeadbeefcafedead" "evidence report carries the head SHA"
 grep_ok "base ahead by:  2 commit" "evidence report carries base_ahead_by from the re-validation"
 grep_ok "file overlap:   0 (hunk granularity)" "evidence report carries the hunk-level overlap count"
-grep_ok "AC checkboxes:  6/6" "evidence report carries the AC counts"
+if ! grep -q "AC checkboxes" <<<"$OUT"; then ok "evidence report no longer carries Test Plan counts"; else bad "evidence report still prints AC counts"; fi
 grep_ok "solo-owner verified" "evidence report carries the solo-owner note"
 
 # 19. Repeat guard: a second --auto-plain on the SAME PR refuses and prints.
@@ -565,18 +563,14 @@ grep_ok "authorship guard" "auto-plain refusal names the authorship guard"
 log_absent "^pr merge" "no merge call for a non-author PR under --auto-plain"
 log_absent "protection/enforce_admins" "no protection API call for a non-author PR under --auto-plain"
 
-# 23b. AC gate: --auto-plain without --ac-verified refuses and prints. The ticked-
-#      checkbox proxy in clean-behind-check.sh is not per-criterion verification,
-#      and an unattended merge must not rest on it (BugBot high-severity finding).
+# 23b. Test Plan checkboxes no longer gate a merge (Issue #1333): --auto-plain
+#      merges without --ac-verified, which is now an accepted no-op.
 new_log
 FAKE_GATE_EXIT=1 FAKE_CBC_EXIT=0 FAKE_GATE_MISSING="$BEHIND_ONLY" FAKE_PROTECTION="$PLAIN_PROT" \
   run 7 --auto-plain --repo-path "$CLONE" --branch main
-expect_rc 8 "--auto-plain without --ac-verified refuses (exit 8)"
-grep_ok "AUTO_PLAIN_REFUSED: reason=ac-unverified" "AC refusal names the missing attestation"
-grep_ok "Step 2" "AC refusal points at cr-merge-gate.md Step 2"
-log_absent "^pr merge" "AC refusal issues no merge call"
-log_absent "protection/enforce_admins" "AC refusal issues no protection API call"
-grep_ok "gh pr merge 7 --squash --admin" "AC refusal falls back to printing the command"
+expect_rc 0 "--auto-plain without --ac-verified merges (exit 0)"
+log_present "^pr merge 7 --squash --admin" "merge call issued without the AC attestation"
+log_absent "protection/enforce_admins" "no protection API call"
 
 # 23c. Repeat guard must FAIL CLOSED: when the marker cannot be written, refuse
 #      rather than merge with the retry guard silently disarmed (BugBot finding).

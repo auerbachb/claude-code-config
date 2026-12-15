@@ -12,7 +12,6 @@ Back to the [reference index](../README.md).
 - `wait-handoff-selection.md` — pinned scoped/legacy wait persistence, locked identity guards, migration refusal and explicit repair (Issue #1975)
 - `incremental-skill-loading.md` — operation/phase loading contract, source-measured `/issue-maker` pilot traces, recovery and parity checklist, and ordered migration roadmap for `/pm`, `/subagent`, `/wrap`, and `/pr-monitor-and-manage` (#1872)
 
-- `ac-gate.md` — exemption logic, exact heading, three ordered checks, exit codes, and both real regression failures (PR #588 / PR #593) for `ac-gate.sh` CI gate (#1281)
 - `admin-merge-auto-plain.md` — mechanism and contracts for the one `admin-merge.sh --auto-plain` shape Claude may execute itself; plain vs protection-modifying shape distinction (#754)
 - `ai-quotas.md` — overview and index of the quota reference: the `~/.claude/ai-quotas.json` schema, per-account profile layout, where each provider keeps its credential (and why the macOS Keychain suffix is observed rather than derived), the display-only boundary for `/quotas-setup` (#1666), the one reserve consumer (#1863), and a topic map to the files below (split by topic in Issue #2180)
 - `ai-quotas-reader.md` — the shared `/quotas` reader contract: row shape, statuses, test seams, overage and the cheapest-next hint, the read-outcome ledger, ordered usage sources and browser diagnostics, the last-known folder, the FETCHED column, paid usage, resets and top tier, and plan tier (#1667, #1669; Issue #2180)

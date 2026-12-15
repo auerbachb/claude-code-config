@@ -110,7 +110,7 @@ One knob, read by **`.claude/scripts/quotas-cheapest-next.sh`** behind `/quotas`
 
 No hosting/deployment infrastructure detected (no Railway, Vercel, Fly.io, Render, Supabase, Neon, Netlify, or Node/Python package manifests at repo root). This repo is a Claude Code configuration/skills distribution — it ships shell scripts, Markdown skill/rule definitions, and GitHub Actions workflows, not a deployed service.
 
-- **CI:** GitHub Actions — `ac-gate.yml`, `cr-plan-on-issue.yml`, `cursor-review-pr-comment.yml`, `hook-scripts.yml`, `pr-claim-check.yml`, `rule-lint.yml`
+- **CI:** GitHub Actions — `cr-plan-on-issue.yml`, `cursor-review-pr-comment.yml`, `hook-scripts.yml`, `pr-claim-check.yml`, `rule-lint.yml`
 - **Test sandbox:** `tests/Dockerfile` (Ubuntu 22.04) — isolated container for `setup.sh` / `setup-skills-worktree.sh` test scenarios; not a deployment artifact
 - **Review bots:** CodeRabbit (`.coderabbit.yaml`)
 
@@ -130,7 +130,7 @@ No hosting/deployment infrastructure detected (no Railway, Vercel, Fly.io, Rende
   - `tests/` — bash + Python test suite, runs in a Docker sandbox
 - **Database patterns:** none (no ORM/migrations directories)
 - **Test patterns:** `tests/test-setup.sh` (bash, 7 scenarios for setup/worktree scripts) + `tests/test_*.py` (Python unit tests: config protection, CR-plan filter, env guard, merge-conflict resolve, worktree guard)
-- **CI:** `.github/workflows/` — `ac-gate.yml`, `cr-plan-on-issue.yml`, `cursor-review-pr-comment.yml`, `hook-scripts.yml`, `pr-claim-check.yml`, `rule-lint.yml`
+- **CI:** `.github/workflows/` — `cr-plan-on-issue.yml`, `cursor-review-pr-comment.yml`, `hook-scripts.yml`, `pr-claim-check.yml`, `rule-lint.yml`
 - **Config files:** `.coderabbit.yaml`, `global-settings.json`
 
 ## Team

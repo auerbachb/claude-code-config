@@ -46,8 +46,7 @@
 #                      merge, and prints an evidence report. Contains no
 #                      protection-modifying call. Any other diagnosed shape is a
 #                      hard refusal (exit 8) that falls back to printing, as does a
-#                      second attempt on the same PR (repeat guard) and a missing
-#                      --ac-verified attestation. REQUIRES --ac-verified.
+#                      second attempt on the same PR (repeat guard).
 #   --execute          USER-INVOKED ONLY. Toggle shape: run the toggle-merge-toggle
 #                      dance with a trap that re-enables enforce_admins on any
 #                      failure, then verify protection is restored and the PR merged.
@@ -69,14 +68,8 @@
 #   --branch <name>     Protected branch (default: the PR's base branch).
 #   --defer-bookkeeping  In --auto-plain, leave post-merge bookkeeping to /wrap
 #                        after its issue completion assessment.
-#   --ac-verified       REQUIRED by --auto-plain. Caller attests it has completed
-#                       cr-merge-gate.md Step 2 — per-criterion Test Plan
-#                       verification against the code at the CURRENT SHA — for this
-#                       PR. clean-behind-check.sh only confirms the checkboxes are
-#                       ticked, which is a mechanical proxy, not verification; an
-#                       unattended merge must not rest on the proxy alone. Without
-#                       this flag --auto-plain refuses (exit 8) and prints instead.
-#                       Ignored by every other mode.
+#   --ac-verified       Accepted and ignored. Test Plan checkboxes no longer gate
+#                       a merge (Issue #1333); kept so older callers still run.
 #   --force-solo        Skip the solo-owner heuristic (treat repo as solo-owned).
 #   --reviewer cr|bugbot|greptile   Pass through to merge-gate.sh.
 #   --allow-nonauthor   Bypass the issue #733 authorship guard (see below). Pass
@@ -130,7 +123,7 @@
 #        A read-only mode with an auto-resolved bad path keeps warning and
 #        continuing in the cwd it derived that path from.
 #   8 — refused by --auto-plain: the diagnosed shape is not `plain` (protection
-#        modification is prohibited for Claude), --ac-verified was not passed, an
+#        modification is prohibited for Claude), an
 #        auto attempt already ran for this PR, or the repeat-guard marker could not
 #        be written. The bypass command is printed; nothing was executed.
 #   9 — refused by --auto-plain or --execute before any merge or protection
@@ -196,10 +189,6 @@ REPO_PATH_OVERRIDE=""
 BRANCH_OVERRIDE=""
 FORCE_SOLO=false
 REVIEWER_OVERRIDE=""
-# AC attestation (issue #754 review): --auto-plain merges unattended, so it must
-# not rest on clean-behind-check.sh's ticked-checkbox proxy alone. The caller
-# asserts it ran cr-merge-gate.md Step 2 against the code at the current SHA.
-AC_VERIFIED=false
 DEFER_BOOKKEEPING=false
 # Authorship guard (issue #733): a bypass merge is the most consequential PR
 # write. Refuse non-author PRs unless the caller passes --allow-nonauthor under
@@ -231,7 +220,7 @@ while [[ $# -gt 0 ]]; do
       [[ -z "$BRANCH_OVERRIDE" ]] && { echo "ERROR: --branch requires a value" >&2; exit 2; }
       shift 2 ;;
     --force-solo) FORCE_SOLO=true; shift ;;
-    --ac-verified) AC_VERIFIED=true; shift ;;
+    --ac-verified) shift ;;  # no-op since Issue #1333
     --defer-bookkeeping) DEFER_BOOKKEEPING=true; shift ;;
     --allow-nonauthor) ALLOW_NONAUTHOR=true; shift ;;
     --reviewer)
@@ -552,7 +541,7 @@ fi
 # files, rebasing is pure churn and an admin squash-merge is safe — `gh pr merge
 # --admin` merges a BEHIND branch regardless of the "require up to date" rule.
 # Step over BEHIND ONLY when clean-behind-check.sh confirms its mechanical axes
-# are safe (not CONFLICTING, AC checked, no base-delta↔PR-file overlap). The
+# are safe (not CONFLICTING, no base-delta↔PR-file overlap). The
 # helper may still exit 1 when its bundled merge-gate run reports only the branch-
 # protection reviewDecision note that admin-merge is independently allowed to
 # bypass. Keep that note separate from the mechanical clean-BEHIND verdict so the
@@ -574,7 +563,6 @@ clean_behind_evidence_allows_admin() {
     and .mergeable == "MERGEABLE"
     and ((.file_overlap.count | type) == "number")
     and .file_overlap.count == 0
-    and .ac.all_checked == true
     and ((.residual_blockers | type) == "array")
     and all(.residual_blockers[];
       type == "string" and test($review_blocker_re))
@@ -969,18 +957,6 @@ if [[ "$MODE" == "auto-plain" ]]; then
     exit 8
   fi
 
-  # AC gate — clean-behind-check.sh only confirms the Test Plan checkboxes are
-  # ticked, which is a mechanical proxy; cr-merge-gate.md Step 2's per-criterion
-  # verification against the code at the current SHA is a separate, NON-NEGOTIABLE
-  # step. With a human pasting the command, Step 2 had a second chance to happen;
-  # unattended it does not, so the caller must attest it ran.
-  if [[ "$AC_VERIFIED" != true ]]; then
-    echo "AUTO_PLAIN_REFUSED: reason=ac-unverified — pass --ac-verified only after completing cr-merge-gate.md Step 2 (per-criterion Test Plan verification against the code at this SHA). Ticked checkboxes alone are a proxy, not verification. Printing the command instead." >&2
-    print_warning_block
-    echo "$BYPASS_CMD"
-    exit 8
-  fi
-
   # Repeat guard — one auto attempt per PR. A successful merge is terminal, so a
   # second attempt can only follow a failure the pre-flight could not see;
   # retrying it on every /babysit-pr tick would hammer the API and mask the real
@@ -1075,7 +1051,6 @@ if [[ "$MODE" == "auto-plain" ]]; then
   echo "# authorized by clean-behind-check.sh, re-validated immediately before the merge:"
   echo "#   base ahead by:  $(ev '.churn.base_ahead_by') commit(s)"
   echo "#   file overlap:   $(ev '.file_overlap.count') ($(ev '.file_overlap.granularity') granularity)"
-  echo "#   AC checkboxes:  $(ev '.ac.checked')/$(ev '.ac.total') checked"
   echo "# $SOLO_NOTE"
   echo "# ───────────────────────────────────────────────────────────────────"
   exit 0

@@ -57,7 +57,7 @@ A missing exit report is a crash **only** when the runtime's own structured clas
    - `merge_ready` → proceed to step 3 (launch Phase C). This is the single Phase-C-advancing terminal.
    - `clean`, `fixes_pushed`, or `exhaustion` → launch replacement Phase B within 60s, update `session-state.json` (keep phase B; record new SHA/remaining work as applicable), and **STOP**. Report `exhaustion` (a failure); `clean`/`fixes_pushed` are silent (`CLAUDE.md` #3).
 3. **Verify review state via GitHub API.** Confirm the merge gate per `cr-merge-gate.md` Step 1. If verification fails, launch replacement Phase B instead of Phase C — STOP.
-4. **Launch Phase C within 60 seconds.** No merge-approval pause — Phase C runs `/wrap` silently once gate + AC pass. Include the handoff path.
+4. **Launch Phase C within 60 seconds.** No merge-approval pause — Phase C runs `/wrap` silently once the gate passes. Include the handoff path.
 5. **Update `session-state.json`.** Record phase transition and HEAD SHA.
 
 ## Phase C Completion Protocol (MANDATORY)

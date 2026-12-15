@@ -68,7 +68,7 @@ has "$GO_ON" 'unclassifiable'
 has "$GO_ON_PREPARE" '^## Step 0b: Identify context'
 for step in 'Step 1: Check for an inherited rebase' 'Step 2: Run local CR review' \
             'Step 6: Check for review response' 'Step 8: Check merge gate' \
-            'Step 9: Verify acceptance criteria'; do
+            'Step 10: Report completion'; do
   has_module "$step"
 done
 

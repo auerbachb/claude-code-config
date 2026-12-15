@@ -33,7 +33,7 @@ plans such as the "## Coding Plan" reply format (e.g. issue #452).
 
 Usage: cr-plan-filter.py [comments.json]
   Reads the JSON from the given file, or from stdin when no path is given
-  (cr-plan.sh stages gh output to a temp file — the ac-checkboxes.sh pattern —
+  (cr-plan.sh stages gh output to a temp file —
   so gh failures and filter failures surface separately).
 
 Exit codes:

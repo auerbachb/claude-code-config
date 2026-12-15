@@ -1,6 +1,6 @@
 ---
 name: merge
-description: Squash merge the current PR. Verifies merge gate and acceptance criteria before merging.
+description: Squash merge the current PR. Verifies the merge gate before merging.
 ---
 
 Squash merge the current PR. This is the "we're done here" command.
@@ -22,19 +22,17 @@ resolve_script() {
 }
 PR_AUTHORSHIP_SH=$(resolve_script pr-authorship.sh || true)
 MERGE_GATE_SH=$(resolve_script merge-gate.sh || true)
-AC_CHECKBOXES_SH=$(resolve_script ac-checkboxes.sh || true)
 CI_STATUS_SH=$(resolve_script ci-status.sh || true)
 MAIN_SYNC_SH=$(resolve_script main-sync.sh || true)
 MERGE_TARGET_ROOT_SH=$(resolve_script merge-target-root.sh || true)
 PAID_GRANT_SH=$(resolve_script paid-review-grant.sh || true)  # optional: owner-approved paid reviews (#1898)
 [[ -n "$PR_AUTHORSHIP_SH" ]] || { echo "ERROR: pr-authorship.sh not found (checked all three paths) — merge authorship gate unavailable" >&2; exit 1; }
 [[ -n "$MERGE_GATE_SH" ]] || { echo "ERROR: merge-gate.sh not found (checked all three paths) — merge gate unavailable" >&2; exit 1; }
-[[ -n "$AC_CHECKBOXES_SH" ]] || { echo "ERROR: ac-checkboxes.sh not found (checked all three paths) — acceptance verification unavailable" >&2; exit 1; }
 ```
 
 ## When to use /merge vs /wrap
 
-- Use **/merge** for a quick mid-session merge when you'll continue working in the same session. It handles AC verification, CI check, and squash-merge — nothing else.
+- Use **/merge** for a quick mid-session merge when you'll continue working in the same session. It handles the merge gate, CI check, and squash-merge — nothing else.
 - Use **/wrap** for end-of-session cleanup. /wrap is a superset: runs the same merge flow PLUS detects follow-up issues, extracts session lessons, and syncs root `main`.
 - If you're done for the session, use /wrap. If you're merging and immediately starting the next issue, use /merge.
 - Note: /merge aborts if invoked from inside a worktree (see Step 1) — use /wrap in that case because it can run from the active worktree and leaves stale worktree/branch cleanup to `/pm-clean`.
@@ -114,37 +112,9 @@ For a stale code-owner approval, follow [Code-owner bot approvals](../../referen
 
 Reviewer assignment is resolved automatically from `~/.claude/session-state.json` and live history. Pass `--reviewer cr|bugbot|greptile` to `merge-gate.sh` to override — those three are `merge-gate.sh`'s complete set (it rejects anything else with exit `2`), and it is a different flag from `reply-thread.sh`'s `--reviewer cr|bugbot|greptile|codeant|graphite` (graphite kept only while the retired App still posts).
 
-### Step 3: Verify acceptance criteria
+### Step 3: Pin the verified HEAD
 
-Before acceptance verification, bind `AC_VERIFIED_HEAD` to the Step 2 gate’s `head_sha` and carry it into Step 5.
-
-Use the shared `ac-checkboxes.sh` helper to parse and tick Test Plan items. All Test Plan checkboxes must be checked off before proceeding. If any fail verification, stop and report — do NOT merge with unchecked boxes.
-
-```bash
-# 1. Extract items (JSON array of {index, checked, text})
-ITEMS=$("$AC_CHECKBOXES_SH" "$PR_NUM" --extract)
-AC_EXIT=$?
-```
-
-Exit codes from `--extract`:
-- `0` → `$ITEMS` is a JSON array. Verify each unchecked item against the code, then tick the ones that pass.
-- `1` → no Test Plan section. Stop and tell the user: "PR has no Test Plan section — cannot verify acceptance criteria."
-- `3` → PR not found. Stop.
-- `2` → internal script error. Surface stderr (`[script-error]`) and stop.
-
-After verification, tick passing items — and **capture the tick exit code**:
-
-```bash
-"$AC_CHECKBOXES_SH" "$PR_NUM" --tick "0,2,3"  # or --all-pass
-TICK_EXIT=$?
-```
-
-Exit codes from `--tick`/`--all-pass`:
-- `0` → body updated (or noop — nothing to tick). Proceed.
-- `4` → `gh pr edit` failed. Surface stderr (`[gh-error]`) and stop — do NOT merge.
-- `2` / other non-zero → internal script error. Surface stderr and stop.
-
-If any item fails verification, do NOT tick it — stop and report the failure. Do NOT merge with any unchecked AC.
+Bind `VERIFIED_HEAD` to the Step 2 gate’s `head_sha` and carry it into Step 5. Test Plan checkboxes are not checked or ticked before merging (`cr-merge-gate.md` Step 2).
 
 ### Step 4: CI verification (handled by Step 2)
 
@@ -162,7 +132,7 @@ If Step 2 reported `missing` entries about CI ("CI has N failing check-run(s): .
 
 ### Step 5: Squash merge
 
-**Merge execution:** After Steps 2–3 pass, run `gh pr merge --squash` with no pre-merge prompt — per `CLAUDE.md` "PR MERGE AUTHORIZATION" and `cr-merge-gate.md` Step 3. Gate/CI/AC/worktree failures still stop as above. `/merge` skips `/wrap`'s follow-ups and lessons only.
+**Merge execution:** After Steps 2–3 pass, run `gh pr merge --squash` with no pre-merge prompt — per `CLAUDE.md` "PR MERGE AUTHORIZATION" and `cr-merge-gate.md` Step 3. Gate/CI/worktree failures still stop as above. `/merge` skips `/wrap`'s follow-ups and lessons only.
 
 Bind the repository for both merge paths from the verified PR URL before running either command.
 
@@ -174,9 +144,9 @@ CURRENT_REPO="${CURRENT_REPO%/pull/$PR_NUM}"
 LEDGER_SH=$(resolve_script unreviewed-merge-ledger.sh) || exit 5
 ```
 
-For a reviewed merge, use `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$AC_VERIFIED_HEAD"`. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Ledger exit `10`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
+For a reviewed merge, use `"$LEDGER_SH" merge --pr "$PR_NUM" --repo "$CURRENT_REPO" --sha "$VERIFIED_HEAD"`. Exit `9` from the ledger's `merge --gate-json` means the gate is a normal approved gate, not an override, and nothing merged — use this `--sha` route. Ledger exit `10`: Stop on `unverified-closing-reference`. Nothing merged. Do not rebase or offer a bypass. Follow [Verify scope before closing](../../reference/issue-completion.md#verify-scope-before-closing). Gate-shape-to-helper table: `.claude/scripts/docs/merge-gate-sequencing.md` §Which merge helper for which gate (issue #2432).
 
-**No-review override (issue #1899).** When `.no_review_override.applied == true`, replace the plain merge above. First **re-run `merge-gate.sh` into the gate JSON** after AC verification. Require a met override and the refreshed merge state permitted in [wrap Step 2.4](../wrap/SKILL.md#step-24-squash-merge). Execute its `wrap-no-review-override-merge` boundary with the full refreshed JSON. Once GitHub confirms the merge, execute `wrap-record-no-review-merge` and relay its report suffix. If recording fails, retain the snapshot and retry through /wrap's already-merged entry. See [the ledger contract](../../reference/no-review-override.md).
+**No-review override (issue #1899).** When `.no_review_override.applied == true`, replace the plain merge above. First **re-run `merge-gate.sh` into the gate JSON** after Step 3. Require a met override and the refreshed merge state permitted in [wrap Step 2.4](../wrap/SKILL.md#step-24-squash-merge). Execute its `wrap-no-review-override-merge` boundary with the full refreshed JSON. Once GitHub confirms the merge, execute `wrap-record-no-review-merge` and relay its report suffix. If recording fails, retain the snapshot and retry through /wrap's already-merged entry. See [the ledger contract](../../reference/no-review-override.md).
 
 Do NOT use `--delete-branch`. That flag attempts local branch deletion immediately, which fails when run from a worktree (the branch is still checked out). Handle branch cleanup in Step 5a below.
 

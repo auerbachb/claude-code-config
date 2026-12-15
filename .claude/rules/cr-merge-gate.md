@@ -1,9 +1,9 @@
 # Merge Gate & Pre-Merge Verification
 
 > **This is the single authoritative definition of the merge gate.** All other rule files reference this file instead of duplicating it.
-> **Always:** Verify merge gate before any merge. Verify CI. Verify AC checkboxes against code. After gate + AC pass, auto-run full `/wrap` (Step 3).
-> **Ask first:** Never for merge once gate + AC pass — proceed silently via `/wrap` (Step 3).
-> **Never:** Merge without meeting the gate. Merge with failing CI. Merge with unchecked AC boxes.
+> **Always:** Verify merge gate before any merge. Verify CI. After the gate passes, auto-run full `/wrap` (Step 3).
+> **Ask first:** Never for merge once the gate passes — proceed silently via `/wrap` (Step 3).
+> **Never:** Merge without meeting the gate. Merge with failing CI. Verify or tick Test Plan checkboxes as a merge step (Step 2).
 
 ## Polling exit criterion
 
@@ -48,35 +48,22 @@ Every thread must be `isResolved: true` via GraphQL `reviewThreads` (REST misses
 **Do not infer “behind base” from `mergeStateStatus: "BLOCKED"` alone.** Read **`mergeStateStatus` and `mergeable`** explicitly (`gh pr view <N> --json mergeStateStatus,mergeable,reviewDecision` — same as `merge-gate.sh`).
 
 - **`CLEAN`** — OK for merge once Steps 1–1c and 1b pass.
-- **`BEHIND`** — Verify and check each Test Plan item against this HEAD (Step 2), then run `.claude/scripts/clean-behind-check.sh <N>`:
-  - Exit 0 → **auto-merge via `admin-merge.sh <N> --auto-plain --ac-verified`** (no user turn; report evidence after).
+- **`BEHIND`** — Run `.claude/scripts/clean-behind-check.sh <N>`:
+  - Exit 0 → **auto-merge via `admin-merge.sh <N> --auto-plain`** (no user turn; report evidence after).
   - Exit 8 from `admin-merge.sh` (protection change or repeat) → **offer `/admin-merge`**, never auto-run.
-  - Other failures → read the reported blocker. Resolve review, CI or AC failures and rerun. For a verified branch-sync conflict, rebase via `/fixpr` (`fixpr/SKILL.md`), **force-push only** after `dirty-main-guard.sh --check`. `churn.advisory` is context only.
+  - Other failures → read the reported blocker. Resolve review or CI failures and rerun. For a verified branch-sync conflict, rebase via `/fixpr` (`fixpr/SKILL.md`), **force-push only** after `dirty-main-guard.sh --check`. `churn.advisory` is context only.
 - **`BLOCKED`** — Use `reviewDecision`, CI, threads — not a substitute for **`BEHIND`**.
 - **`UNSTABLE` / `DIRTY` / `UNKNOWN`** — Not merge-ready; wait, rebase, or resolve per `fixpr` / Step 1b.
 
 **`mergeable == "CONFLICTING"`** — conflicts; `/fixpr` rebase path.
 
-## Step 2 — Verify every Test Plan checkbox (MANDATORY — do NOT skip)
+## Step 2 — Test Plan checkboxes are not a gate
 
-> Verify AC before merge and before the clean-BEHIND check in Step 1d.
->
-> 1. Fetch the PR body via `gh pr view N --json body`
-> 2. Parse **every** checkbox in the **Test plan** section
-> 3. For each item, read the relevant source file(s) and verify the criterion is met
-> 4. Check off passing items by editing the PR body (`- [ ]` → `- [x]`)
-> 5. If any item fails, fix the code first — do NOT offer to merge with unchecked boxes
-> 6. Only after **ALL** boxes are checked, proceed to Step 3
->
-> Re-run after every review round — verification reflects code **at merge time**.
->
-> Skipping this step is a **blocking failure**.
-
-CI backstop: the `ac-gate` workflow (`ac-gate.sh`) enforces this independently (`.claude/reference/ac-gate.md`).
+The owner decided (Issue #1333) that Test Plan and acceptance-criteria boxes never gate a merge: do not read, verify or tick them before merging, and never hold a merge on an unchecked box. Issues and PRs still carry those sections as written notes. Measurement: `.claude/reference/ac-checklist-measurement-2026-08.md`.
 
 ## Step 3 — Auto-merge via `/wrap`
 
-**Default:** after Steps 1–2 pass, run **full `/wrap`** silently — no pre-merge prompt. `/merge` skips follow-ups/lessons but also proceeds without asking.
+**Default:** after Step 1 (with 1b–1d) passes, run **full `/wrap`** silently — no pre-merge prompt. `/merge` skips follow-ups/lessons but also proceeds without asking.
 
 - Always **squash and merge** (never regular merge or rebase)
 - `/wrap`'s post-merge phases (`wrap/SKILL.md`) run **after** the gate clears — they never gate the merge.

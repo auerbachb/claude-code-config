@@ -178,7 +178,7 @@ done
 # A recovery reloads the entry, then the active kind, review:prepare (helpers and
 # the authorship and diff-survival guards a write needs), and the module holding
 # the active step. Other phases stay unread.
-for case_ in "unplanned 9a merge" "unplanned 7 respond" "token-exhaustion 6 respond" "unplanned 3 publish"; do
+for case_ in "unplanned 10 merge" "unplanned 7 respond" "token-exhaustion 6 respond" "unplanned 3 publish"; do
   read -r kind step want <<< "$case_"
   phase=$(module_with_step "$step")
   [[ "$phase" == "$want" ]] || fail "Step $step is in $phase, expected $want"
@@ -189,7 +189,7 @@ grep -Fq 'For `token_exhaustion` and `unplanned`, read only the active kind modu
 grep -Fq 'For `pause` / `end` and `usage_limit_park`, read only the active kind module.' "$entry" || fail "delegated-lane compaction rule"
 grep -Fq 'a fresh `/go-on` invocation applies the full 0.4 precedence table again' "$entry" || fail "compaction keeps precedence"
 grep -Fq "re-check Step 0b's authorship guard and Step 1's diff-survival guard" "$entry" || fail "compaction gates"
-grep -Fq 'always re-runs Step 8 (read-only) before Step 9a or Step 10' "$entry" || fail "compaction re-derives CLEAN_BEHIND"
+grep -Fq 'always re-runs Step 8 (read-only) before Step 10' "$entry" || fail "compaction re-derives CLEAN_BEHIND"
 grep -Fq "Before Step 6 or Step 7, run that module's Step 5" "$token_kind" || fail "token resume reloads the sticky reviewer"
 grep -Fq 'so a `continue_fixes` resume reaches Step 7 rather than waiting at Step 6' "$token_kind" || fail "continue_fixes overrides Step 5 exit 1"
 grep -Fq '`continue_fixes` (Step 5, then Step 7, even when Step 5 exits `1`)' "$skill/modules/review/respond.md" || fail "respond header continue_fixes route"
@@ -267,7 +267,7 @@ for anchor in $(grep -rohE --include='*.md' 'test-anchor: [a-z0-9-]+' "$skill" |
   count=$(grep -rhF --include='*.md' "<!-- test-anchor: $anchor -->" "$skill" | wc -l | tr -d ' ')
   [[ "$count" == 1 ]] || fail "anchor $anchor appears $count times"
 done
-for step in 0b 1 1b 2 3 4 5 6 7 8 9 9a 10; do
+for step in 0b 1 1b 2 3 4 5 6 7 8 10; do
   count=$(grep -rhE --include='*.md' "^## Step ${step}:" "$skill" | wc -l | tr -d ' ')
   [[ "$count" == 1 ]] || fail "Step $step appears $count times"
 done

@@ -152,12 +152,12 @@ for f in "${ALL_FILES[@]}"; do
 done
 
 # --------------------------------------------------------------------------
-# Case 2: one file missing (ac-gate.yml absent) → --check exits 1
+# Case 2: one file missing (pr-claim-check.yml absent) → --check exits 1
 # --------------------------------------------------------------------------
 REPO2="$TMP/repo-one-missing"
 make_repo "$REPO2"
 for f in "${ALL_FILES[@]}"; do
-  [[ "$f" == ".github/workflows/ac-gate.yml" ]] && continue
+  [[ "$f" == ".github/workflows/pr-claim-check.yml" ]] && continue
   mkdir -p "$REPO2/$(dirname "$f")"
   printf 'stub\n' > "$REPO2/$f"
 done
@@ -165,41 +165,38 @@ done
 OUT=$(cd "$REPO2" && bash "$SUT" --check 2>&1)
 RC=$?
 check_eq "case2: one missing, --check exits 1" "1" "$RC"
-check_contains "case2: [MISSING] for ac-gate.yml" "[MISSING]" "$OUT"
-check_contains "case2: ac-gate.yml named in output" "ac-gate.yml" "$OUT"
+check_contains "case2: [MISSING] for pr-claim-check.yml" "[MISSING]" "$OUT"
+check_contains "case2: pr-claim-check.yml named in output" "pr-claim-check.yml" "$OUT"
 
 # --------------------------------------------------------------------------
 # Case 2b: --apply installs only the missing file, leaves others byte-identical
 # --------------------------------------------------------------------------
 BEFORE_CR_SUM="$(file_checksum "$REPO2/.github/workflows/cr-plan-on-issue.yml")"
-BEFORE_ACSH_SUM="$(file_checksum "$REPO2/.claude/scripts/ac-gate.sh")"
+BEFORE_PCC_SUM="$(file_checksum "$REPO2/.claude/scripts/pr-claim-check.sh")"
 BEFORE_PIREF_SUM="$(file_checksum "$REPO2/.claude/scripts/pr-issue-ref.sh")"
-BEFORE_MARKERS_SUM="$(file_checksum "$REPO2/.claude/scripts/lib/ac-checkbox-markers.sh")"
 
 OUT=$(cd "$REPO2" && bash "$SUT" --apply 2>&1)
 RC=$?
 # Branch protection is still missing (simulated 404), so exit 1 expected
 check_eq "case2b: --apply exits 1 (BP gap remains)" "1" "$RC"
-check_contains "case2b: [INSTALLED] for ac-gate.yml" "[INSTALLED]" "$OUT"
+check_contains "case2b: [INSTALLED] for pr-claim-check.yml" "[INSTALLED]" "$OUT"
 
-if [[ -f "$REPO2/.github/workflows/ac-gate.yml" ]]; then
-  pass "case2b: ac-gate.yml installed"
+if [[ -f "$REPO2/.github/workflows/pr-claim-check.yml" ]]; then
+  pass "case2b: pr-claim-check.yml installed"
 else
-  fail "case2b: ac-gate.yml not installed"
+  fail "case2b: pr-claim-check.yml not installed"
 fi
 
 AFTER_CR_SUM="$(file_checksum "$REPO2/.github/workflows/cr-plan-on-issue.yml")"
-AFTER_ACSH_SUM="$(file_checksum "$REPO2/.claude/scripts/ac-gate.sh")"
+AFTER_PCC_SUM="$(file_checksum "$REPO2/.claude/scripts/pr-claim-check.sh")"
 AFTER_PIREF_SUM="$(file_checksum "$REPO2/.claude/scripts/pr-issue-ref.sh")"
-AFTER_MARKERS_SUM="$(file_checksum "$REPO2/.claude/scripts/lib/ac-checkbox-markers.sh")"
 
 check_eq "case2b: cr-plan-on-issue.yml unchanged" "$BEFORE_CR_SUM" "$AFTER_CR_SUM"
-check_eq "case2b: ac-gate.sh unchanged" "$BEFORE_ACSH_SUM" "$AFTER_ACSH_SUM"
-check_eq "case2b: shared marker library unchanged" "$BEFORE_MARKERS_SUM" "$AFTER_MARKERS_SUM"
+check_eq "case2b: pr-claim-check.sh unchanged" "$BEFORE_PCC_SUM" "$AFTER_PCC_SUM"
 check_eq "case2b: pr-issue-ref.sh unchanged" "$BEFORE_PIREF_SUM" "$AFTER_PIREF_SUM"
 
 # pr-issue-ref.sh must remain executable (it was already there as a stub, so
-# mode was whatever we set — check installed ac-gate.yml doesn't change others)
+# mode was whatever we set — check the installed workflow doesn't change others)
 if [[ -f "$REPO2/.claude/scripts/pr-issue-ref.sh" ]]; then
   pass "case2b: pr-issue-ref.sh still exists"
 else
@@ -220,10 +217,6 @@ check_eq "case2c: install all, exits 1 (BP gap remains)" "1" "$RC"
 check_contains "case2c: installed cr-plan-on-issue.yml skips the human-tasks label" \
   "!contains(github.event.issue.labels.*.name, 'human-tasks')" \
   "$(cat "$REPO2C/.github/workflows/cr-plan-on-issue.yml")"
-
-HELP_OUT="$(bash "$REPO2C/.claude/scripts/ac-gate.sh" --help 2>&1)"
-HELP_RC=$?
-check_eq "case2c: installed gate loads its shared library" "0" "$HELP_RC"
 
 # pr-issue-ref.sh must be mode 755 (executable) after installation
 if [[ -x "$REPO2C/.claude/scripts/pr-issue-ref.sh" ]]; then
@@ -359,8 +352,8 @@ fi
 # --------------------------------------------------------------------------
 # Case 4: write failure mid-set → exits 5, no partial install reported clean
 #
-# Two .github/workflows/* files install successfully first; the third
-# (.claude/scripts/ac-gate.sh) fails because .claude/scripts is unwritable.
+# The first .github/workflows/* file installs successfully; the next
+# (.claude/scripts/pr-issue-ref.sh) fails because .claude/scripts is unwritable.
 # This exercises the genuine mid-set failure path: at least one file is on
 # disk before the script aborts, proving the exit-5 guard fires after
 # successful partial installs, not only on the very first attempted write.
@@ -373,8 +366,8 @@ else
 
   # Pre-create .claude/scripts as an unwritable directory.  mkdir -p succeeds
   # on an existing directory even at 555, so the script reaches the mktemp
-  # step for ac-gate.sh and fails there — after both .github/workflows files
-  # have already been installed.
+  # step for pr-issue-ref.sh and fails there — after cr-plan-on-issue.yml
+  # has already been installed.
   mkdir -p "$REPO4/.claude/scripts"
   chmod 555 "$REPO4/.claude/scripts"
 
@@ -388,12 +381,10 @@ else
   check_not_contains "case4: no [INSTALLED] lines on write failure" "[INSTALLED]" "$OUT"
   # The script exits 5 before printing the report, so no partial-install summary.
   check_not_contains "case4: no partial success message" "Branch protection gap remains" "$OUT"
-  # Verify this is a genuine mid-set failure: the two .github/workflows/* files
-  # must have been installed on disk before the failure on the third.
+  # Verify this is a genuine mid-set failure: the first workflow file must
+  # have been installed on disk before the failure on the next.
   check_eq "case4: cr-plan-on-issue.yml installed before failure" "1" \
     "$(test -f "$REPO4/.github/workflows/cr-plan-on-issue.yml" && echo 1 || echo 0)"
-  check_eq "case4: ac-gate.yml installed before failure" "1" \
-    "$(test -f "$REPO4/.github/workflows/ac-gate.yml" && echo 1 || echo 0)"
   check_contains "case4: write failure error names .claude/scripts" ".claude/scripts" "$OUT"
 fi
 

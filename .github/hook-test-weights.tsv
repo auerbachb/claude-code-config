@@ -41,8 +41,6 @@
 5	.claude/hooks/tests/usage-limit-record-handoff-pointer.test.sh
 1	.claude/hooks/tests/usage-limit-record-registration.test.sh
 3	.claude/hooks/tests/usage-limit-record.test.sh
-11	.claude/scripts/tests/ac-checkboxes.test.sh
-3	.claude/scripts/tests/ac-gate.test.sh
 105	.claude/scripts/tests/active-work-cap.test.sh
 10	.claude/scripts/tests/admin-merge.test.sh
 4	.claude/scripts/tests/ai-account-ledger.test.sh
