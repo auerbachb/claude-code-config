@@ -178,6 +178,18 @@ bash .github/scripts/run-doc-lints.sh --json # compact contract
 # {"ok":true,"failed_tests":[],"relevant_error":null,"log_path":"…","total":5,"failed":0}
 ```
 
+## Shellcheck baseline
+
+Every PR runs a pinned ShellCheck (`.github/scripts/shellcheck-lint.sh`, under the required `rule-lint` check) over `.claude/scripts/`, `.claude/hooks/`, `.claude/git-hooks/`, `.github/scripts/`, `desk/bin/` and the root `setup*.sh` files, at every severity. Dialect, source paths and the one repo-wide exclusion (SC2016) live in [`.shellcheckrc`](.shellcheckrc). Findings that existed when the gate landed are counted per file and code in [`.github/shellcheck-baseline.tsv`](.github/shellcheck-baseline.tsv) (issue #2809).
+
+The baseline only shrinks:
+
+- **A new finding fails.** Fix the code. Use a `# shellcheck disable=SCnnnn # <reason>` comment only when the linter is provably wrong, and say why on the same line — the same rule as [Never Suppress Linter Errors](.claude/rules/cr-local-review.md).
+- **A fixed finding fails until the baseline shrinks.** Run `bash .github/scripts/shellcheck-lint.sh --update` and commit the smaller file. Deleting or renaming a script with baselined findings shrinks it the same way; a renamed script's findings are new under its new path, so fix them in the rename PR.
+- **Adding a row or raising a count fails**, compared with the base branch's copy. `--update` never adds a finding, and the file is protected by `config-protection.py`.
+
+The CI log and job summary report the baseline size and its change on each PR. Run the check locally with `bash .github/scripts/shellcheck-lint.sh`; it uses a `shellcheck` on PATH only when it is the pinned version, and otherwise downloads that release once, checksum-verified, into `~/.cache`.
+
 ## Git Pre-commit Hook (Worktree Enforcement)
 
 `setup.sh` installs `.claude/git-hooks/pre-commit` into the shared git hooks directory on first run (and reuses it on later runs when unchanged). When this hook is installed and not bypassed, it rejects commits made on `main` in the root checkout, enforcing the "never work on main" rule at the git level for any committer — human, Claude, Cursor, Codex, or a random terminal session.

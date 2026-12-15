@@ -30,18 +30,22 @@ if [[ "$PR" =~ ^[0-9]+$ && "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && -r "$
   if HIT="$(pr_snap_get pr-check-runs)"; then printf '%s\n' "$HIT"; exit 0; fi
   if [[ "$_PS_ON" == 1 ]]; then SNAP=1; fi
 fi
+# REST-only sessions (GH_REST_ONLY=1, Issue #2816) page explicitly: `--paginate`
+# can stop after the first page behind the cloud proxy.
+. "$SCRIPT_DIR/lib/gh-rest.sh" 2>/dev/null || gh_rest_only() { return 1; }
+list_read() { if gh_rest_only; then gh_rest_paginate "$1"; else gh api --paginate "$1"; fi; }
 STARTED="$(date +%s)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # Inventory is fetched after jobs: a newly queued workflow is represented even
 # when its downstream aggregate check has not been created yet.
-if ! gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" >"$TMP/checks.json" 2>"$TMP/checks.err"; then
+if ! list_read "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" >"$TMP/checks.json" 2>"$TMP/checks.err"; then
   if grep -qiE 'HTTP 404|Not Found|No commit found for SHA' "$TMP/checks.err"; then
     echo 'commit checks unavailable (HTTP 404)' >&2; exit 4
   fi
   echo 'check snapshot unavailable' >&2; exit 5
 fi
-if ! gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" >"$TMP/workflows.json" 2>/dev/null; then
+if ! list_read "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" >"$TMP/workflows.json" 2>/dev/null; then
   echo 'workflow snapshot unavailable' >&2; exit 5
 fi
 if [[ "$SNAP" == 1 ]]; then

@@ -100,6 +100,7 @@ opt-in of issue #1544.
 | [forgotten-pr-triage.test.sh](../tests/forgotten-pr-triage.test.sh) | Tests for `forgotten-pr-triage.sh` |
 | [gh-count.test.sh](../tests/gh-count.test.sh) | Tests the opt-in REST call counter in lib/gh-count.sh and its hook in merge-gate.sh, polling-state-gate.sh and escalate-review.sh |
 | [gh-rate-budget.test.sh](../tests/gh-rate-budget.test.sh) | Tests for `lib/gh-rate-budget.sh` (allowance backoff) and the cr-plan.sh poll wiring |
+| [gh-rest.test.sh](../tests/gh-rest.test.sh) | Tests for `lib/gh-rest.sh` and the REST paths of `pr-state.sh` and `ci-status.sh` |
 | [go-on-dispatch-module.test.sh](../tests/go-on-dispatch-module.test.sh) | Checks /go-on incremental loading — path-only module resolution, per-stoppage-kind read traces, missing-module blocking, compaction re-dispatch, and verbatim parity with the pre-split file. |
 | [go-on-review-lane.test.sh](../tests/go-on-review-lane.test.sh) | Locks /go-on Step 2 committing local-review fixes, Step 6 reading BugBot and Greptile comments from pr-state.sh, and Step 7 keeping the Step 5 reviewer |
 | [go-on-thread-comment-bound.test.sh](../tests/go-on-thread-comment-bound.test.sh) | Runs `/go-on` Step 7's real bot-thread count filter (anchor `go-on-bot-thread-count`) on fixtures — a thread whose comments exceed the 100 returned always counts and is flagged truncated, exact bot-login membership, resolved and human-only threads excluded, null authors safe, one count per thread |
