@@ -13,7 +13,7 @@ owner-task.sh add --what "Fill in STRIPE_PUBLISHABLE in .env" \
 owner-task.sh list                       # open tasks for this repo
 owner-task.sh list --all --json          # include done; machine-readable
 owner-task.sh list --json --all-repos    # every repo with a tracker or a pointer entry
-owner-task.sh done ht-xxxxxxxx --proof "grep STRIPE_PUBLISHABLE .env found a value"
+owner-task.sh done ht-xxxxxxxx --proof "env-names.sh .env --has STRIPE_PUBLISHABLE exited 0"
 owner-task.sh done ht-xxxxxxxx --by operator
 owner-task.sh where                      # which location holds this repo's tasks, and why (plus any earlier tracker list still reads)
 ```
