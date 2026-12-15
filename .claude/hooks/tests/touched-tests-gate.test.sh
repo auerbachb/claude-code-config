@@ -83,7 +83,7 @@ git -C "$R" add -A && git -C "$R" commit -qm base
 git -C "$R" checkout -qb feature
 
 reset_state() { rm -rf "$TMP/state" "$TMP/logs" "$TMP/selector-calls" "$TMP/runner-calls" "$TMP/python-selection" "$TMP/runner-rc" "$TMP/pause-state"; }
-calls() { [[ -f "$TMP/$1" ]] && wc -l < "$TMP/$1" | tr -d ' ' || echo 0; }
+calls() { if [[ -f "$TMP/$1" ]]; then wc -l < "$TMP/$1" | tr -d ' '; else echo 0; fi; }
 
 # hook EVENT AGENT_TYPE [LAST_MSG] — sets RC, ERR, MS.
 hook() {
@@ -155,7 +155,8 @@ hook SubagentStop phase-a-fixer
 [[ $RC -eq 0 && ! -f "$TMP/state/blocks-sess-agent-1" ]] || fail "fixed tree should pass and reset (rc=$RC err=$ERR)"
 printf 'echo broken again\n' > "$R/foo.sh"
 hook SubagentStop phase-a-fixer
-[[ $RC -eq 2 ]] && grep -q 'block 1/2' <<<"$ERR" || fail "count should restart after a pass (rc=$RC err=$ERR)"
+[[ $RC -eq 2 ]] || fail "re-broken tree should block (rc=$RC err=$ERR)"
+grep -q 'block 1/2' <<<"$ERR" || fail "count should restart after a pass (err=$ERR)"
 ok "a passing run resets the block count"
 
 # 8. A Stop payload (not registered by default) is gated the same way.
