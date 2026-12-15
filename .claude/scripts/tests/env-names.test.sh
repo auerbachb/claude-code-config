@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tests for .claude/scripts/env-names.sh (Issue #2803): names only, never values,
+# catalog: tests — Tests for `env-names.sh` — names never values, and `--has` treats empty, quoted-empty and comment-only values as unset
 # and --has treats empty, quoted-empty and comment-only values as unset.
 
 set -euo pipefail
