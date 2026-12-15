@@ -365,16 +365,31 @@ hold_state_lock() {
     printf 'token=contention-test\n'
   } > "$LOCK_DIR/owner"
 }
+# Issues #2858/#2859: a lock timeout hands the write to a detached retry, so
+# the hook still returns inside its budget, and the marker is written only if
+# the retry never lands.
+wait_for() {
+  local i
+  for ((i = 0; i < 40; i++)); do
+    eval "$1" && return 0
+    sleep 0.25
+  done
+  return 1
+}
+task_status() {
+  "$REGISTRY" --repo "$REPO" --list --session "$SID" | jq -r --arg t "$1" '.[] | select(.task_id==$t) | .status'
+}
+export CLAUDE_BACKGROUND_TASK_RETRY_S=2 CLAUDE_BACKGROUND_TASK_RETRY_PAUSE_S=1
+FAILURE_MARKER="$CLAUDE_BGWORK_MARKER_DIR/claude-background-registry-failed-$SID"
 hold_state_lock
 SECONDS=0
 post "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
   '{session_id:$sid,cwd:$cwd,tool_name:"Agent",tool_input:{name:"contended"},tool_response:{agentId:"contended-runtime"}}')"
 contention_elapsed=$SECONDS
-rm -rf "$LOCK_DIR"
 [[ "$contention_elapsed" -lt 5 ]] || fail "registry contention outlived the PostToolUse timeout budget"
-FAILURE_MARKER="$CLAUDE_BGWORK_MARKER_DIR/claude-background-registry-failed-$SID"
-grep -Fq $'\tregister\tcontended-runtime\t6' "$FAILURE_MARKER" || \
-  fail "registry contention did not leave durable audit evidence"
+wait_for 'grep -Fq $'"'"'\tregister\tcontended-runtime\t6'"'"' "$FAILURE_MARKER" 2>/dev/null' || \
+  fail "a registration that never landed left no durable audit evidence"
+rm -rf "$LOCK_DIR"
 
 post "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
   '{session_id:$sid,cwd:$cwd,tool_name:"Agent",tool_input:{name:"terminal-contention"},tool_response:{agentId:"terminal-contention-runtime"}}')"
@@ -384,13 +399,56 @@ printf '%s' "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
   '{session_id:$sid,cwd:$cwd,agent_id:"terminal-contention-runtime",hook_event_name:"SubagentStop",status:"completed"}')" \
   | "$COMPLETE"
 terminal_contention_elapsed=$SECONDS
-rm -rf "$LOCK_DIR"
 [[ "$terminal_contention_elapsed" -lt 5 ]] || fail "SubagentStop contention outlived its hook timeout budget"
-grep -Fq $'\ttransition\tterminal-contention-runtime\t6' "$FAILURE_MARKER" || \
+wait_for 'grep -Fq $'"'"'\ttransition\tterminal-contention-runtime\t6'"'"' "$FAILURE_MARKER" 2>/dev/null' || \
   fail "SubagentStop contention did not leave durable audit evidence"
-[[ "$("$REGISTRY" --repo "$REPO" --list --session "$SID" | jq -r '.[] | select(.task_id=="terminal-contention-runtime") | .status')" == "running" ]] || \
+rm -rf "$LOCK_DIR"
+[[ "$(task_status terminal-contention-runtime)" == "running" ]] || \
   fail "failed terminal transition incorrectly changed task lifecycle"
 ok "registry lock contention records launch and terminal failures within hook budgets"
+
+# Replay of the 2026-12-15 live run: two Monitors armed back to back, the
+# second one's registration losing the lock. Once the lock frees, the
+# deferred retry lands it and no failure is recorded.
+export CLAUDE_BACKGROUND_TASK_RETRY_S=20
+post "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
+  '{session_id:$sid,cwd:$cwd,tool_name:"Monitor",tool_input:{description:"wake-test-1"},tool_response:{taskId:"replay-wake-1"}}')"
+hold_state_lock
+post "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
+  '{session_id:$sid,cwd:$cwd,tool_name:"Monitor",tool_input:{description:"wake-test-2"},tool_response:{taskId:"replay-wake-2"}}')"
+sleep 1
+rm -rf "$LOCK_DIR"
+wait_for '[[ "$(task_status replay-wake-2)" == running ]]' || \
+  fail "a Monitor registration that lost the lock was dropped (Issue #2858)"
+! grep -Fq 'replay-wake-2' "$FAILURE_MARKER" 2>/dev/null || \
+  fail "a registration that landed on retry was still recorded as a failure"
+ok "a Monitor registration that loses the lock lands on retry"
+
+# TaskStop whose transition loses the lock still ends stopped (Issue #2859).
+hold_state_lock
+post "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
+  '{session_id:$sid,cwd:$cwd,tool_name:"TaskStop",tool_input:{task_id:"replay-wake-1"},tool_response:{task_id:"replay-wake-1"}}')"
+sleep 1
+rm -rf "$LOCK_DIR"
+wait_for '[[ "$(task_status replay-wake-1)" == stopped ]]' || \
+  fail "a TaskStop whose transition lost the lock left the task running (Issue #2859)"
+ok "a TaskStop that loses the lock still marks the task stopped"
+
+# A stop that lands before the task's registration: the late registration
+# records the stop, so the task never reappears as running, and the stop is
+# not counted as a tracking failure.
+hold_state_lock
+post "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
+  '{session_id:$sid,cwd:$cwd,tool_name:"Monitor",tool_input:{description:"late"},tool_response:{taskId:"replay-late"}}')"
+rm -rf "$LOCK_DIR"
+post "$(jq -nc --arg sid "$SID" --arg cwd "$CWD" \
+  '{session_id:$sid,cwd:$cwd,tool_name:"TaskStop",tool_input:{task_id:"replay-late"},tool_response:{task_id:"replay-late"}}')"
+wait_for '[[ "$(task_status replay-late)" == stopped ]]' || \
+  fail "a registration that landed after its stop came back as running"
+! grep -Fq $'\ttransition\treplay-late\t3' "$FAILURE_MARKER" 2>/dev/null || \
+  fail "a stop that beat its registration was recorded as a tracking failure"
+ok "a stop that beats its registration is applied when the registration lands"
+unset CLAUDE_BACKGROUND_TASK_RETRY_S CLAUDE_BACKGROUND_TASK_RETRY_PAUSE_S
 
 hold_state_lock
 SECONDS=0

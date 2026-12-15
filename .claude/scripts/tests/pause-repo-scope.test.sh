@@ -331,6 +331,21 @@ check "$(grep -q 'RECORDS_SKIPPED_LIVE=true' "$PR_SKILL" && echo true || echo fa
 check "$(grep -q 'the task registry could not be read' "$PA" && echo true || echo false)" \
   "--confirm-stops refuses while an installed registry cannot be read"
 
+echo "== invoker with no session id (issue #2857, live run 2026-12-15) =="
+build_chain
+"$PA" --dispatch --live --scope repo --session default --host-session local_p \
+  --lineage "$OUT/lineage.json" --window-minutes 5 >/dev/null 2>"$OUT/adopt.err"
+check_eq "a 'default' invoker with a registered host id dispatches" 0 "$?"
+check_eq "the invoker is its registered id, listed once" "grand child other parent" \
+  "$(jq -r '[.targets[].session_id] | join(" ")' "$PD/current.d/4-acme-3-app.json")"
+check_eq "the child's parent is the invoker's registered id, not default" "parent" \
+  "$(jq -r '.targets[] | select(.session_id == "child") | .parent' "$PD/current.d/4-acme-3-app.json")"
+check_eq "the order names the registered invoker" "parent" \
+  "$(jq -r '.invoker_session' "$PD/current.d/4-acme-3-app.json")"
+check "$(grep -q 'invoking session is parent' "$OUT/adopt.err" && echo true || echo false)" \
+  "the adoption is stated, not silent"
+check_eq "no gate is armed for the placeholder id" inactive "$(gate_of acme/app default)"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

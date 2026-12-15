@@ -35,6 +35,21 @@ json_field() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CEILING_SH="${SCRIPT_DIR%/hooks}/scripts/bgwork-ceiling.sh"
 REGISTRY_SH="${SCRIPT_DIR%/hooks}/scripts/background-task-registry.sh"
+if [[ -f "$SCRIPT_DIR/lib/registry-write-retry.sh" ]]; then
+  # shellcheck source=lib/registry-write-retry.sh
+  source "$SCRIPT_DIR/lib/registry-write-retry.sh"
+else
+  # A partial install still records identities: one attempt, no deferred retry.
+  registry_tombstone_path() { printf '/dev/null'; }
+  registry_write() {
+    shift 3; [[ "${1:-}" == "--" ]] && shift
+    if [[ -n "${CWD:-}" && -d "${CWD:-}" ]]; then
+      (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 "$REGISTRY_SH" "$@") >/dev/null 2>&1
+    else
+      CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 "$REGISTRY_SH" "$@" >/dev/null 2>&1
+    fi
+  }
+fi
 SESSION_STATE_SH="${SCRIPT_DIR%/hooks}/scripts/session-state.sh"
 
 SESSION_ID=$(json_field '.session_id')
@@ -109,13 +124,7 @@ register_runtime_task() {
   [[ -n "$RECOVERY_PATH" ]] && args+=(--recovery-path "$RECOVERY_PATH")
   [[ "$TASK_PID" =~ ^[1-9][0-9]*$ ]] && (( 10#$TASK_PID > 1 )) && args+=(--task-pid "$TASK_PID")
   local rc=0
-  if [[ -n "$CWD" && -d "$CWD" ]]; then
-    (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
-      "$REGISTRY_SH" "${args[@]}") >/dev/null 2>&1 || rc=$?
-  else
-    CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
-      "$REGISTRY_SH" "${args[@]}" >/dev/null 2>&1 || rc=$?
-  fi
+  registry_write record_registry_failure register "$task_id" -- "${args[@]}" || rc=$?
   (( rc == 0 )) || record_registry_failure register "$task_id" "$rc"
 }
 
@@ -129,12 +138,12 @@ transition_runtime_task() {
   local -a args
   args=(--repo "$REPO_KEY" --transition --session "$SESSION_ID" --task-id "$task_id" --status "$status")
   local rc=0
-  if [[ -n "$CWD" && -d "$CWD" ]]; then
-    (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
-      "$REGISTRY_SH" "${args[@]}") >/dev/null 2>&1 || rc=$?
-  else
-    CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
-      "$REGISTRY_SH" "${args[@]}" >/dev/null 2>&1 || rc=$?
+  registry_write record_registry_failure transition "$task_id" -- "${args[@]}" || rc=$?
+  if (( rc == 3 )) && [[ "$status" == stopped ]]; then
+    # Stopped before its registration landed (that write may still be
+    # retrying): leave a tombstone so the late registration records the stop.
+    # Nothing is live to track, so this is not a tracking failure.
+    : > "$(registry_tombstone_path "$SESSION_ID" "$task_id")" 2>/dev/null && return 0
   fi
   (( rc == 0 )) || record_registry_failure transition "$task_id" "$rc"
 }
