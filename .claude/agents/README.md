@@ -62,7 +62,7 @@ one-line reason when it departs. Retain cheap retries while progressing.
 Runtime routing requires verified Claude Code >=2.1.251 and no forced model override (see the reference); existing owner settings are never silently changed. Frontmatter uses the cheap fallback; every caller still runs routing and passes
 the decision's chosen alias explicitly. Permissions and tool restrictions stay unchanged.
 
-**Aliases:** the Agent tool's `model` parameter accepts exactly four values — `sonnet`, `opus`, `haiku`, `fable` — and each resolves to the newest non-legacy model of that family. Frontmatter intentionally uses these bare aliases, so agent definitions need no editing when Anthropic ships a new version. Write an explicit model ID (e.g. `claude-opus-5`) only where a tool literally consumes the string; if the runtime ever stops resolving bare aliases, switch frontmatter to explicit IDs and update this note.
+**Aliases:** the Agent tool's `model` parameter accepts exactly four values — `sonnet`, `opus`, `haiku`, `fable` — and on the Anthropic API each resolves to the newest model of that family (`.claude/model-fleet.json` `alias_resolution` records the mapping; Bedrock and some other providers resolve `sonnet` and `haiku` to older models, and `ANTHROPIC_DEFAULT_<FAMILY>_MODEL` overrides any of them). Frontmatter intentionally uses these bare aliases, so agent definitions need no editing when Anthropic ships a new version. Write an explicit model ID (e.g. `claude-opus-5-5`) only where a tool literally consumes the string; if the runtime ever stops resolving bare aliases, switch frontmatter to explicit IDs and update this note.
 
 ### Model naming — families, never versions (#791)
 
@@ -70,7 +70,7 @@ the decision's chosen alias explicitly. Permissions and tool restrictions stay u
 
 Two things are exempt:
 
-- **Tool-consumed strings.** `claude-opus-5` in an `ocr config set` value, `claude-haiku-4-5-20251001` in an API call — the version is load-bearing there, because something parses it.
+- **Tool-consumed strings.** `claude-opus-5-5` in an `ocr config set` value, `claude-haiku-5-5` in an API call — the version is load-bearing there, because something parses it.
 - **Dated point-in-time records** under `.claude/reference/` — audits, evals, and research snapshots. Rewriting them to today's vocabulary falsifies the history they exist to preserve. Stated durably in `.claude/reference/README.md` under "Audits and research (point-in-time)".
 
 This reverses the version-pinning call made in #749. That change wanted the docs to track the current fleet; naming families reaches the same goal without the sweep, since an alias already resolves forward on its own. `.github/scripts/chip-model-guard-lint.sh` enforces the rule over exactly the scope above.

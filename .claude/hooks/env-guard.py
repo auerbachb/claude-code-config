@@ -46,8 +46,8 @@ TEMPLATE_SUFFIXES = frozenset({'example', 'sample', 'template'})
 
 # Bash binaries that can mutate files. We only block a Bash command if one of
 # these appears AND the command also references a .env path. Non-mutating reads
-# like `cat .env` or `grep X .env` are not blocked by the hook — using the Read
-# tool is still the preferred path for auditing secrets.
+# like `cat .env` are not this hook's job: the Read deny rules in
+# global-settings.json refuse them, along with the Read tool (Issue #2803).
 DESTRUCTIVE_BINS = {
     'rm', 'mv', 'cp', 'rsync', 'install', 'dd', 'truncate', 'shred',
     'chmod', 'chown', 'tee', 'sed', 'awk', 'perl', 'python', 'python3',
@@ -136,7 +136,9 @@ def main() -> int:
             blocked = True
             reason = (
                 f"{BLOCK_MSG} (tool=Bash, command would modify a .env path). "
-                "If you need to read a .env file, use the Read tool."
+                "Reading a real .env is denied as well; for variable names, "
+                "read the project's .env.example or run "
+                ".claude/scripts/env-names.sh (names only, never values)."
             )
 
     if blocked:
