@@ -123,11 +123,16 @@ elif grep -qF "Rule index alignment: OK" <<< "$i_duplicate_out"; then
 fi
 unlink "$NESTED_DUP_RULE"
 
-python3 - "$NESTED_LARGE_RULE" <<'PY'
+# Big enough to trip both the per-file warning (>2000) and the 13000-word hard
+# limit, whatever the real corpus size is after slimming passes.
+SANDBOX_CORPUS_WORDS="$(cd "$SANDBOX" && { cat CLAUDE.md; find .claude/rules -name '*.md' -exec cat {} +; } | wc -w | tr -d ' ')"
+LARGE_WORDS=$(( 13001 - SANDBOX_CORPUS_WORDS ))
+if (( LARGE_WORDS < 2001 )); then LARGE_WORDS=2001; fi
+python3 - "$NESTED_LARGE_RULE" "$LARGE_WORDS" <<'PY'
 import sys
 
 with open(sys.argv[1], "w", encoding="utf-8") as output:
-    output.write("word " * 2001)
+    output.write("word " * int(sys.argv[2]))
 PY
 printf '%s\n' "| \`large.md\` | Large nested fixture |" >> "${SANDBOX}/CLAUDE.md"
 i_large_out=""
@@ -137,7 +142,7 @@ i_large_out="$(cat "${SANDBOX}/nested-large.out")"
 if (( i_large_got == 0 )); then
   echo "FAIL — (i) oversized nested-rule fixture unexpectedly passed the hard corpus limit"
   i_ok=0
-elif ! grep -qF "Rule file .claude/rules/subdir/large.md is 2001 words (>2000)" <<< "$i_large_out"; then
+elif ! grep -qF "Rule file .claude/rules/subdir/large.md is ${LARGE_WORDS} words (>2000)" <<< "$i_large_out"; then
   echo "FAIL — (i) nested rule did not participate in the per-file size check"
   i_ok=0
 fi

@@ -26,41 +26,41 @@ overlap-chain successor. This gate overrides every "within
 
 Before each successor, append completed-attempt evidence to the scoped routing record. Apply `subagent-orchestration.md` §Model Selection and persist refreshed eligibility and the decision before launch. Failed writes launch nothing. Model changes stay task-local and preserve launch, review and acceptance gates.
 
-## Structured Exit Report (MANDATORY — all phases)
+## Structured Exit Report
 
-Every subagent MUST print an `EXIT_REPORT` block as its **final output** — one colon-separated field per line, no extra whitespace. Fields + valid `OUTCOME` values: `.claude/reference/exit-report-format.md`; evidence requirements: `.claude/reference/verification-evidence-patterns.md`. On exhaustion, print `OUTCOME: exhaustion` before the token limit.
+Every subagent prints an `EXIT_REPORT` block as its **final output** — one colon-separated field per line, no extra whitespace. Fields + valid `OUTCOME` values: `.claude/reference/exit-report-format.md`; evidence requirements: `.claude/reference/verification-evidence-patterns.md`. On exhaustion, print `OUTCOME: exhaustion` before the token limit.
 
 ## Limit-parked is not a crash
 
 A missing exit report is a crash **only** when the runtime's own structured classification is not a usage limit (`rate_limit`, `rate_limit_error`, the harness session-limit code). When it is, park, arm the wake, resume on wake, never ask: `.claude/reference/subagent-thread-limit-park.md`.
 
-## Phase A Completion Protocol (MANDATORY)
+## Phase A Completion Protocol
 
 **WHEN** a Phase A subagent returns, execute immediately — before any other work:
 
 1. **Parse the exit report.** Extract `PR_NUMBER`, `HEAD_SHA`, `OUTCOME`, `REVIEWER`, `NEXT_PHASE`. No exit report: classify first (§Limit-parked), else silent failure — report, check GitHub.
 2. **Branch on OUTCOME:**
    - `pushed_fixes` or `no_findings` → proceed to step 3
-   - `exhaustion` → **run step 4 (worktree cleanup) now**, then launch replacement Phase A within 60s. Report to user. **STOP — do not execute steps 3, 5-7**.
+   - `exhaustion` → **run step 4 (worktree cleanup) now**, then launch replacement Phase A within 60s. Report to user, then stop; skip steps 3 and 5–7.
 3. **Verify the push.** `gh pr view N --json commits --jq '.commits[-1].oid'` — confirm SHA matches. Mismatch = silent failure.
 4. **Clean up the Phase A worktree:** `git worktree remove <path> --force` (or `git worktree prune` on failure). Releases the branch lock for Phase B.
 5. **Verify handoff file.** Resolve path with `handoff-state.sh --owner-repo owner/repo --path N` and confirm the file exists with `phase_completed: "A"`. If missing, reconstruct and write it yourself.
 6. **Launch Phase B within 60 seconds.** Check all 3 comment endpoints; include findings and handoff path.
 7. **Update `session-state.json`.** Record phase transition and HEAD SHA.
 
-## Phase B Completion Protocol (MANDATORY)
+## Phase B Completion Protocol
 
 **WHEN** a Phase B subagent returns, execute immediately:
 
 1. **Parse the exit report.** None: classify first (§Limit-parked), else silent failure.
 2. **Branch on OUTCOME:**
    - `merge_ready` → proceed to step 3 (launch Phase C). This is the single Phase-C-advancing terminal.
-   - `clean`, `fixes_pushed`, or `exhaustion` → launch replacement Phase B within 60s, update `session-state.json` (keep phase B; record new SHA/remaining work as applicable), and **STOP**. Report `exhaustion` (a failure); `clean`/`fixes_pushed` are silent (`CLAUDE.md` #3).
-3. **Verify review state via GitHub API.** Confirm the merge gate per `cr-merge-gate.md` Step 1. If verification fails, launch replacement Phase B instead of Phase C — STOP.
+   - `clean`, `fixes_pushed`, or `exhaustion` → launch replacement Phase B within 60s, update `session-state.json` (keep phase B; record new SHA/remaining work as applicable), then stop. Report `exhaustion` (a failure); `clean`/`fixes_pushed` are silent (`CLAUDE.md` #3).
+3. **Verify review state via GitHub API.** Confirm the merge gate per `cr-merge-gate.md` Step 1. If verification fails, launch replacement Phase B instead of Phase C.
 4. **Launch Phase C within 60 seconds.** No merge-approval pause — Phase C runs `/wrap` silently once the gate passes. Include the handoff path.
 5. **Update `session-state.json`.** Record phase transition and HEAD SHA.
 
-## Phase C Completion Protocol (MANDATORY)
+## Phase C Completion Protocol
 
 **WHEN** a Phase C subagent returns, execute immediately:
 
