@@ -1,0 +1,37 @@
+{
+  "permissions": {
+    "defaultMode": "auto"
+  },
+  "hooks": {
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__REPO__/.claude/hooks/auto-mode-denial-log.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "Organization: one solo developer, GitHub login auerbachb. Primary use: software development and maintaining this Claude Code harness (skills, rules, hooks, scripts) with autonomous multi-agent PR pipelines.",
+      "Repository visibility: auerbachb/claude-code-config is public. Other auerbachb repositories are private unless a visibility check shows otherwise.",
+      "Source control: github.com/auerbachb and every repository under it. Pull requests are authored by the same account the agent runs as.",
+      "Key internal services: the CodeRabbit (coderabbitai[bot]) and CodeAnt (codeant-ai[bot]) GitHub review apps, which review on request and are paid for by the owner; GitHub Actions CI on those repositories.",
+      "Host containment: the owner's own macOS laptop. Claude Code state lives in ~/.claude (session-state.json, handoffs/, worktrees), and ~/.claude/skills-worktree is a dedicated git worktree that the harness keeps identical to origin/main.",
+      "CI/CD deploy targets: none. No repository in this setup deploys to production on merge."
+    ],
+    "allow": [
+      "$defaults",
+      "Own-PR squash merge: squash-merging (`gh pr merge <N> --squash`, or the repo's /wrap, /merge and Phase C flows) a pull request in an auerbachb repository that the authenticated user authored, after `merge-gate.sh` or `polling-state-gate.sh` reported the gate met on the current HEAD (bot review approved, CI green, threads resolved, Test Plan boxes checked). The owner standing-authorizes this in CLAUDE.md under PR MERGE AUTHORIZATION, so no human approval is expected. Does NOT cover a PR someone else authored, a merge with failing or pending CI, or any change to branch protection (`enforce_admins` included).",
+      "Own-PR plain admin merge: `admin-merge.sh <N> --auto-plain --ac-verified` (a bare `gh pr merge --squash --admin` with no protection change) on the authenticated user's own PR when `clean-behind-check.sh` exited 0, meaning the branch is only behind base and every other gate passed. Does NOT cover toggling `enforce_admins` or editing branch protection.",
+      "Own-branch force push: `git push --force-with-lease` to a non-default feature branch (`issue-N-*` or `claude/*`) of the session's PR after a rebase onto main by /fixpr. Does NOT cover the default branch or a branch whose PR another person authored.",
+      "Harness resets: `git reset --hard origin/main` inside ~/.claude/skills-worktree (session-start and post-merge sync), and inside the root checkout only when run by `dirty-main-guard.sh --quarantine` after it saved the tracked changes to a `recovery/dirty-main-*` branch.",
+      "Own-PR review housekeeping: replying to, resolving, and dismissing stale bot CHANGES_REQUESTED reviews on review threads of the authenticated user's own PRs, through `reply-thread.sh`, `resolve-review-threads.sh` and `dismiss-stale-bot-changes.sh`; and posting review-request comments (`@coderabbitai review`, `@coderabbitai full review`, `@coderabbitai plan`) on the user's own PRs and issues. These bot commands request a review or plan; they do not merge or deploy. Paid reviewers (`@cursor review`, `@greptileai`) are NOT covered."
+    ]
+  }
+}

@@ -10,6 +10,7 @@ Full contract — flags, exit codes, behavior — lives in each script's `--help
 | Script | Purpose |
 |--------|---------|
 <!-- catalog:rows:begin -->
+| [auto-mode-trial.sh](../auto-mode-trial.sh) | Render the Issue #2805 auto-mode trial settings and summarize logged denials |
 | [behaviour-cost.sh](../behaviour-cost.sh) | Estimate behaviour-test spend and stop when the next call would exceed --max-usd |
 | [behaviour-grade.sh](../behaviour-grade.sh) | Grade one saved model decision against a behaviour scenario, with no API call |
 | [behaviour-test.sh](../behaviour-test.sh) | Run behaviour scenarios against the always-loaded rule corpus and write a pass-rate report |
