@@ -255,10 +255,16 @@ fi
 # an argument, visible in process listings while it runs. So this runs only in a Claude
 # Code cloud session (CLAUDE_CODE_REMOTE=true), a single-tenant throwaway container;
 # on a shared machine, sign in by hand. A failed sign-in is not fatal: the review then
-# reports the auth error itself. `timeout` exists in cloud containers (GNU coreutils).
+# reports the auth error itself. `timeout` exists in cloud containers (GNU coreutils);
+# stock macOS has none (issue #2799), so there the short auth calls run unbounded.
+auth_bound() { # seconds cmd...
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else shift; "$@"; fi
+}
 if [[ "$TOOL" == "coderabbit" && "${CLAUDE_CODE_REMOTE:-}" == "true" && -n "${CODERABBIT_API_KEY:-}" ]] \
-   && ! grep -q '"authenticated":true' <<<"$(timeout 30 "$BIN" auth status --agent </dev/null 2>/dev/null || true)"; then
-  timeout 60 "$BIN" auth login --api-key "$CODERABBIT_API_KEY" </dev/null >/dev/null 2>&1 || true
+   && ! grep -q '"authenticated":true' <<<"$(auth_bound 30 "$BIN" auth status --agent </dev/null 2>/dev/null || true)"; then
+  auth_bound 60 "$BIN" auth login --api-key "$CODERABBIT_API_KEY" </dev/null >/dev/null 2>&1 || true
 fi
 
 # ----------------------------------------------------------------------

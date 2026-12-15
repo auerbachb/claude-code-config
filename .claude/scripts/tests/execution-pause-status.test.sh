@@ -92,13 +92,27 @@ arm_point() {
   mkfifo "$SYNC/$1.reached" "$SYNC/$1.go"
 }
 wait_point() {
-  local line=""
-  # Opening a FIFO blocks before `read -t` starts. Bound the open itself.
-  if ! line="$(timeout 15 cat -- "$SYNC/$1.reached" 2>/dev/null)"; then
+  local line="" pid i=0 out="$SYNC/$1.line"
+  # Opening a FIFO blocks before `read -t` starts, so bound the open itself.
+  # No `timeout`: GitHub's macOS runners do not ship it (issue #2799). A
+  # background reader polled for 15s works on both Linux and macOS.
+  cat -- "$SYNC/$1.reached" > "$out" 2>/dev/null &
+  pid=$!
+  note_pid "$pid"
+  while kill -0 "$pid" 2>/dev/null && (( i < 300 )); do
+    i=$((i + 1))
+    sleep 0.05
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    forget_pid "$pid"
     fail "timed out waiting for $1"
     return 1
   fi
-  line="${line%%$'\n'*}"
+  wait "$pid" 2>/dev/null || true
+  forget_pid "$pid"
+  IFS= read -r line < "$out" || true
   [[ "$line" == reached ]] || fail "$1 announced [$line]"
 }
 go_point() {
