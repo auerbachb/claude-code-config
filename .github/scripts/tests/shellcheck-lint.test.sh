@@ -44,6 +44,7 @@ if [ "\${1:-}" = --version ]; then
 fi
 while [ "\$#" -gt 0 ] && [ "\$1" != -- ]; do shift; done
 shift
+for f in "\$@"; do [ -f "\$f" ] || { echo "\$f: No such file" >&2; exit 2; }; done
 {
   for f in "\$@"; do
     grep -n '# FAKE SC[0-9]*' "\$f" | sed 's/^\([0-9]*\):.*# FAKE SC\([0-9]*\).*/\1 \2/' |
@@ -69,6 +70,9 @@ make_repo() {
   printf 'print("x")  # FAKE SC9999\n' > "$dir/desk/bin/tool.py"
   printf '#!/usr/bin/env bash\necho out # FAKE SC1000\n' > "$dir/docs/out-of-scope.sh"
   printf '#!/usr/bin/env bash\necho s # FAKE SC2164\n' > "$dir/setup-x.sh"
+  mkdir -p "$dir/setup-dir"
+  printf '#!/usr/bin/env bash\necho n # FAKE SC1001\n' > "$dir/setup-dir/nested.sh"
+  printf '#!/usr/bin/env bash\necho sp\n' > "$dir/.claude/hooks/with space.sh"
   git -C "$dir" init -q
   git -C "$dir" add -A
 }
@@ -103,13 +107,14 @@ check "--update seeds a missing baseline" 0 "Seeded .github/shellcheck-baseline.
 if [ "$(grep -vc '^#' "$D/.github/shellcheck-baseline.tsv")" = 3 ] &&
    grep -qxF "$(printf '.github/scripts/a.sh\tSC2086\t2')" "$D/.github/shellcheck-baseline.tsv" &&
    grep -qxF "$(printf 'setup-x.sh\tSC2164\t1')" "$D/.github/shellcheck-baseline.tsv"; then
-  ok "seeded rows are per file and code; root setup*.sh in scope, docs/ and .py out"
+  ok "seeded rows are per file and code; root setup*.sh in scope; docs/, .py and setup-dir/ out"
 else
   bad "seeded baseline content unexpected"; sed 's/^/       /' "$D/.github/shellcheck-baseline.tsv"
 fi
 git -C "$D" add -A
 run_lint "$D"
 check "a matching baseline passes and reports its size" 0 "Shellcheck baseline: 4 finding\(s\) in 3 row\(s\)\."
+check "a file name with a space is scanned, not split" 0 "Scanned 5 file\(s\)"
 cp "$D/.github/shellcheck-baseline.tsv" "$TMP_ROOT/base1.tsv"
 
 # Test Plan 1: a new finding fails.

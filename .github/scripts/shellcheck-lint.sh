@@ -177,7 +177,8 @@ list_scope() {
   local f first
   {
     git ls-files -- "${SCOPE_DIRS[@]}"
-    git ls-files -- 'setup*.sh'
+    # :(glob) keeps `*` from crossing `/`: root setup*.sh files only.
+    git ls-files -- ':(glob)setup*.sh'
   } | while IFS= read -r f; do
     [ -f "$f" ] || continue
     case "$(basename "$f")" in
@@ -204,13 +205,13 @@ export SC WORK
 # The shellcheck binary exits 0 (clean) or 1 (findings); anything else is a tool failure,
 # recorded per batch so xargs' aggregate status cannot hide it.
 # shellcheck disable=SC2016 # the inner script is single-quoted on purpose; bash -c expands it
-xargs -P "$JOBS" -n 25 bash -c '
+xargs -0 -P "$JOBS" -n 25 bash -c '
   out="$(mktemp "$WORK/out/batch.XXXXXX")"
   rc=0
   "$SC" -f json1 -- "$@" > "$out" 2> "$out.err" || rc=$?
   if [ "$rc" -gt 1 ]; then printf "rc=%s files=%s\n" "$rc" "$*" >> "$WORK/failures"; fi
   exit 0
-' _ < "$WORK/files"
+' _ < <(tr '\n' '\0' < "$WORK/files")
 
 if [ -s "$WORK/failures" ]; then
   cat "$WORK/out"/*.err >&2 2>/dev/null || true
