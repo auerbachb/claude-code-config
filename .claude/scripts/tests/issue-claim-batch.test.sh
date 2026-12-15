@@ -73,12 +73,13 @@ S="$FAKE_STATE"
 printf '%s\n' "$*" >> "$S/calls.log"
 
 issue_dir() { mkdir -p "$S/i$1"; [[ -f "$S/i$1/comments.json" ]] || echo '[]' > "$S/i$1/comments.json"; touch "$S/i$1/labels" "$S/i$1/assignees"; printf '%s' "$S/i$1"; }
+uri_decode() { printf '%b' "$(printf '%s' "$1" | sed 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"; }
 lines_json() { jq -Rn --rawfile f "$1" '($f | split("\n") | map(select(length > 0)))'; }
 
 case "${1:-}" in
   api)
     shift
-    METHOD="GET"; ENDPOINT=""; BODY=""; QUERY=""; FIELDS=(); COERCED=""
+    METHOD="GET"; ENDPOINT=""; BODY=""; QUERY=""; FIELDS=(); COERCED=""; VALS=(); FIELD_NAME=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         -X) METHOD="$2"; shift 2 ;;
@@ -86,6 +87,9 @@ case "${1:-}" in
         --jq) shift 2 ;;
         -f|-F|--raw-field|--field)
           [[ "$2" == body=* ]] && BODY="${2#body=}"; [[ "$2" == query=* ]] && QUERY="${2#query=}"
+          # REST label/assignee writes (#2820) carry list values.
+          case "$2" in 'labels[]='*|'assignees[]='*) VALS+=("${2#*=}") ;; esac
+          [[ "$2" == name=* ]] && FIELD_NAME="${2#name=}"
           # Keep each owner/name field's flag with its value (issue #2332): -F/--field
           # type-converts all-digit and true/false/null values, as real gh does.
           case "$2" in
@@ -145,6 +149,31 @@ case "${1:-}" in
           jq --argjson id "$CID" '[ .[] | select(.id != $id) ]' "$d/comments.json" > "$d/c.tmp" && mv "$d/c.tmp" "$d/comments.json"
         done
         echo '{}' ;;
+      */issues/*/labels/*)
+        N="${ENDPOINT#*/issues/}"; N="${N%%/*}"; D="$(issue_dir "$N")"; L="$(uri_decode "${ENDPOINT##*/}")"
+        grep -qxF "$L" "$D/labels" || { echo "gh: Label does not exist (HTTP 404)" >&2; exit 1; }
+        grep -vxF "$L" "$D/labels" > "$D/l.tmp" || true; mv "$D/l.tmp" "$D/labels"; echo '[]' ;;
+      */issues/*/labels)
+        N="${ENDPOINT#*/issues/}"; N="${N%%/*}"; D="$(issue_dir "$N")"
+        for v in ${VALS[@]+"${VALS[@]}"}; do
+          grep -qxF "$v" "$D/labels" || echo "$v" >> "$D/labels"
+          grep -qxF "$v" "$S/repo_labels" || echo "$v" >> "$S/repo_labels"
+        done
+        echo '[]' ;;
+      */issues/*/assignees)
+        N="${ENDPOINT#*/issues/}"; N="${N%%/*}"; D="$(issue_dir "$N")"
+        for v in ${VALS[@]+"${VALS[@]}"}; do
+          if [[ "$METHOD" == POST ]]; then grep -qxF "$v" "$D/assignees" || echo "$v" >> "$D/assignees"
+          else grep -vxF "$v" "$D/assignees" > "$D/a.tmp" || true; mv "$D/a.tmp" "$D/assignees"; fi
+        done
+        echo '{}' ;;
+      */labels/*)
+        L="$(uri_decode "${ENDPOINT##*/}")"
+        grep -qxF "$L" "$S/repo_labels" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        jq -n --arg n "$L" '{name: $n}' ;;
+      */labels)
+        grep -qxF "$FIELD_NAME" "$S/repo_labels" && { echo "gh: Validation Failed (HTTP 422)" >&2; exit 1; }
+        echo "$FIELD_NAME" >> "$S/repo_labels"; jq -n --arg n "$FIELD_NAME" '{name: $n}' ;;
       */issues/*/comments*)
         N="${ENDPOINT#*/issues/}"; N="${N%%/*}"; D="$(issue_dir "$N")"
         if [[ "$METHOD" == POST ]]; then
@@ -169,36 +198,9 @@ case "${1:-}" in
           '{number: $n, state: $st, labels: ($labels | map({name: .})), assignees: ($assignees | map({login: .}))}' ;;
       *) echo "unexpected endpoint: $ENDPOINT" >&2; exit 99 ;;
     esac ;;
-  issue)
-    sub="${2:-}"; N="${3:-}"; shift 3; D="$(issue_dir "$N")"
-    case "$sub" in
-      edit)
-        while [[ $# -gt 0 ]]; do
-          case "$1" in
-            --add-label) grep -qxF "$2" "$D/labels" || echo "$2" >> "$D/labels"; shift 2 ;;
-            --remove-label) grep -vxF "$2" "$D/labels" > "$D/l.tmp" || true; mv "$D/l.tmp" "$D/labels"; shift 2 ;;
-            --add-assignee) who="$2"; [[ "$who" == "@me" ]] && who="${FAKE_VIEWER:-}"; grep -qxF "$who" "$D/assignees" || echo "$who" >> "$D/assignees"; shift 2 ;;
-            --remove-assignee) grep -vxF "$2" "$D/assignees" > "$D/a.tmp" || true; mv "$D/a.tmp" "$D/assignees"; shift 2 ;;
-            *) shift ;;
-          esac
-        done
-        echo edited ;;
-      comment)
-        B=""
-        while [[ $# -gt 0 ]]; do case "$1" in --body) B="$2"; shift 2 ;; *) shift ;; esac; done
-        ID=$(( $(cat "$S/next_id") + 1 )); echo "$ID" > "$S/next_id"
-        jq --argjson id "$ID" --arg body "$B" --arg login "${FAKE_VIEWER:-}" --arg at "$(date -u +%FT%TZ)" \
-          '. + [{id: $id, body: $body, created_at: $at, user: {login: $login}}]' "$D/comments.json" > "$D/c.tmp" && mv "$D/c.tmp" "$D/comments.json"
-        echo commented ;;
-      *) echo "unexpected issue subcommand: $sub" >&2; exit 99 ;;
-    esac ;;
-  label)
-    sub="${2:-}"; shift 2
-    case "$sub" in
-      list) lines_json "$S/repo_labels" | jq '[ .[] | {name: .} ]' ;;
-      create) grep -qxF "$1" "$S/repo_labels" && { echo "gh: label already exists" >&2; exit 1; }; echo "$1" >> "$S/repo_labels"; echo created ;;
-      *) echo "unexpected label subcommand: $sub" >&2; exit 99 ;;
-    esac ;;
+  issue|label)
+    # GraphQL porcelain; cloud threads refuse it (#2820), so the helpers never call it.
+    echo "gh: GraphQL porcelain refused in this stub: gh $*" >&2; exit 99 ;;
   *) echo "unexpected gh call: $*" >&2; exit 99 ;;
 esac
 STUB
