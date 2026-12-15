@@ -224,7 +224,10 @@ T0="$(now_ms)"
 FAST="$(run_status 1)"
 T1="$(now_ms)"
 if [[ "$FAST" == "0|inactive" ]]; then pass; else fail "fast inactive path: got [$FAST]"; fi
-if (( T1 - T0 < 1000 )); then pass; else fail "uncontended inactive took $((T1 - T0))ms"; fi
+# Wall-clock bounds share the runner with CPU-heavy suites (ai-quotas runs
+# every fixture group at once), so they sit below the real limits, not near
+# an idle timing: the 5s lock hold below and the 3500ms hook budget.
+if (( T1 - T0 < 3000 )); then pass; else fail "uncontended inactive took $((T1 - T0))ms"; fi
 if [[ ! -d "$STATE.lock" ]]; then pass; else fail "fast status took the state lock"; fi
 
 reset
@@ -236,7 +239,7 @@ if [[ -d "$STATE.lock" ]]; then
   HELD="$(run_status 1)"
   T1="$(now_ms)"
   if [[ "$HELD" == "0|inactive" ]]; then pass; else fail "status under a held lock: got [$HELD]"; fi
-  if (( T1 - T0 < 1000 )); then pass; else fail "status under a held lock took $((T1 - T0))ms"; fi
+  if (( T1 - T0 < 3000 )); then pass; else fail "status under a held lock took $((T1 - T0))ms"; fi
   if [[ -d "$STATE.lock" ]]; then pass; else fail "status released a lock it does not own"; fi
 else
   fail "lock holder never acquired"
@@ -632,7 +635,7 @@ T0="$(now_ms)"
 BIG="$(run_status 1)"
 T1="$(now_ms)"
 if [[ "$BIG" == "0|inactive" ]]; then pass; else fail "status on a realistic file: got [$BIG]"; fi
-if (( T1 - T0 < 2000 )); then pass; else fail "status on a ${BYTES}-byte file took $((T1 - T0))ms"; fi
+if (( T1 - T0 < 3500 )); then pass; else fail "status on a ${BYTES}-byte file took $((T1 - T0))ms"; fi
 
 # --- broken millisecond clock fails closed (BSD `date +%s%3N`) -------------
 reset
