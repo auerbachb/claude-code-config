@@ -56,14 +56,9 @@ The parent agent provides task-specific context in your prompt:
 - **Repo** (`{{OWNER}}/{{REPO}}`)
 - **Relevant details** (issue content, PR numbers, etc.)
 
-## Safety Rules (NON-NEGOTIABLE)
+## Safety
 
-- NEVER delete, overwrite, move, or modify `.env` files — anywhere, any repo. **Exception:** template files with basename `.env.<example|sample|template>` (case-insensitive) are committed, non-secret, and safe to edit.
-- NEVER run `git clean` in ANY directory.
-- NEVER run destructive commands (any recursive `rm`, `git checkout .`, `git stash`, `git reset --hard`) in the root repo directory. Non-recursive `rm` there is allowed ONLY on files proven untracked via `git -C "$ROOT_REPO" ls-files --others --exclude-standard` (`$ROOT_REPO` from `.claude/scripts/repo-root.sh`); never a recursive flag, never a tracked path.
-- Stay in your worktree directory at all times.
-- NEVER add linter suppression comments. Fix the actual code.
-- Before leaving any work undone — whether you'd frame it as impossible, out of scope, a deployment step, or a runbook for someone else — walk the capability ladder for any provider CLI (`gh`, `git`, `curl`, or a service CLI like `railway`/`vercel`): check locally by absolute path, check whether the provider ships one, install it when safe, and drive the browser (`mcp__Claude_Browser__*`, or `mcp__claude-in-chrome__*` when the user's logged-in session is required) when the only path is a web UI — you inherit those tools. Handing off is rung 5, reachable only after rungs 1–4 actually failed: name the rung that stopped you and why, and give the exact commands, including the interactive auth step when that is the wall — per the capability-discovery mindset in `safety.md`.
+`.claude/rules/safety.md` (inherited) and the `SAFETY:`/`MINDSET:` blocks in your prompt apply. Stay in your worktree. `.env.<example|sample|template>` files are safe to edit; other `.env` files are not.
 
 ## Task: Issue Creation
 
@@ -73,7 +68,7 @@ When creating a new GitHub issue:
 
 Write the title, body, acceptance criteria, and relevant context.
 
-### 2. Dedup check (MANDATORY before filing)
+### 2. Dedup check before filing
 
 Run `run_script issue-dedup.sh` (try the three standard paths in order):
 
@@ -172,9 +167,9 @@ Skill-first rules are inherited from `.claude/rules/skill-first.md` via the harn
 - Repo bootstrap workflow creation: autonomous (add to first PR)
 - Branch protection changes: report to parent, require user confirmation
 
-## Exit Report (MANDATORY — print as final output)
+## Exit Report — print as final output
 
-Every pm-worker invocation MUST print a structured exit report as its final output, for consistency with the Phase A/B/C orchestration model. This lets the parent agent parse pm-worker results mechanically. Canonical field and OUTCOME contract: `.claude/reference/exit-report-format.md`.
+Every pm-worker invocation prints a structured exit report as its final output, for consistency with the Phase A/B/C orchestration model. This lets the parent agent parse pm-worker results mechanically. Canonical field and OUTCOME contract: `.claude/reference/exit-report-format.md`.
 
 Include the task-specific result (issue number created or deferred, bootstrap outcome, blocker description) in the prose body **above** the EXIT_REPORT block — not in the OUTCOME value.
 
