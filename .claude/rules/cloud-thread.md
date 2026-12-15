@@ -22,4 +22,4 @@ A cloud thread runs in a fresh clone on a harness-assigned branch. It has no `Mo
 | Pipeline ceiling and refill (`subagent-orchestration.md`, `/subagent` Step 7) | The coordinator launches threads; a thread neither counts nor refills. |
 | Dedicated monitor mode (`monitor-mode.md`) | Applies only while this thread runs its own subagents. |
 
-A helper that fails on a GraphQL `403` (for example `merge-gate.sh`) proves nothing either way. Check that gate yourself over REST and the `ccr/` routes, and say so in the PR. A required code-owner bot approval counts only as its latest `…/pulls/{n}/reviews` entry, `APPROVED` on HEAD; if you cannot confirm it, do not merge. Helper ports: Issue #2816.
+A helper that fails on a GraphQL `403` (for example `merge-gate.sh`) proves nothing either way. Check that gate yourself over REST and the `ccr/` routes, and say so in the PR. REST has no `reviewDecision`, so derive it from each reviewer's latest `…/pulls/{n}/reviews` entry: any `CHANGES_REQUESTED` blocks, and a required code-owner bot must be `APPROVED` on HEAD. If you cannot confirm both, do not merge. Helper ports: Issue #2816.
