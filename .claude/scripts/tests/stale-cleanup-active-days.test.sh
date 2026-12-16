@@ -171,5 +171,16 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
         run = subprocess.run(['bash', str(script), *bad], cwd=str(root), env=env, capture_output=True)
         verify(run.returncode == 3, 'usage error for %r' % bad)
 
+    # A cached run must not pin local dates to the timezone that wrote it.
+    shutil.move(str(tmp / 'projects-away'), str(home / '.claude/projects'))
+    probe = ("import sys,time,os; sys.path.insert(0, sys.argv[1]); import stale_cleanup_active_days as m; "
+             "a = m.Activity(sys.argv[2], int(sys.argv[3]), sys.argv[4]).load(); print(min(a.dates))")
+    cache = str(tmp / 'cache.json')
+    def first_date(tz):
+        return subprocess.run([sys.executable, '-c', probe, str(source / '.claude/scripts/lib'), str(home / '.claude/projects'),
+                               str(now), cache], env=dict(env, TZ=tz), text=True, capture_output=True, check=True).stdout.strip()
+    utc = first_date('UTC')
+    verify(Path(cache).exists(), 'activity cache written')
+    verify(first_date('XYZ-13') != utc and first_date('UTC') == utc, 'cached activity re-derives local dates per timezone')
 print('stale-cleanup-active-days: %d checks passed' % checks)
 PY

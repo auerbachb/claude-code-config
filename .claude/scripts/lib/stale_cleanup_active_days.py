@@ -31,14 +31,10 @@ Unknown, Skip, run, checked, canonical = (finished.Unknown, finished.Skip, finis
 TS = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?"')
 CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.){1,4096})"')
 WINDOW_DAYS = 120
+BUCKET = 900  # every real UTC offset is a multiple of 15 minutes
 WALK_LIMIT = int(os.environ.get("STALE_CLEANUP_ACTIVE_WALK_LIMIT", "300000"))
 PRUNE_DIRS = {".git", "node_modules"}
 LOCK_PID = re.compile(r"\bpid[ =:]*(\d+)\b", re.I)
-
-
-def tz_context():
-    """Cached local dates are only valid under the timezone that made them."""
-    return [os.environ.get("TZ", ""), list(time.tzname), time.timezone, time.altzone]
 
 
 def local_date(ts):
@@ -75,7 +71,7 @@ class Activity:
                     continue
                 if ts > self.now + 86400:
                     continue
-                dates.add(local_date(ts).isoformat())
+                dates.add(int(ts // BUCKET) * BUCKET)
                 where = CWD.search(line)
                 if where:
                     try:
@@ -96,7 +92,7 @@ class Activity:
         if self.cache_path and Path(self.cache_path).exists():
             try:
                 stored = json.loads(Path(self.cache_path).read_text())
-                cache = stored.get("files", {}) if stored.get("tz") == tz_context() else {}
+                cache = stored.get("files", {}) if stored.get("version") == 2 else {}
                 if not isinstance(cache, dict):
                     cache = {}
             except (OSError, ValueError, AttributeError):
@@ -127,10 +123,12 @@ class Activity:
                     except OSError:
                         self.errors.append("activity_unreadable")
                         continue
-                    dates.add(local_date(info.st_mtime).isoformat())
-                    entry = {"key": key, "dates": sorted(dates), "cwds": cwds}
+                    dates.add(int(info.st_mtime // BUCKET) * BUCKET)
+                    entry = {"key": key, "buckets": sorted(dates), "cwds": cwds}
                 fresh[path] = entry
-                self.dates.update(entry.get("dates", []))
+                # The cache holds UTC 15-minute buckets, never local dates, so
+                # a timezone change (TZ or system) is applied on every run.
+                self.dates.update(local_date(b).isoformat() for b in entry.get("buckets", []))
                 for cwd, ts in entry.get("cwds", {}).items():
                     if ts > self.cwd_latest.get(cwd, 0):
                         self.cwd_latest[cwd] = ts
@@ -139,7 +137,7 @@ class Activity:
                 tmp = Path(str(self.cache_path) + ".tmp")
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, "w") as stream:
-                    json.dump({"version": 1, "tz": tz_context(), "files": fresh}, stream)
+                    json.dump({"version": 2, "files": fresh}, stream)
                 os.replace(tmp, self.cache_path)
             except OSError:
                 pass  # a cache write failure only costs the next run a rescan
