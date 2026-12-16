@@ -184,6 +184,16 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
                              str(source / '.claude/scripts/lib')], env=env, text=True, capture_output=True, check=True).stdout.split()
     want = int(datetime(2026, 11, 25, 20, 30, tzinfo=timezone.utc).timestamp())
     verify(offset == [str(want), str(want)], 'explicit +HH:MM and -HH:MM offsets convert to the right UTC instant: %r' % offset)
+    # A transcript line with an explicit offset lands on its UTC instant's local date.
+    oproj = tmp / 'offset-projects/p'
+    oproj.mkdir(parents=True)
+    (oproj / 'o.jsonl').write_text(json.dumps({'type': 'user', 'timestamp': '2026-11-26T02:00:00+05:30', 'cwd': '/nowhere'}) + '\n')
+    os.utime(oproj / 'o.jsonl', (datetime(2026, 11, 25, 20, 30, tzinfo=timezone.utc).timestamp(),) * 2)
+    odates = subprocess.run([sys.executable, '-c', "import sys; sys.path.insert(0, sys.argv[1]); import stale_cleanup_active_days as m; "
+                             "print(' '.join(sorted(m.Activity(sys.argv[2], int(sys.argv[3]), sys.argv[4]).load().dates)))",
+                             str(source / '.claude/scripts/lib'), str(tmp / 'offset-projects'), str(now), str(tmp / 'offset-cache.json')],
+                            env=dict(env, TZ='UTC'), text=True, capture_output=True, check=True).stdout.split()
+    verify(odates == ['2026-11-25'], 'offset transcript fixture yields the UTC-derived active date: %r' % odates)
     utc = first_date('UTC')
     verify(Path(cache).exists(), 'activity cache written')
     verify(first_date('XYZ-13') != utc and first_date('UTC') == utc, 'cached activity re-derives local dates per timezone')
