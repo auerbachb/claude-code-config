@@ -164,6 +164,9 @@ class ActiveSweep(finished.Sweep):
     def __init__(self, root, caller, threshold, activity, now, budget):
         super().__init__(root, caller)
         self.threshold, self.activity, self.now, self.budget = threshold, activity, now, budget
+        # The budget runs from process start, so detection time counts too and
+        # the whole run stays inside the daily sweep's 1800s timeout.
+        self.started = time.monotonic()
         self.today = local_date(now)
         self.report = {"active_days_scan": "complete", "threshold": threshold,
                        "today": self.today.isoformat(),
@@ -374,7 +377,7 @@ class ActiveSweep(finished.Sweep):
                 outcomes.append({"path": c["path"], "branch": c["branch"], "outcome": "kept",
                                  "reason": "scan_incomplete"})
             return
-        deadline = time.monotonic() + self.budget
+        deadline = self.started + self.budget
         for c in self.report["active_day_candidates"]:
             item = {"path": c["path"], "branch": c["branch"], "head_sha": c["head_sha"]}
             if time.monotonic() > deadline:

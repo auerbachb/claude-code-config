@@ -179,6 +179,11 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
     def first_date(tz):
         return subprocess.run([sys.executable, '-c', probe, str(source / '.claude/scripts/lib'), str(home / '.claude/projects'),
                                str(now), cache], env=dict(env, TZ=tz), text=True, capture_output=True, check=True).stdout.strip()
+    offset = subprocess.run([sys.executable, '-c', "import sys; sys.path.insert(0, sys.argv[1]); import stale_cleanup_active_days as m; "
+                             "print(int(m.parse_ts(b'2026-11-26T02:00:00', b'+05:30')), int(m.parse_ts(b'2026-11-25T12:30:00', b'-08:00')))",
+                             str(source / '.claude/scripts/lib')], env=env, text=True, capture_output=True, check=True).stdout.split()
+    want = int(datetime(2026, 11, 25, 20, 30, tzinfo=timezone.utc).timestamp())
+    verify(offset == [str(want), str(want)], 'explicit +HH:MM and -HH:MM offsets convert to the right UTC instant: %r' % offset)
     utc = first_date('UTC')
     verify(Path(cache).exists(), 'activity cache written')
     verify(first_date('XYZ-13') != utc and first_date('UTC') == utc, 'cached activity re-derives local dates per timezone')

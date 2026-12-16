@@ -227,6 +227,11 @@ def active_days_pass(base, root, key, mode, helper, row):
     try:
         rc, raw = command(["/bin/bash", helper, flag, "--max-active-days", "7", "--any-state",
                            "--root", str(root), "--json"], cwd=root, timeout=1800, evidence=base)
+    except subprocess.TimeoutExpired:
+        # Removals made before the kill stand; never report them as zero.
+        row["active_days_mode"] = mode
+        row["active_days_removed"] = None
+        return ["active_days_report_unavailable"]
     finally:
         if previous is None:
             os.environ.pop("STALE_CLEANUP_ACTIVITY_CACHE", None)
