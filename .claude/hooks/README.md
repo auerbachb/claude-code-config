@@ -178,7 +178,11 @@ gate then reports one of three blocking outcomes, each exit 2:
 - **unavailable** — the diagnostic says `not contention` (or there was none);
   the message carries the reason.
 
-A registry write failure creates
+A registry write that times out on the shared state lock is handed to a
+detached retry (`lib/registry-write-retry.sh`, `CLAUDE_BACKGROUND_TASK_RETRY_S`,
+default 60), so the hook still returns inside its budget; a TaskStop that lands
+before its task's registration leaves a tombstone the late registration applies.
+A registry write failure, including a retry that never lands, creates
 `claude-background-registry-failed-<session>` in the configured background-work
 marker directory (default `/tmp`), falling back to `$HOME/.claude` if that
 directory is unwritable. If neither location accepts the marker, the hook exits
