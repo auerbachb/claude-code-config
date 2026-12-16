@@ -156,6 +156,15 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
     for n in ('recent', 'gap', 'dirty', 'envfile', 'live', 'lockheld', 'cwdtouch'):
         verify((wtdir / n).is_dir(), n + ' survives apply')
 
+    # A spent run budget during loading or detection is incomplete evidence too.
+    env['STALE_CLEANUP_ACTIVE_BUDGET_SECS'] = '0.000001'
+    rc, rep = sweep('--apply', '--max-active-days', '1', '--any-state')
+    del env['STALE_CLEANUP_ACTIVE_BUDGET_SECS']
+    verify(rc == 1 and isinstance(rep, dict) and rep['active_days_scan'] == 'incomplete' and rep['budget_exhausted'],
+           'spent budget before detection -> incomplete, budget_exhausted: %r' % (rep if not isinstance(rep, dict) else rep.get('active_days_scan'),))
+    verify(all(r['outcome'] != 'removed' for r in rep.get('active_day_apply', [])), 'spent budget removes nothing')
+    verify((wtdir / 'recent').is_dir(), 'recent still present after spent budget')
+
     # A missing activity source is incomplete evidence: nothing is removed.
     shutil.move(str(home / '.claude/projects'), str(tmp / 'projects-away'))
     census.write_text('')

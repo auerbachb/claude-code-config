@@ -50,11 +50,17 @@ def parse_ts(raw, zone):
     return stamp.replace(tzinfo=timezone.utc).timestamp() - offset
 
 
+# The run budget counts from process start: transcript loading and detection
+# spend it too, so the whole run stays inside the daily sweep's 1800s timeout.
+PROCESS_START = time.monotonic()
+
+
 class Activity:
     """Active local dates plus the latest transcript event per cwd."""
 
-    def __init__(self, projects, now, cache_path=None):
+    def __init__(self, projects, now, cache_path=None, deadline=None):
         self.projects, self.now, self.cache_path = Path(projects), now, cache_path
+        self.deadline = deadline
         self.dates, self.cwd_latest, self.errors = set(), {}, []
 
     def _scan_file(self, path, size):
@@ -104,6 +110,10 @@ class Activity:
         floor = self.now - WINDOW_DAYS * 86400
         for here, dirs, files in os.walk(self.projects, onerror=lambda e: self.errors.append("activity_unreadable")):
             dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                # Partial history could make a busy worktree look idle.
+                self.errors.append("run_budget_exhausted")
+                break
             for name in files:
                 if not name.endswith(".jsonl"):
                     continue
@@ -164,9 +174,7 @@ class ActiveSweep(finished.Sweep):
     def __init__(self, root, caller, threshold, activity, now, budget):
         super().__init__(root, caller)
         self.threshold, self.activity, self.now, self.budget = threshold, activity, now, budget
-        # The budget runs from process start, so detection time counts too and
-        # the whole run stays inside the daily sweep's 1800s timeout.
-        self.started = time.monotonic()
+        self.started = PROCESS_START
         self.today = local_date(now)
         self.report = {"active_days_scan": "complete", "threshold": threshold,
                        "today": self.today.isoformat(),
@@ -356,10 +364,16 @@ class ActiveSweep(finished.Sweep):
         self.report["recent_active_dates"] = dates[-14:]
         if self.activity.errors:
             self.report["active_days_scan"] = "incomplete"
+            if "run_budget_exhausted" in self.activity.errors:
+                self.report["budget_exhausted"] = True
             self.report["activity_errors"] = sorted(set(self.activity.errors))
         rows = self.worktrees()
         registered = [self.canon(row["path"]) for row in rows]
         for row in rows:
+            if time.monotonic() > self.started + self.budget:
+                self.report["budget_exhausted"] = True
+                self.keep(row, "run_budget_exhausted", True, fatal=True)
+                continue
             try:
                 self.report["active_day_candidates"].append(self.verify(row, registered))
             except Skip as exc:
@@ -466,7 +480,7 @@ def main():
         budget = 1500.0
     if not 0 < budget < 86400:
         budget = 1500.0
-    activity = Activity(os.path.join(base, "projects"), now, args.activity_cache).load()
+    activity = Activity(os.path.join(base, "projects"), now, args.activity_cache, PROCESS_START + budget).load()
     sweep = ActiveSweep(args.root, args.caller, args.max_active_days, activity, now, budget)
     try:
         sweep.detect()
