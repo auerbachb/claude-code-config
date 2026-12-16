@@ -211,6 +211,23 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
                             str(source / '.claude/scripts/lib'), str(tmp / 'offset-projects'), str(now), str(oproj / 'o.jsonl')],
                            env=env, text=True, capture_output=True, check=True).stdout.split('\n')
     verify(spent[:2] == ['spent', "['run_budget_exhausted']"], 'budget expiry mid-scan stops parsing and marks history partial: %r' % spent)
+    # Expiry after parsing has begun: the clock passes the deadline on the
+    # line-2000 check inside a 5,000-line transcript.
+    lproj = tmp / 'long-projects/p'
+    lproj.mkdir(parents=True)
+    line = json.dumps({'type': 'user', 'timestamp': day(30).strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'cwd': '/nowhere'})
+    (lproj / 'long.jsonl').write_text((line + '\n') * 5000)
+    os.utime(lproj / 'long.jsonl', (day(30).timestamp(),) * 2)
+    midscan = subprocess.run([sys.executable, '-c', "import sys; sys.path.insert(0, sys.argv[1]); import stale_cleanup_active_days as m\n"
+                              "calls = []\n"
+                              "def clock():\n    calls.append(1); return 0.0 if len(calls) <= 3 else 10.0\n"
+                              "m.time.monotonic = clock\n"
+                              "a = m.Activity(sys.argv[2], int(sys.argv[3]), None, 5.0).load()\n"
+                              "print(len(calls), sorted(set(a.errors)), len(a.dates))",
+                              str(source / '.claude/scripts/lib'), str(tmp / 'long-projects'), str(now)],
+                             env=env, text=True, capture_output=True, check=True).stdout.split(' ', 1)
+    verify(midscan[0] == '4' and midscan[1].startswith("['run_budget_exhausted'] 0"),
+           'deadline passing mid-parse stops the scan with partial history and no dates: %r' % midscan)
     utc = first_date('UTC')
     verify(Path(cache).exists(), 'activity cache written')
     verify(first_date('XYZ-13') != utc and first_date('UTC') == utc, 'cached activity re-derives local dates per timezone')
