@@ -578,6 +578,23 @@ map_cwd_repos() {
   printf '%s' "$rows"
 }
 
+# Issue #2857: a desktop shell has no CLAUDE_SESSION_ID, so the skill may pass
+# "default" (or any id the registry does not hold). When --host-session names
+# exactly one registered session, that row is this thread: use its id, so the
+# thread is one target, not two, and its sub-threads name it as their parent.
+adopt_registered_self() {
+  local targets="$1" match
+  [[ -n "$HOST_SESSION" ]] || return 0
+  jq -e --arg s "$SESSION_ID" 'any(.[]; .session_id == $s)' <<<"$targets" >/dev/null 2>&1 && return 0
+  match="$(jq -r --arg h "$HOST_SESSION" \
+    '[.[] | select((.host_session_id // "") == $h) | .session_id] | if length == 1 then .[0] else "" end' \
+    <<<"$targets" 2>/dev/null)" || return 0
+  valid_session "$match" || return 0
+  printf 'pause-all.sh: invoking session is %s (registered for host %s; --session was %s)\n' \
+    "$match" "$HOST_SESSION" "$SESSION_ID" >&2
+  SESSION_ID="$match"
+}
+
 ensure_invoker() {
   local targets="$1" repo thread idle
   if jq -e --arg s "$SESSION_ID" 'any(.[]; .session_id == $s)' <<<"$targets" >/dev/null; then
@@ -1031,6 +1048,7 @@ do_stage() {
   normalize_window "$WINDOW"
   local targets scoped rc
   targets="$(collect_targets)"
+  adopt_registered_self "$targets"
   targets="$(ensure_invoker "$targets")" || die_helper "could not add the invoking session"
   SCOPE_REPO="" SKIPPED_JSON='[]' LINEAGE_STATE="unavailable"
   local scope_out
@@ -1106,6 +1124,7 @@ confirm_one() {
 
 do_confirm() {
   valid_session "$SESSION_ID" || die_usage "--session is required"
+  [[ -n "$HOST_SESSION" && -z "$SESSIONS_PATH" ]] && adopt_registered_self "$(collect_targets)"
   local rc
   if [[ -n "$GENERATION_OPT" ]]; then
     select_order "$SESSION_ID"
@@ -1268,6 +1287,7 @@ wake_text() {
 # Targets still to be woken, in dispatch order: sub-threads deepest first,
 # then the rest. The invoking session and stale entries are never woken.
 do_wake_list() {
+  [[ -n "$HOST_SESSION" && -z "$SESSIONS_PATH" ]] && adopt_registered_self "$(collect_targets)"
   select_order "$SESSION_ID"
   verify_current allow-closed || exit 4
   local generation receipts rows i n sid

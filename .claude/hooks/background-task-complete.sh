@@ -48,7 +48,8 @@ resolve_payload_repo() {
 REPO_KEY="$(resolve_payload_repo)"
 
 record_failure() {
-  local rc="$1" line
+  # Called as `record_failure RC`, or by the deferred retry as `OP TASK RC`.
+  local rc="${*: -1}" line
   line="$(date -u +%FT%TZ)\ttransition\t${AGENT_ID}\t${rc}"
   if mkdir -p "$FAILURE_DIR" 2>/dev/null && printf '%b\n' "$line" >> "$FAILURE_MARKER" 2>/dev/null; then
     return 0
@@ -64,16 +65,25 @@ if [[ ! -x "$REGISTRY_SH" ]]; then
   record_failure 127 || exit 1
   exit 0
 fi
-RC=0
-if [[ -n "$CWD" && -d "$CWD" ]]; then
-  (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
-    "$REGISTRY_SH" --repo "$REPO_KEY" --transition --session "$SESSION_ID" \
-    --task-id "$AGENT_ID" --status "$TARGET") >/dev/null 2>&1 || RC=$?
+if [[ -f "$SCRIPT_DIR/lib/registry-write-retry.sh" ]]; then
+  # shellcheck source=lib/registry-write-retry.sh
+  source "$SCRIPT_DIR/lib/registry-write-retry.sh"
 else
-  CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 \
-    "$REGISTRY_SH" --repo "$REPO_KEY" --transition --session "$SESSION_ID" --task-id "$AGENT_ID" \
-    --status "$TARGET" >/dev/null 2>&1 || RC=$?
+  # A partial install still records identities: one attempt, no deferred retry.
+  registry_tombstone_path() { printf '/dev/null'; }
+  registry_write() {
+    shift 3; [[ "${1:-}" == "--" ]] && shift
+    if [[ -n "${CWD:-}" && -d "${CWD:-}" ]]; then
+      (cd "$CWD" && CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 "$REGISTRY_SH" "$@") >/dev/null 2>&1
+    else
+      CLAUDE_STATE_LOCK_TIMEOUT=3 CLAUDE_STATE_RMW_MAX_RETRY=0 "$REGISTRY_SH" "$@" >/dev/null 2>&1
+    fi
+  }
 fi
+RC=0
+registry_write record_failure transition "$AGENT_ID" -- \
+  --repo "$REPO_KEY" --transition --session "$SESSION_ID" \
+  --task-id "$AGENT_ID" --status "$TARGET" || RC=$?
 if (( RC != 0 )); then
   record_failure "$RC" || exit 1
 fi

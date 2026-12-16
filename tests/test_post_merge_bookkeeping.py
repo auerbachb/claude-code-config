@@ -36,7 +36,21 @@ elif a and a[0]=='api':
  else:
   m=re.fullmatch(r'repos/([^/]+/[^/]+)/(issues|pulls)/([0-9]+)(?:/(comments|timeline))?',ep)
   deletion=re.fullmatch(r'repos/([^/]+/[^/]+)/issues/comments/([0-9]+)',ep)
-  if deletion and method=='DELETE':
+  # REST label/assignee removal (issue-claim.sh writes over REST, #2820).
+  meta=re.fullmatch(r'repos/([^/]+/[^/]+)/issues/([0-9]+)/(labels/[^/]+|assignees)',ep)
+  if meta and method=='DELETE':
+   issue=d['issues'][meta[1]+'#'+meta[2]]
+   if meta[3]=='assignees':
+    gone=[x.split('=',1)[1] for x in a if x.startswith('assignees[]=')]
+    issue['assignees']=[x for x in issue['assignees'] if x['login'] not in gone]
+   else:
+    from urllib.parse import unquote
+    name=unquote(meta[3].split('/',1)[1])
+    if not any(x['name']==name for x in issue['labels']):
+     p.write_text(json.dumps(d));print('gh: Label does not exist (HTTP 404)',file=sys.stderr);sys.exit(1)
+    issue['labels']=[x for x in issue['labels'] if x['name']!=name]
+   result={}
+  elif deletion and method=='DELETE':
    if d.get('delete_fail'):p.write_text(json.dumps(d));sys.exit(1)
    for k,v in d['issues'].items():
     if k.startswith(deletion[1]+'#'):v['comments']=[c for c in v['comments'] if c['id']!=int(deletion[2])]
