@@ -274,7 +274,28 @@
 #   stale-cleanup.sh --apply --include-locked   # also clear locked orphans
 #   stale-cleanup.sh --apply --remove-orphaned-checkouts   # also delete
 #                                               # orphaned working trees
+#   stale-cleanup.sh --check --max-active-days 7 --any-state   # preview
+#   stale-cleanup.sh --apply --max-active-days 7 --any-state   # remove
 #   stale-cleanup.sh --help | -h
+#
+#   --max-active-days N --any-state  (issue #2850; both required together)
+#              Separate pass, checkout only: linked worktrees untouched for N
+#              ACTIVE days, merged or not. An active day is a local date with
+#              any Claude transcript activity under
+#              ${CLAUDE_CONFIG_DIR:-~/.claude}/projects; idle dates never count.
+#              Last touch = newest of checkout file mtimes (outside .git and
+#              node_modules), the worktree's HEAD/index/reflog and branch ref,
+#              and transcript events whose cwd is inside it. The branch ref is
+#              never written, so committed work survives. Kept: main, caller
+#              and skills checkouts, detached/dirty/untracked, protected dotenv
+#              files, live process cwd, nested worktrees, held locks (a lock
+#              whose recorded pid is dead is cleared), non-worktree folders.
+#              Plain non-forced `git worktree remove` only. Incomplete
+#              evidence removes nothing. No gh or remote needed.
+#              Exits: check 0 none/1 candidates or incomplete; apply 0 done,
+#              1 incomplete or budget-deferred, 2 removal failure. Env:
+#              STALE_CLEANUP_ACTIVE_BUDGET_SECS (default 1500) bounds a run;
+#              STALE_CLEANUP_ACTIVITY_CACHE caches parsed transcript dates.
 #
 #   --check    Report stale/finished items without deleting. Exit 1 for eligible
 #              items or an incomplete status-affecting scan; 0 when clean.
@@ -434,6 +455,8 @@ ONLY_ID_PATHS=()
 ONLY_ID_BRANCHES=()
 INCLUDE_LOCKED=0
 REMOVE_ORPHANED_CHECKOUTS=0
+MAX_ACTIVE_DAYS=""
+ANY_STATE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -454,6 +477,21 @@ while [[ $# -gt 0 ]]; do
       ;;
     --include-locked)
       INCLUDE_LOCKED=1
+      shift
+      ;;
+    --max-active-days)
+      # Validate the digits as text first: Bash arithmetic wraps silently,
+      # so an oversized value must never reach $(( )) (it could become 1).
+      active_days_digits="${2:-}"
+      while [[ "$active_days_digits" == 0?* ]]; do active_days_digits="${active_days_digits#0}"; done
+      if [[ $# -lt 2 || ! "$active_days_digits" =~ ^[1-9][0-9]{0,3}$ ]]; then
+        usage_error "--max-active-days requires an integer from 1 to 9999"
+      fi
+      MAX_ACTIVE_DAYS="$active_days_digits"
+      shift 2
+      ;;
+    --any-state)
+      ANY_STATE=1
       shift
       ;;
     --remove-orphaned-checkouts)
@@ -521,6 +559,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$MAX_ACTIVE_DAYS" ]] || (( ANY_STATE == 1 )); then
+  if [[ -z "$MAX_ACTIVE_DAYS" ]] || (( ANY_STATE == 0 )); then
+    usage_error "--max-active-days N and --any-state must be passed together"
+  fi
+  if [[ "$MODE" == "apply-finished" ]] || (( INCLUDE_LOCKED == 1 || REMOVE_ORPHANED_CHECKOUTS == 1 || INCLUDE_CLOSED_UNMERGED == 1 )) ||
+     (( ${#ONLY_PATHS[@]} + ${#ONLY_ID_PATHS[@]} + ${#CONFIRMED_HEAD_PATHS[@]} > 0 )); then
+    usage_error "--max-active-days/--any-state work only with --check or --apply (plus --root/--json)"
+  fi
+fi
 if (( INCLUDE_CLOSED_UNMERGED == 1 )) && { [[ "$MODE" != "apply-finished" ]] || (( ${#ONLY_PATHS[@]} > 0 || ${#ONLY_ID_PATHS[@]} == 0 || ${#CONFIRMED_HEAD_PATHS[@]} != ${#ONLY_ID_PATHS[@]} )); }; then
   usage_error "--include-closed-unmerged requires --apply-finished with --only-identity PATH BRANCH and --confirmed-head PATH SHA for each worktree (no bare --only)"
 fi
@@ -869,6 +916,22 @@ if [[ -z "$ROOT" || ! -d "$ROOT" ]]; then
 fi
 
 GIT=(git -C "$ROOT")
+
+# Active-day mode (issue #2850) is its own pass: no PR lookup, no ref writes,
+# no age/prune/orphan/remote passes. Dispatched before the gh requirement so a
+# missing remote or forge outage cannot block it.
+if [[ -n "$MAX_ACTIVE_DAYS" ]]; then
+  if ! command -v python3 >/dev/null 2>&1 || [[ ! -r "$SCRIPT_DIR/lib/stale_cleanup_active_days.py" ]]; then
+    echo "error: python3 or lib/stale_cleanup_active_days.py unavailable" >&2
+    exit 4
+  fi
+  active_args=(--root "$ROOT" --caller "$(pwd -P)" --max-active-days "$MAX_ACTIVE_DAYS")
+  [[ "$MODE" == "apply" ]] && active_args+=(--apply)
+  (( JSON == 1 )) && active_args+=(--json)
+  [[ -n "${STALE_CLEANUP_ACTIVITY_CACHE:-}" ]] && active_args+=(--activity-cache "$STALE_CLEANUP_ACTIVITY_CACHE")
+  [[ -n "${STALE_CLEANUP_NOW:-}" ]] && active_args+=(--now "$STALE_CLEANUP_NOW")
+  exec python3 "$SCRIPT_DIR/lib/stale_cleanup_active_days.py" "${active_args[@]}"
+fi
 
 if ! command -v gh >/dev/null 2>&1; then
   echo "error: gh CLI not found — open-PR safety check requires it" >&2

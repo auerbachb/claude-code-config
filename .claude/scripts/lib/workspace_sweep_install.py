@@ -39,6 +39,8 @@ def main():
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--uninstall", action="store_true")
+    parser.add_argument("--active-days", choices=("off", "preview", "apply"), default="off",
+                        help="add the 7-active-day checkout cleanup to the daily run (issue #2850)")
     args = parser.parse_args()
     if not 0 <= args.hour <= 23:
         parser.error("hour must be between 0 and 23")
@@ -66,7 +68,8 @@ def main():
                             ("workspace-sweep.sh", "lib/workspace_sweep.py",
                              "stale-cleanup.sh", "lib/stale-cleanup-finished.py", "lib/workspace_artifacts.py",
                              "dev-server-sweep.sh", "lib/dev_server_sweep.py",
-                             "handoff-state.sh", "state-lock.sh")) else local
+                             "handoff-state.sh", "state-lock.sh")
+                            + (("lib/stale_cleanup_active_days.py",) if args.active_days != "off" else ())) else local
     runner = scripts / "workspace-sweep.sh"
     if not runner.is_file():
         raise RuntimeError("workspace-sweep runner missing")
@@ -74,7 +77,10 @@ def main():
     config = plistlib.loads(template.read_bytes())
     dirs = [str(Path(shutil.which(t)).parent) for t in ("git", "jq", "python3", "gh", "lsof")]
     dirs += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-    config.update(ProgramArguments=["/bin/bash", str(runner), "--trigger", "daily", "--configured"],
+    program = ["/bin/bash", str(runner), "--trigger", "daily", "--configured"]
+    if args.active_days != "off":
+        program += ["--active-days", args.active_days]
+    config.update(ProgramArguments=program,
                   EnvironmentVariables={"PATH": ":".join(dict.fromkeys(dirs))},
                   StandardOutPath=str(home / ".claude/logs/workspace-sweep.out.log"),
                   StandardErrorPath=str(home / ".claude/logs/workspace-sweep.err.log"),

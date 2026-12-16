@@ -177,6 +177,19 @@ cases = r'''
     result=cadence('--repo-dir',str(root),extra={'WORKSPACE_SWEEP_CLEANUP_SH':str(clean),'WORKSPACE_SWEEP_ARTIFACTS_PY':str(forged)})
     verify(result.returncode==1 and 'orphan_remove_refused' in result.stdout,'uncertain mutation stays actionable')
     verify(logs()[-1]['artifact_removed'] is None and logs()[-1]['artifact_known_removed']==0,'unknown total and known lower bound survive cadence recording')
+    # Issue #2850: the active-day pass runs only on daily with --active-days, never by default.
+    dual=tmp/'dual-cleanup.sh'
+    dual.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$CADENCE_CALLS"\ncase " $* " in *" --max-active-days "*) printf \'%s\\n\' \'{"active_days_scan":"complete","threshold":7,"active_day_candidates":[{"path":"/x","branch":"b"}],"active_day_kept":[],"active_day_unknown":[],"budget_exhausted":false}\';; *) printf \'%s\\n\' \'{"finished_scan":"complete","finished_worktrees":[],"skipped_finished_worktrees":[],"unknown_finished_worktrees":[],"finished_apply":[]}\';; esac\n')
+    (tmp/'calls').write_text('')
+    result=cadence('--repo-dir',str(root),'--trigger','daily',extra={'WORKSPACE_SWEEP_CLEANUP_SH':str(dual)})
+    verify(not any('--max-active-days' in c for c in calls()),'active-day pass is off by default')
+    result=cadence('--repo-dir',str(root),'--trigger','post-merge','--active-days','apply',extra={'WORKSPACE_SWEEP_CLEANUP_SH':str(dual)})
+    verify(not any('--max-active-days' in c for c in calls()),'active-day pass never runs post-merge')
+    result=cadence('--repo-dir',str(root),'--trigger','daily','--active-days','preview',extra={'WORKSPACE_SWEEP_CLEANUP_SH':str(dual)})
+    active_calls=[c for c in calls() if '--max-active-days' in c]
+    verify(len(active_calls)==1 and active_calls[0].startswith('--check ') and '--any-state' in active_calls[0],'preview runs the check-only active-day pass: '+repr(active_calls))
+    verify(logs()[-1].get('active_days_mode')=='preview' and logs()[-1].get('active_days_candidates')==1 and logs()[-1].get('active_days_removed')==0,'preview row records counts: '+repr(logs()[-1]))
+    verify(any(p.name.startswith('active-days-') and p.name.endswith('.json') and p.name!='active-days-cache.json' for p in (Path(env['HOME'])/'.claude/workspace-sweep').iterdir()),'full preview report is saved privately')
     # Malformed discovery metadata is not evidence that no repositories exist.
     explicit.unlink()  # Exercise default discovery rather than the earlier explicit override.
     env['WORKSPACE_SWEEP_CLEANUP_SH']=str(bad)

@@ -23,6 +23,16 @@ remaining Phase B/C branches qualify only under the same finished-class checks.
   defaults to 03:00 local time; `--hour 0..23` changes it. launchd coalesces
   sleep-missed calendar runs on wake; shutdown-missed runs are not replayed.
   This is scheduled daily, not guaranteed once every 24 hours.
+- **Active-day cleanup (issue #2850), daily only, off by default.** Install with
+  `install-workspace-sweep.sh --force --active-days preview` (or `apply`). Each
+  daily run then also calls `stale-cleanup.sh --check|--apply
+  --max-active-days 7 --any-state`: a linked worktree untouched for 7 *active*
+  days (local dates with any Claude transcript activity; idle dates never
+  count) is removed, merged or not. Only the checkout goes; the branch ref
+  stays. The full report is `~/.claude/workspace-sweep/active-days-<key>.json`,
+  counts go on the `runs.jsonl` row. Preview by hand:
+  `stale-cleanup.sh --check --max-active-days 7 --any-state --root <repo>`.
+  Switch back with `install-workspace-sweep.sh --force` (no `--active-days`).
 
 The runner invokes cleanup with the explicitly selected checkout as cwd, so
 Git's main checkout and the calling parent stay protected. All safety evidence
