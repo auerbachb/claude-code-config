@@ -31,11 +31,14 @@ Unknown, Skip, run, checked, canonical = (finished.Unknown, finished.Skip, finis
 TS = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?"')
 CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.){1,4096})"')
 WINDOW_DAYS = 120
-FILE_READ_CAP = 256 * 1024 * 1024
-EDGE_BYTES = 4 * 1024 * 1024
 WALK_LIMIT = int(os.environ.get("STALE_CLEANUP_ACTIVE_WALK_LIMIT", "300000"))
 PRUNE_DIRS = {".git", "node_modules"}
 LOCK_PID = re.compile(r"\bpid[ =:]*(\d+)\b", re.I)
+
+
+def tz_context():
+    """Cached local dates are only valid under the timezone that made them."""
+    return [os.environ.get("TZ", ""), list(time.tzname), time.timezone, time.altzone]
 
 
 def local_date(ts):
@@ -61,8 +64,8 @@ class Activity:
     def _scan_file(self, path, size):
         dates, cwds = set(), {}
 
-        def take(chunk):
-            for line in chunk.splitlines():
+        def take(lines):
+            for line in lines:
                 match = TS.search(line)
                 if not match:
                     continue
@@ -82,22 +85,18 @@ class Activity:
                     if isinstance(cwd, str) and cwd.startswith("/") and ts > cwds.get(cwd, 0):
                         cwds[cwd] = ts
 
+        # Stream every line, whatever the size: a skipped stretch could hide
+        # the latest cwd event for a checkout and make it look older.
         with open(path, "rb") as stream:
-            if size <= FILE_READ_CAP:
-                take(stream.read(FILE_READ_CAP + 1))
-            else:
-                # Oversized transcript: its first and last events still count.
-                # Missing middle dates can only delay removal, never hasten it.
-                take(stream.read(EDGE_BYTES))
-                stream.seek(max(0, size - EDGE_BYTES))
-                take(stream.read(EDGE_BYTES))
+            take(stream)
         return dates, cwds
 
     def load(self):
         cache = {}
         if self.cache_path and Path(self.cache_path).exists():
             try:
-                cache = json.loads(Path(self.cache_path).read_text()).get("files", {})
+                stored = json.loads(Path(self.cache_path).read_text())
+                cache = stored.get("files", {}) if stored.get("tz") == tz_context() else {}
                 if not isinstance(cache, dict):
                     cache = {}
             except (OSError, ValueError, AttributeError):
@@ -140,7 +139,7 @@ class Activity:
                 tmp = Path(str(self.cache_path) + ".tmp")
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, "w") as stream:
-                    json.dump({"version": 1, "files": fresh}, stream)
+                    json.dump({"version": 1, "tz": tz_context(), "files": fresh}, stream)
                 os.replace(tmp, self.cache_path)
             except OSError:
                 pass  # a cache write failure only costs the next run a rescan
@@ -208,7 +207,7 @@ class ActiveSweep(finished.Sweep):
         not itself a reason to keep everything: a live cwd is what protects a
         checkout, and an incomplete census still keeps all of them."""
         code, output, errors = run(["lsof", "-nP", "-a", "-d", "cwd", "-F", "pn"], self.root, finished.LSOF_TIMEOUT)
-        if code or not output.strip():
+        if code or errors or not output.strip():
             raise Unknown("process_check_unknown")
         cwds = []
         for line in output.splitlines():

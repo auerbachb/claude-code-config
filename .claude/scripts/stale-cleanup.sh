@@ -480,10 +480,14 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --max-active-days)
-      if [[ $# -lt 2 || ! "$2" =~ ^[0-9]+$ ]] || (( 10#$2 < 1 )); then
-        usage_error "--max-active-days requires a positive integer"
+      # Validate the digits as text first: Bash arithmetic wraps silently,
+      # so an oversized value must never reach $(( )) (it could become 1).
+      active_days_digits="${2:-}"
+      while [[ "$active_days_digits" == 0?* ]]; do active_days_digits="${active_days_digits#0}"; done
+      if [[ $# -lt 2 || ! "$active_days_digits" =~ ^[1-9][0-9]{0,3}$ ]]; then
+        usage_error "--max-active-days requires an integer from 1 to 9999"
       fi
-      MAX_ACTIVE_DAYS="$((10#$2))"
+      MAX_ACTIVE_DAYS="$active_days_digits"
       shift 2
       ;;
     --any-state)

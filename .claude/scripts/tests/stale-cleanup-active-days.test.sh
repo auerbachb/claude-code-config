@@ -33,6 +33,7 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
     census = tmp / 'census'
     census.write_text('')
     (bin_dir / 'lsof').write_text('#!/bin/sh\nprintf "p1\\nn%s\\n" "$ACTIVE_TEST_SAFE"\n'
+                                  '[ -n "$ACTIVE_TEST_LSOF_WARN" ] && echo "lsof: WARNING: output information may be incomplete" >&2\n'
                                   'while read -r line; do [ -n "$line" ] && printf "p2\\nn%s\\n" "$line"; done < "$ACTIVE_TEST_CENSUS"\n')
     (bin_dir / 'lsof').chmod(0o755)
     env = dict(os.environ, HOME=str(home), TZ='UTC', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
@@ -137,6 +138,11 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
            'plain folder never considered')
     verify((wtdir / 'old').is_dir(), 'check removes nothing')
 
+    env['ACTIVE_TEST_LSOF_WARN'] = '1'
+    rc, warned = sweep('--check', '--max-active-days', '7', '--any-state')
+    env['ACTIVE_TEST_LSOF_WARN'] = ''
+    verify(any(Path(r['path']).name == 'old' and r['reason'] == 'process_check_unknown' for r in warned['active_day_unknown'])
+           and not warned['active_day_candidates'], 'an lsof warning makes the census unknown, never a pass')
     heads = {n: git('rev-parse', 'refs/heads/b-' + n) for n in names}
     rc, rep = sweep('--apply', '--max-active-days', '7', '--any-state')
     verify(rc == 0, 'apply exits 0, got %d: %r' % (rc, rep))
@@ -160,7 +166,8 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
 
     for bad in (['--check', '--max-active-days', '7'], ['--check', '--any-state'],
                 ['--apply-finished', '--max-active-days', '7', '--any-state'],
-                ['--check', '--max-active-days', '0', '--any-state']):
+                ['--check', '--max-active-days', '0', '--any-state'],
+                ['--check', '--max-active-days', '18446744073709551617', '--any-state']):
         run = subprocess.run(['bash', str(script), *bad], cwd=str(root), env=env, capture_output=True)
         verify(run.returncode == 3, 'usage error for %r' % bad)
 

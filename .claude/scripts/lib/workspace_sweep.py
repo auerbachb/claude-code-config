@@ -253,6 +253,10 @@ def active_days_pass(base, root, key, mode, helper, row):
         action.append("active_days_scan_incomplete")
     if rc == 2 or any(r.get("outcome") == "failed" for r in applied):
         action.append("active_days_removal_failed")
+    unknown = len(report.get("active_day_unknown", [])) + sum(r.get("outcome") == "unknown" for r in applied)
+    row["active_days_unknown"] = unknown
+    if unknown:
+        action.append("active_days_safety_check_unknown")
     return action
 
 
