@@ -96,6 +96,7 @@ Each file's own header block states its scope.
 | Review & merge | `cr-local-review.md` `cr-github-review.md` `cr-merge-gate.md` `bugbot.md` `greptile.md` |
 | Orchestration | `subagent-orchestration.md` `phase-protocols.md` `monitor-mode.md` `scheduling-reliability.md` `handoff-files.md` `chip-spawn.md` `skill-first.md` `ask-menu.md` `human-queue.md` |
 | Safety & hygiene | `safety.md` `main-hygiene.md` `repo-bootstrap.md` `skill-symlinks.md` |
+| Cloud threads | `cloud-thread.md` — replacements for laptop-only steps when `CLAUDE_CODE_REMOTE=true` |
 
 These files auto-load for the parent session. Registered custom agents inherit them. For every launch, follow the prompt blocks and inheritance rules in `subagent-orchestration.md`.
 
