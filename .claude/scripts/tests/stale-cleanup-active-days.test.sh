@@ -203,6 +203,14 @@ with tempfile.TemporaryDirectory(prefix='active-days-test-') as directory:
                              str(source / '.claude/scripts/lib'), str(tmp / 'offset-projects'), str(now), str(tmp / 'offset-cache.json')],
                             env=dict(env, TZ='UTC'), text=True, capture_output=True, check=True).stdout.split()
     verify(odates == ['2026-11-25'], 'offset transcript fixture yields the UTC-derived active date: %r' % odates)
+    # A deadline that passes mid-transcript stops the parse and marks history partial.
+    spent = subprocess.run([sys.executable, '-c', "import sys, time; sys.path.insert(0, sys.argv[1]); import stale_cleanup_active_days as m; "
+                            "a = m.Activity(sys.argv[2], int(sys.argv[3]), None, time.monotonic() - 1)\n"
+                            "try:\n    a._scan_file(sys.argv[4], 0); print('parsed')\nexcept m.BudgetSpent:\n    print('spent')\n"
+                            "print(sorted(set(m.Activity(sys.argv[2], int(sys.argv[3]), None, time.monotonic() - 1).load().errors)))",
+                            str(source / '.claude/scripts/lib'), str(tmp / 'offset-projects'), str(now), str(oproj / 'o.jsonl')],
+                           env=env, text=True, capture_output=True, check=True).stdout.split('\n')
+    verify(spent[:2] == ['spent', "['run_budget_exhausted']"], 'budget expiry mid-scan stops parsing and marks history partial: %r' % spent)
     utc = first_date('UTC')
     verify(Path(cache).exists(), 'activity cache written')
     verify(first_date('XYZ-13') != utc and first_date('UTC') == utc, 'cached activity re-derives local dates per timezone')

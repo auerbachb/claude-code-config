@@ -55,6 +55,10 @@ def parse_ts(raw, zone):
 PROCESS_START = time.monotonic()
 
 
+class BudgetSpent(Exception):
+    """The run budget ran out mid-scan; the history read so far is partial."""
+
+
 class Activity:
     """Active local dates plus the latest transcript event per cwd."""
 
@@ -67,7 +71,9 @@ class Activity:
         dates, cwds = set(), {}
 
         def take(lines):
-            for line in lines:
+            for count, line in enumerate(lines):
+                if self.deadline is not None and count % 2000 == 0 and time.monotonic() > self.deadline:
+                    raise BudgetSpent()
                 match = TS.search(line)
                 if not match:
                     continue
@@ -117,6 +123,9 @@ class Activity:
             for name in files:
                 if not name.endswith(".jsonl"):
                     continue
+                if self.deadline is not None and time.monotonic() > self.deadline:
+                    self.errors.append("run_budget_exhausted")
+                    break
                 path = os.path.join(here, name)
                 try:
                     info = os.lstat(path)
@@ -130,6 +139,9 @@ class Activity:
                 if not (isinstance(entry, dict) and entry.get("key") == key):
                     try:
                         dates, cwds = self._scan_file(path, info.st_size)
+                    except BudgetSpent:
+                        self.errors.append("run_budget_exhausted")
+                        break
                     except OSError:
                         self.errors.append("activity_unreadable")
                         continue
