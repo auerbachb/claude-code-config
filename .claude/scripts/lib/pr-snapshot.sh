@@ -172,3 +172,46 @@ pr_snap_object() {
   [[ -z "$out" ]] || printf '%s\n' "$out"
   return "$rc"
 }
+
+# pr_snap_prefetch — fill the reviews, inline comments, conversation comments and
+# HEAD commit entries from ONE GraphQL read (Issue #2868), so the REST reads of
+# them that follow (4 to 5 REST calls per poll, across merge-gate.sh, pr-state.sh,
+# reviewer-of.sh and escalate-review.sh) become snapshot hits. GraphQL is metered
+# apart from the 5,000-an-hour REST allowance.
+#
+# lib/pr-snapshot-graphql.jq rebuilds the REST fields the consumers read and
+# refuses any doubt (a second page anywhere, an author that is not a User or a
+# Bot, an odd id, a moved HEAD, any GraphQL error). A refusal or failure stores
+# nothing and the REST reads run as before, so the gate never decides on a
+# partial read. Entries obey every rule above: the HEAD read after the fetch must
+# still be the caller's, an existing entry younger than this read is kept, and a
+# hit is still re-validated by pr_snap_get.
+#
+# Off (no call at all) when sharing is off, in REST-only sessions, on a GitHub
+# host other than github.com, or with PR_SNAPSHOT_GRAPHQL=0. Call it from the
+# main shell after pr_snap_init. Always returns 0 and never prints.
+pr_snap_prefetch() {
+  local started out built kind val now_head
+  (( _PS_ON == 1 )) || return 0
+  [[ "${PR_SNAPSHOT_GRAPHQL:-1}" != 0 ]] || return 0
+  gh_rest_only && return 0
+  [[ "$(slow_cache_host)" == github.com ]] || return 0
+  [[ -r "$_PS_LIB_DIR/pr-snapshot-graphql.graphql" && -r "$_PS_LIB_DIR/pr-snapshot-graphql.jq" ]] || return 0
+  # Already shared by another script of this cycle: nothing to fetch.
+  pr_snap_get pr-reviews >/dev/null 2>&1 && pr_snap_get pr-comments >/dev/null 2>&1 \
+    && pr_snap_get pr-issue-comments >/dev/null 2>&1 && pr_snap_get pr-head-commit >/dev/null 2>&1 && return 0
+  started="$(date +%s)"
+  out="$(gh api graphql -F query=@"$_PS_LIB_DIR/pr-snapshot-graphql.graphql" \
+    -f o="${_PS_REPO%%/*}" -f r="${_PS_REPO#*/}" -F n="$_PS_PR" -f h="$_PS_HEAD" 2>/dev/null)" || return 0
+  built="$(printf '%s' "$out" | jq -c --arg head "$_PS_HEAD" --arg repo_name "$_PS_REPO" \
+    --arg api "https://api.github.com" -f "$_PS_LIB_DIR/pr-snapshot-graphql.jq" 2>/dev/null)" || return 0
+  [[ -n "$built" ]] || return 0
+  now_head="$(_ps_head_now)" || return 0
+  [[ "$now_head" == "$_PS_HEAD" ]] || return 0
+  for kind in pr-reviews pr-comments pr-issue-comments pr-head-commit; do
+    val="$(printf '%s' "$built" | jq -c --arg k "$kind" '.[$k]' 2>/dev/null)" || continue
+    _ps_valid "$kind" "$val" || continue
+    slow_cache_put "$kind" "$_PS_REPO" "pr$_PS_PR" "$_PS_HEAD" "$_PS_VIEWER" "$val" "$started" >/dev/null 2>&1 || true
+  done
+  return 0
+}

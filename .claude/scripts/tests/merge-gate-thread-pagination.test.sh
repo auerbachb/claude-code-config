@@ -183,6 +183,9 @@ GHEOF
 chmod +x "$BIN/gh"
 
 export HEAD_SHA PUSH_TS PR_AUTHOR_LOGIN PAGE2_CURSOR GRAPHQL_LOG
+# Counts thread-query requests only; the GraphQL prefetch and CODEOWNERS query
+# (Issue #2868) are tested in pr-snapshot-graphql.test.sh.
+export PR_SNAPSHOT_GRAPHQL=0
 
 OUT=""
 RC=0

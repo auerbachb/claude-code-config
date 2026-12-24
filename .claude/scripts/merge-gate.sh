@@ -533,6 +533,7 @@ fi
 # plain live reads, exactly as before.
 if [[ -r "${SCRIPT_DIR}/lib/pr-snapshot.sh" ]] && . "${SCRIPT_DIR}/lib/pr-snapshot.sh" 2>/dev/null; then
   pr_snap_init "$OWNER/$REPO" "$PR_NUMBER" "$HEAD_SHA" || true
+  pr_snap_prefetch || true   # one GraphQL read instead of 4-5 REST (Issue #2868)
 else
   pr_snap_list() { gh api --paginate "$2"; }
   pr_snap_object() { gh api "$2"; }
@@ -822,7 +823,39 @@ if [[ -n "$BASE_REF" && -n "${GH_VIEWER_LOGIN:-}" && -r "${SCRIPT_DIR}/lib/slow-
     CODEOWNERS_TEXT=""
   fi
 fi
-if [[ "$CO_HIT_OK" != 1 ]]; then
+# One GraphQL read of all three paths instead of three REST reads (Issue #2868;
+# GraphQL is metered apart from the 5,000-an-hour REST allowance). It is used
+# only for a clean answer: every path absent (REST: three explicit 404s), or the
+# first present path a plain text blob with more than newlines in it (REST: the
+# first file whose text is not empty once $(...) strips its trailing newlines).
+# Anything else (a failed read, an error, an empty, binary, truncated or non-file
+# entry first) falls back to the REST loop below, unchanged. Skipped in REST-only
+# sessions, without a base ref, and with PR_SNAPSHOT_GRAPHQL=0.
+if [[ "$CO_HIT_OK" != 1 && -n "$BASE_REF" && "${PR_SNAPSHOT_GRAPHQL:-1}" != 0 ]] \
+   && ! { declare -F gh_rest_only >/dev/null && gh_rest_only; }; then
+  CO_REF="${CO_TIP1:-$BASE_REF}"
+  CO_GQL_OUT=$(gh api graphql \
+    -f query='query($o:String!,$r:String!,$a:String!,$b:String!,$c:String!){repository(owner:$o,name:$r){a:object(expression:$a){__typename ... on Blob{text isBinary isTruncated}} b:object(expression:$b){__typename ... on Blob{text isBinary isTruncated}} c:object(expression:$c){__typename ... on Blob{text isBinary isTruncated}}}}' \
+    -f o="$OWNER" -f r="$REPO" -f a="$CO_REF:CODEOWNERS" -f b="$CO_REF:.github/CODEOWNERS" -f c="$CO_REF:docs/CODEOWNERS" 2>/dev/null \
+    | jq -ce 'if (.errors // []) != [] or (.data.repository | type) != "object" then error("unusable")
+      elif (.data.repository | has("a") and has("b") and has("c")) | not then error("unusable")
+      else [.data.repository.a, .data.repository.b, .data.repository.c] | map(select(. != null)) as $found
+      | if $found == [] then {text: ""}
+        elif ($found[0].__typename == "Blob" and $found[0].isBinary == false and $found[0].isTruncated == false
+              and ($found[0].text | type) == "string" and ($found[0].text | test("[^\\n]"))) then {text: $found[0].text}
+        else error("fallback") end end' 2>/dev/null) || CO_GQL_OUT=""
+  if [[ -n "$CO_GQL_OUT" ]]; then
+    CODEOWNERS_TEXT=$(printf '%s' "$CO_GQL_OUT" | jq -r '.text') && CO_HIT_OK=gql || CODEOWNERS_TEXT=""
+  fi
+fi
+if [[ "$CO_HIT_OK" == gql ]]; then
+  if [[ "$CO_CACHE" == 1 ]]; then
+    CO_TIP2="$(slow_cache_base_tip "$OWNER/$REPO" "$BASE_REF" 2>/dev/null)" || CO_TIP2=""
+    if [[ -n "$CO_TIP2" && "$CO_TIP2" == "$CO_TIP1" ]]; then
+      slow_cache_put codeowners "$OWNER/$REPO" "$BASE_REF" "$CO_TIP1" "$GH_VIEWER_LOGIN" "$CODEOWNERS_TEXT" "$CO_START" >/dev/null 2>&1 || true
+    fi
+  fi
+elif [[ "$CO_HIT_OK" != 1 ]]; then
 for codeowners_path in CODEOWNERS .github/CODEOWNERS docs/CODEOWNERS; do
   CO_ERR="$(mktemp 2>/dev/null)" || CO_ERR=/dev/null
   CO_RC=0
