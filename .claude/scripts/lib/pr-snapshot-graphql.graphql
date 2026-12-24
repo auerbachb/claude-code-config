@@ -1,0 +1,17 @@
+query($o:String!,$r:String!,$n:Int!,$h:GitObjectID!){
+  repository(owner:$o,name:$r){
+    object(oid:$h){ ... on Commit { oid committedDate } }
+    pullRequest(number:$n){
+      headRefOid
+      reviews(first:100){ pageInfo{hasNextPage} nodes{ fullDatabaseId body state submittedAt url commit{oid}
+        author{ __typename login ... on User{databaseId} ... on Bot{databaseId} } } }
+      reviewThreads(first:100){ pageInfo{hasNextPage} nodes{ comments(first:100){ pageInfo{hasNextPage} nodes{
+        fullDatabaseId body createdAt updatedAt path url commit{oid} originalCommit{oid} replyTo{fullDatabaseId}
+        reactionGroups{ content reactors{ totalCount } }
+        author{ __typename login ... on User{databaseId} ... on Bot{databaseId} } } } } }
+      comments(first:100){ pageInfo{hasNextPage} nodes{ fullDatabaseId body createdAt updatedAt url
+        reactionGroups{ content reactors{ totalCount } }
+        author{ __typename login ... on User{databaseId} ... on Bot{databaseId} } } }
+    }
+  }
+}

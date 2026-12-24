@@ -547,6 +547,7 @@ REPO="${OWNER_REPO#*/}"
 # library: plain live reads, exactly as before.
 if [[ -r "$SCRIPT_DIR/lib/pr-snapshot.sh" ]] && . "$SCRIPT_DIR/lib/pr-snapshot.sh" 2>/dev/null; then
   pr_snap_init "$OWNER/$REPO" "$PR_NUMBER" "$HEAD_SHA" || true
+  pr_snap_prefetch || true   # one GraphQL read instead of 4-5 REST (Issue #2868)
 else
   pr_snap_list() { if gh_rest_only; then gh_rest_paginate "$2"; else gh api --paginate "$2"; fi; }
 fi

@@ -348,6 +348,7 @@ SNAP_LIB="$(cd "$(dirname "$0")" && pwd)/lib/pr-snapshot.sh"
 if [[ -r "$SNAP_LIB" ]] && . "$SNAP_LIB" 2>/dev/null; then
   { read -r SNAP_REPO; read -r SNAP_HEAD; } < <(jq -r '.base.repo.full_name // "", .head.sha // ""' "$PR_CHECK_OUT" 2>/dev/null)
   pr_snap_init "$SNAP_REPO" "$PR_NUMBER" "$SNAP_HEAD" || true
+  pr_snap_prefetch || true   # one GraphQL read instead of 3 REST (Issue #2868)
   [[ "$_PS_ON" == 1 ]] && SNAP_ON=1
 fi
 
