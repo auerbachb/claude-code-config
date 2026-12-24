@@ -4,7 +4,7 @@
 # snapshot hit (Issue #2868).
 #
 # Input: the `gh api graphql` response for PR_SNAP_GRAPHQL_QUERY.
-# Args:  --arg head <sha> --arg repo <owner/repo> --arg api <REST base URL>
+# Args:  --arg head <sha> --arg repo_name <owner/repo> --arg api <REST base URL>
 # Output: {"pr-reviews": [...], "pr-comments": [...], "pr-issue-comments": [...],
 #          "pr-head-commit": {...}}
 #
