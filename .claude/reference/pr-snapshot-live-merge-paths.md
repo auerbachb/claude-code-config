@@ -40,3 +40,22 @@ break; the consequence is bounded to one 60-second entry on polling paths.
 Known limits: write ordering relies on the shared `state-lock.sh`; a reported
 stale-break race in it is tracked in Issue #2460. The effect here is bounded to 60
 seconds on polling cycles, and merge paths read live.
+
+## One GraphQL read fills the snapshot (Issue #2868)
+
+On a cold cycle, `pr_snap_prefetch` (called by `merge-gate.sh`, `pr-state.sh` and
+`reviewer-of.sh` right after `pr_snap_init`) reads the reviews, review-thread
+comments, conversation comments and HEAD commit in one GraphQL query
+(`lib/pr-snapshot-graphql.graphql`). `lib/pr-snapshot-graphql.jq` rebuilds the
+REST fields the consumers read and stores them as ordinary snapshot entries, so
+the REST reads that follow are hits. It refuses any doubt (a second page, an
+author that is neither a User nor a Bot, an odd id, a moved HEAD, any GraphQL
+error), and then the REST reads run as before. The merge gate also reads its three
+CODEOWNERS paths in one GraphQL query, with the REST loop as the fallback.
+
+The prefetch runs only when the snapshot is on, so a `--live` run, a REST-only
+session (`GH_REST_ONLY=1`), a host other than github.com, and
+`PR_SNAPSHOT_GRAPHQL=0` keep the REST reads. Measured on live sales-kit PRs on
+2026-12-24: a cold gate run went from 15-22 REST calls to 8-12 with the same
+verdict; the adapter matched REST field by field on 25 PRs (94 reviews, 73
+inline comments, 96 conversation comments).
