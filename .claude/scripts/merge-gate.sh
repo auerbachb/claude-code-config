@@ -826,7 +826,8 @@ fi
 # One GraphQL read of all three paths instead of three REST reads (Issue #2868;
 # GraphQL is metered apart from the 5,000-an-hour REST allowance). It is used
 # only for a clean answer: every path absent (REST: three explicit 404s), or the
-# first present path a plain non-empty text blob (REST: the first file found).
+# first present path a plain text blob with more than newlines in it (REST: the
+# first file whose text is not empty once $(...) strips its trailing newlines).
 # Anything else (a failed read, an error, an empty, binary, truncated or non-file
 # entry first) falls back to the REST loop below, unchanged. Skipped in REST-only
 # sessions, without a base ref, and with PR_SNAPSHOT_GRAPHQL=0.
@@ -841,7 +842,7 @@ if [[ "$CO_HIT_OK" != 1 && -n "$BASE_REF" && "${PR_SNAPSHOT_GRAPHQL:-1}" != 0 ]]
       else [.data.repository.a, .data.repository.b, .data.repository.c] | map(select(. != null)) as $found
       | if $found == [] then {text: ""}
         elif ($found[0].__typename == "Blob" and $found[0].isBinary == false and $found[0].isTruncated == false
-              and ($found[0].text | type) == "string" and $found[0].text != "") then {text: $found[0].text}
+              and ($found[0].text | type) == "string" and ($found[0].text | test("[^\\n]"))) then {text: $found[0].text}
         else error("fallback") end end' 2>/dev/null) || CO_GQL_OUT=""
   if [[ -n "$CO_GQL_OUT" ]]; then
     CODEOWNERS_TEXT=$(printf '%s' "$CO_GQL_OUT" | jq -r '.text') && CO_HIT_OK=gql || CODEOWNERS_TEXT=""

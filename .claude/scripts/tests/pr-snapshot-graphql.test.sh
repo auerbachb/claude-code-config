@@ -30,14 +30,14 @@ cat > "$GOOD" <<EOF
   "object":{"oid":"$H","committedDate":"2026-07-21T09:59:00Z"},
   "pullRequest":{"headRefOid":"$H",
     "reviews":{"pageInfo":{"hasNextPage":false},"nodes":[
-      {"fullDatabaseId":"6499470844","body":"","state":"APPROVED","submittedAt":"2026-07-21T10:05:00Z","url":"https://github.com/solo/repo/pull/1#pullrequestreview-6499470844","commit":{"oid":"$H"},"author":{"__typename":"Bot","login":"codeant-ai","databaseId":151821869}},
-      {"fullDatabaseId":"12","body":"looks fine","state":"COMMENTED","submittedAt":"2026-07-21T10:00:00Z","url":"https://github.com/solo/repo/pull/1#pullrequestreview-12","commit":null,"author":{"__typename":"User","login":"alice","databaseId":7}}]},
+      {"id":"PRR_kwBot","fullDatabaseId":"6499470844","authorAssociation":"NONE","body":"","state":"APPROVED","submittedAt":"2026-07-21T10:05:00Z","url":"https://github.com/solo/repo/pull/1#pullrequestreview-6499470844","commit":{"oid":"$H"},"author":{"__typename":"Bot","login":"codeant-ai","databaseId":151821869}},
+      {"id":"PRR_kwAlice","fullDatabaseId":"12","authorAssociation":"COLLABORATOR","body":"looks fine","state":"COMMENTED","submittedAt":"2026-07-21T10:00:00Z","url":"https://github.com/solo/repo/pull/1#pullrequestreview-12","commit":null,"author":{"__typename":"User","login":"alice","databaseId":7}}]},
     "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[
-      {"comments":{"pageInfo":{"hasNextPage":false},"nodes":[
-        {"fullDatabaseId":"3001","body":"finding","createdAt":"2026-07-21T10:01:00Z","updatedAt":"2026-07-21T10:02:00Z","path":"a.sh","url":"https://github.com/solo/repo/pull/1#discussion_r3001","commit":{"oid":"$H"},"originalCommit":{"oid":"$H"},"replyTo":null,"reactionGroups":[],"author":{"__typename":"Bot","login":"codeant-ai","databaseId":151821869}},
-        {"fullDatabaseId":"3002","body":"fixed","createdAt":"2026-07-21T10:03:00Z","updatedAt":"2026-07-21T10:03:00Z","path":"a.sh","url":"https://github.com/solo/repo/pull/1#discussion_r3002","commit":{"oid":"$H"},"originalCommit":{"oid":"$H"},"replyTo":{"fullDatabaseId":"3001"},"reactionGroups":[{"content":"THUMBS_UP","reactors":{"totalCount":1}}],"author":{"__typename":"User","login":"solouser","databaseId":9}}]}}]},
+      {"diffSide":"RIGHT","startDiffSide":"RIGHT","comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+        {"id":"PRRC_kw3001","fullDatabaseId":"3001","authorAssociation":"NONE","pullRequestReview":{"fullDatabaseId":"6499470844"},"line":null,"originalLine":12,"startLine":null,"originalStartLine":10,"position":null,"originalPosition":12,"subjectType":"LINE","body":"finding","createdAt":"2026-07-21T10:01:00Z","updatedAt":"2026-07-21T10:02:00Z","path":"a.sh","url":"https://github.com/solo/repo/pull/1#discussion_r3001","commit":{"oid":"$H"},"originalCommit":{"oid":"$H"},"replyTo":null,"reactionGroups":[],"author":{"__typename":"Bot","login":"codeant-ai","databaseId":151821869}},
+        {"id":"PRRC_kw3002","fullDatabaseId":"3002","authorAssociation":"OWNER","pullRequestReview":{"fullDatabaseId":"12"},"line":14,"originalLine":12,"startLine":12,"originalStartLine":10,"position":5,"originalPosition":12,"subjectType":"LINE","body":"fixed","createdAt":"2026-07-21T10:03:00Z","updatedAt":"2026-07-21T10:03:00Z","path":"a.sh","url":"https://github.com/solo/repo/pull/1#discussion_r3002","commit":{"oid":"$H"},"originalCommit":{"oid":"$H"},"replyTo":{"fullDatabaseId":"3001"},"reactionGroups":[{"content":"THUMBS_UP","reactors":{"totalCount":1}}],"author":{"__typename":"User","login":"solouser","databaseId":9}}]}}]},
     "comments":{"pageInfo":{"hasNextPage":false},"nodes":[
-      {"fullDatabaseId":"8041650197","body":"@codeant-ai review","createdAt":"2026-07-21T09:58:00Z","updatedAt":"2026-07-21T09:58:00Z","url":"https://github.com/solo/repo/pull/1#issuecomment-8041650197","reactionGroups":[{"content":"THUMBS_UP","reactors":{"totalCount":2}},{"content":"EYES","reactors":{"totalCount":1}}],"author":{"__typename":"User","login":"solouser","databaseId":9}}]}
+      {"id":"IC_kw8041650197","fullDatabaseId":"8041650197","authorAssociation":"OWNER","body":"@codeant-ai review","createdAt":"2026-07-21T09:58:00Z","updatedAt":"2026-07-21T09:58:00Z","url":"https://github.com/solo/repo/pull/1#issuecomment-8041650197","reactionGroups":[{"content":"THUMBS_UP","reactors":{"totalCount":2}},{"content":"EYES","reactors":{"totalCount":1}}],"author":{"__typename":"User","login":"solouser","databaseId":9}}]}
   }}}}
 EOF
 
@@ -54,6 +54,13 @@ check_eq '[false,true]' "$(jq -c '."pr-comments" | map(has("in_reply_to_id"))' <
 check_eq 3001 "$(jq -r '."pr-comments"[1].in_reply_to_id' <<<"$A")" "reply points at its parent's REST id"
 check_eq "https://api.github.com/repos/solo/repo/pulls/comments/3001" "$(jq -r '."pr-comments"[0].url' <<<"$A")" "inline comment url is the REST API url"
 check_eq "2|1|3" "$(jq -r '."pr-issue-comments"[0].reactions | "\(.["+1"])|\(.eyes)|\(.total_count)"' <<<"$A")" "conversation comment reaction counts as REST"
+check_eq 'PRR_kwAlice|COLLABORATOR|PRR_kwBot|NONE' "$(jq -r '."pr-reviews" | "\(.[0].node_id)|\(.[0].author_association)|\(.[1].node_id)|\(.[1].author_association)"' <<<"$A")" "reviews: node_id and author_association, as REST"
+check_eq '[6499470844,12]' "$(jq -c '."pr-comments" | map(.pull_request_review_id)' <<<"$A")" "inline comments: pull_request_review_id of the review that posted each"
+check_eq '{"node_id":"PRRC_kw3001","author_association":"NONE","line":null,"original_line":12,"start_line":null,"original_start_line":10,"side":"RIGHT","start_side":"RIGHT","position":null,"original_position":12,"subject_type":"line"}' \
+  "$(jq -c '."pr-comments"[0] | {node_id, author_association, line, original_line, start_line, original_start_line, side, start_side, position, original_position, subject_type}' <<<"$A")" "outdated range: REST's location fields (side from the thread, subject_type lower case)"
+check_eq '14|12|5' "$(jq -r '."pr-comments"[1] | "\(.line)|\(.start_line)|\(.position)"' <<<"$A")" "current range: line, start_line and position"
+check_eq 'null' "$(adapt <(jq '.data.repository.pullRequest.reviewThreads.nodes[0].startDiffSide = null' "$GOOD") | jq -c '."pr-comments"[0].start_side')" "single-line thread: start_side null, as REST"
+check_eq 'IC_kw8041650197|OWNER' "$(jq -r '."pr-issue-comments"[0] | "\(.node_id)|\(.author_association)"' <<<"$A")" "conversation comments: node_id and author_association"
 check_eq "$H|2026-07-21T09:59:00Z" "$(jq -r '."pr-head-commit" | "\(.sha)|\(.committer.date)"' <<<"$A")" "HEAD commit sha and committer date"
 
 echo "== adapter: every doubt is refused"
@@ -70,6 +77,9 @@ refuse "a deleted author" '.data.repository.pullRequest.reviews.nodes[0].author 
 refuse "an organization author" '.data.repository.pullRequest.comments.nodes[0].author.__typename = "Organization"'
 refuse "a mannequin author" '.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0].author.__typename = "Mannequin"'
 refuse "a missing id" '.data.repository.pullRequest.reviews.nodes[0].fullDatabaseId = null'
+refuse "a missing node id" '.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[1].id = null'
+refuse "a missing author association" '.data.repository.pullRequest.comments.nodes[0].authorAssociation = null'
+refuse "a non-numeric line" '.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[1].line = "14"'
 refuse "a GraphQL error beside data" '.errors = [{"message":"partial"}]'
 refuse "a missing pull request" '.data.repository.pullRequest = null'
 refuse "an unknown reaction" '.data.repository.pullRequest.comments.nodes[0].reactionGroups[0].content = "NEW"'
@@ -144,6 +154,7 @@ co() { jq -ce "$CO_JQ" <<<"$1" 2>/dev/null || echo FALLBACK; }
 check_eq '{"text":""}' "$(co '{"data":{"repository":{"a":null,"b":null,"c":null}}}')" "all three absent: no CODEOWNERS (REST: three 404s)"
 check_eq '{"text":"* @x"}' "$(co '{"data":{"repository":{"a":null,"b":{"__typename":"Blob","text":"* @x","isBinary":false,"isTruncated":false},"c":{"__typename":"Blob","text":"* @y","isBinary":false,"isTruncated":false}}}}')" "first present path wins, as REST"
 check_eq FALLBACK "$(co '{"data":{"repository":{"a":{"__typename":"Blob","text":"","isBinary":false,"isTruncated":false},"b":null,"c":null}}}')" "empty first file: REST loop"
+check_eq FALLBACK "$(co '{"data":{"repository":{"a":{"__typename":"Blob","text":"\n\n","isBinary":false,"isTruncated":false},"b":null,"c":null}}}')" "newline-only first file: REST loop (REST skips it once command substitution strips the newlines)"
 check_eq FALLBACK "$(co '{"data":{"repository":{"a":{"__typename":"Blob","text":"x","isBinary":false,"isTruncated":true},"b":null,"c":null}}}')" "truncated file: REST loop"
 check_eq FALLBACK "$(co '{"data":{"repository":{"a":{"__typename":"Tree"},"b":null,"c":null}}}')" "a directory named CODEOWNERS: REST loop"
 check_eq FALLBACK "$(co '{"errors":[{"message":"x"}],"data":{"repository":{"a":null,"b":null,"c":null}}}')" "GraphQL error: REST loop"

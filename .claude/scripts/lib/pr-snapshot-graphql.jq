@@ -16,10 +16,15 @@
 # a plain integer.
 #
 # Only the fields the consumers read are rebuilt (merge-gate.sh, pr-state.sh and
-# its jq libraries, reviewer-of.sh, escalate-review.sh): ids, user {login, type,
-# id}, body, state, submitted_at, commit_id, original_commit_id, in_reply_to_id,
-# path, created_at, updated_at, html_url, url and the reaction counts. Bot logins
-# get REST's "[bot]" suffix. Lists are sorted by id, the order REST returns.
+# its jq libraries, reviewer-of.sh, escalate-review.sh, review-substance.sh,
+# cycle-count.sh): ids, node_id, user {login, type, id}, author_association, body,
+# state, submitted_at, commit_id, original_commit_id, in_reply_to_id,
+# pull_request_review_id, path, the inline location fields (line, original_line,
+# start_line, original_start_line, side, start_side, position, original_position,
+# subject_type), created_at, updated_at, html_url, url and the reaction counts.
+# Bot logins get REST's "[bot]" suffix; side and start_side come from the thread
+# (GraphQL keeps them there; both are null-for-null with REST, an outdated range
+# included). Lists are sorted by id, the order REST returns.
 
 def fail(m): error("pr-snapshot-graphql: " + m);
 def id_of: if (type == "string" and test("^[0-9]{1,15}$")) then tonumber else fail("bad id") end;
@@ -29,6 +34,10 @@ def user_of:
   elif .__typename == "User" then {login: .login, type: "User", id: .databaseId}
   else fail("author type " + (.__typename | tostring)) end
   | if (.login | type) == "string" and (.id | type) == "number" then . else fail("author fields") end;
+def str_or_null: if . == null or type == "string" then . else fail("not a string") end;
+def int_or_null: if . == null or type == "number" then . else fail("not a number") end;
+def node_id_of: if type == "string" and . != "" then . else fail("node id") end;
+def assoc_of: if type == "string" and test("^[A-Z_]+$") then . else fail("author association") end;
 def complete: if .pageInfo.hasNextPage == false then .nodes else fail("more than one page") end;
 def reactions_of:
   (reduce (.reactionGroups // [])[] as $g ({};
@@ -45,11 +54,20 @@ if (.errors // []) != [] then fail("graphql errors") else . end
 | if ($repo.object.oid // "") != $head or ($repo.object.committedDate | type) != "string" then fail("head commit") else . end
 | {
     "pr-reviews": [$pr.reviews | complete | .[] | (.fullDatabaseId | id_of) as $id | {
-        id: $id, user: (.author | user_of), body: .body, state: .state,
+        id: $id, node_id: (.id | node_id_of), user: (.author | user_of),
+        author_association: (.authorAssociation | assoc_of), body: .body, state: .state,
         submitted_at: .submittedAt, commit_id: (.commit.oid // null), html_url: .url
       }] | sort_by(.id),
-    "pr-comments": [$pr.reviewThreads | complete | .[] | .comments | complete | .[] | (.fullDatabaseId | id_of) as $id | {
-        id: $id, user: (.author | user_of), body: .body, path: .path,
+    "pr-comments": [$pr.reviewThreads | complete | .[] | . as $t | .comments | complete | .[] | (.fullDatabaseId | id_of) as $id | {
+        id: $id, node_id: (.id | node_id_of), user: (.author | user_of),
+        author_association: (.authorAssociation | assoc_of), body: .body, path: .path,
+        pull_request_review_id: (if .pullRequestReview == null then null else (.pullRequestReview.fullDatabaseId | id_of) end),
+        line: (.line | int_or_null), original_line: (.originalLine | int_or_null),
+        start_line: (.startLine | int_or_null), original_start_line: (.originalStartLine | int_or_null),
+        side: ($t.diffSide | str_or_null),
+        start_side: ($t.startDiffSide | str_or_null),
+        position: (.position | int_or_null), original_position: (.originalPosition | int_or_null),
+        subject_type: (.subjectType | if . == null then null elif type == "string" then ascii_downcase else fail("subject type") end),
         commit_id: (.commit.oid // null), original_commit_id: (.originalCommit.oid // null),
         created_at: .createdAt, updated_at: .updatedAt, html_url: .url,
         url: ($api + "/repos/" + $repo_name + "/pulls/comments/" + ($id | tostring)),
@@ -57,7 +75,8 @@ if (.errors // []) != [] then fail("graphql errors") else . end
       } + (if .replyTo == null then {} else {in_reply_to_id: (.replyTo.fullDatabaseId | id_of)} end)
     ] | sort_by(.id),
     "pr-issue-comments": [$pr.comments | complete | .[] | (.fullDatabaseId | id_of) as $id | {
-        id: $id, user: (.author | user_of), body: .body,
+        id: $id, node_id: (.id | node_id_of), user: (.author | user_of),
+        author_association: (.authorAssociation | assoc_of), body: .body,
         created_at: .createdAt, updated_at: .updatedAt, html_url: .url,
         url: ($api + "/repos/" + $repo_name + "/issues/comments/" + ($id | tostring)),
         reactions: reactions_of
