@@ -17,6 +17,9 @@ source "$SCRIPT_DIR/lib/merge-gate-test-fixtures.sh"
 SCRIPTS_DIR="$REPO_ROOT/.claude/scripts"
 export SLOW_READ_CACHE_DIR="$HOME/.claude/slow-read-cache"
 unset SLOW_READ_CACHE_TTL PR_SNAPSHOT_TTL GH_HOST
+# The REST snapshot paths are tested here; the one-GraphQL prefetch (Issue #2868)
+# has its own suite, pr-snapshot-graphql.test.sh.
+export PR_SNAPSHOT_GRAPHQL=0
 CALLS="$TMP/calls"
 export CALLS
 

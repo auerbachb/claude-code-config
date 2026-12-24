@@ -148,6 +148,7 @@ check_eq FALLBACK "$(co '{"data":{"repository":{"a":{"__typename":"Blob","text":
 check_eq FALLBACK "$(co '{"data":{"repository":{"a":{"__typename":"Tree"},"b":null,"c":null}}}')" "a directory named CODEOWNERS: REST loop"
 check_eq FALLBACK "$(co '{"errors":[{"message":"x"}],"data":{"repository":{"a":null,"b":null,"c":null}}}')" "GraphQL error: REST loop"
 check_eq FALLBACK "$(co '{"data":{"repository":null}}')" "no repository: REST loop"
+check_eq FALLBACK "$(co '{"data":{"repository":{"ref":{"target":{"oid":"x"}}}}}')" "an answer without the three paths (not this query): REST loop"
 
 echo
 echo "pr-snapshot-graphql.test.sh: $PASS passed, $FAIL failed"

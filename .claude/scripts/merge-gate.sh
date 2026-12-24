@@ -837,6 +837,7 @@ if [[ "$CO_HIT_OK" != 1 && -n "$BASE_REF" && "${PR_SNAPSHOT_GRAPHQL:-1}" != 0 ]]
     -f query='query($o:String!,$r:String!,$a:String!,$b:String!,$c:String!){repository(owner:$o,name:$r){a:object(expression:$a){__typename ... on Blob{text isBinary isTruncated}} b:object(expression:$b){__typename ... on Blob{text isBinary isTruncated}} c:object(expression:$c){__typename ... on Blob{text isBinary isTruncated}}}}' \
     -f o="$OWNER" -f r="$REPO" -f a="$CO_REF:CODEOWNERS" -f b="$CO_REF:.github/CODEOWNERS" -f c="$CO_REF:docs/CODEOWNERS" 2>/dev/null \
     | jq -ce 'if (.errors // []) != [] or (.data.repository | type) != "object" then error("unusable")
+      elif (.data.repository | has("a") and has("b") and has("c")) | not then error("unusable")
       else [.data.repository.a, .data.repository.b, .data.repository.c] | map(select(. != null)) as $found
       | if $found == [] then {text: ""}
         elif ($found[0].__typename == "Blob" and $found[0].isBinary == false and $found[0].isTruncated == false
