@@ -9,7 +9,7 @@
 # stored lists equal what REST returns; on every doubt nothing is stored and the
 # REST read runs. No test calls GitHub: `gh` is a stub.
 # Run from repo root: bash .claude/scripts/tests/pr-snapshot-graphql.test.sh
-# shellcheck source=tests/lib/merge-gate-test-fixtures.sh
+# shellcheck source=/dev/null
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/merge-gate-test-fixtures.sh"
 
